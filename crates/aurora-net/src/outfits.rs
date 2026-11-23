@@ -1,0 +1,913 @@
+//! Port of AISAPI::CreateInventory / SlamFolder (indra/newview/llaisapi.cpp,
+//! originally LGPL 2.1). Outfits contain links, never copies of their assets.
+
+use crate::inventory::operations::UdpEdit;
+use crate::inventory::{FolderContents, InvFolder};
+use aurora_llsd::{Llsd, llsd_map};
+use uuid::Uuid;
+pub mod categories;
+
+/// LLFolderType::FT_OUTFIT.
+const OUTFIT_FOLDER: i8 = 47;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutfitLink {
+    pub target: Uuid,
+    pub name: String,
+    pub desc: String,
+    pub folder: bool,
+    pub inv_type: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct OutfitMutation {
+    pub folder: Uuid,
+    /// A new FT_OUTFIT category, created under My Outfits.
+    pub create: Option<InvFolder>,
+    pub links: Vec<OutfitLink>,
+    /// Save As also changes the base-outfit link in the COF.
+    pub cof: Option<(Uuid, Vec<OutfitLink>)>,
+}
+
+/// The links of AISAPI::CreateInventory, as link_inventory_array builds them
+/// (indra/newview/llviewerinventory.cpp): with the original's inventory type.
+pub fn links_body(links: &[OutfitLink]) -> Llsd {
+    Llsd::Array(
+        links
+            .iter()
+            .map(|l| {
+                let mut link = slam_link(l);
+                if let Llsd::Map(fields) = &mut link {
+                    fields.insert("inv_type".into(), Llsd::from(l.inv_type));
+                }
+                link
+            })
+            .collect(),
+    )
+}
+
+/// The contents of AISAPI::SlamFolder, as LLAppearanceMgr::updateCOF and
+/// linkAll build them (indra/newview/llappearancemgr.cpp): name, desc,
+/// linked_id and type, no inventory type.
+pub fn slam_body(links: &[OutfitLink]) -> Llsd {
+    Llsd::Array(links.iter().map(slam_link).collect())
+}
+
+fn slam_link(l: &OutfitLink) -> Llsd {
+    llsd_map! {
+        "linked_id" => l.target,
+        "name" => link_name(&l.name),
+        "desc" => link_desc(&l.desc),
+        "type" => if l.folder { 25 } else { 24 },
+    }
+}
+
+/// A link's name as the Legacy Viewer holds it: LLInventoryItem::fromLLSD
+/// (indra/llinventory/llinventory.cpp) turns every byte outside printable
+/// ASCII (replaceNonstandardASCII, which reads the bytes as signed) and every
+/// `|` into a space, so the names it sends back in links are plain ASCII.
+/// Kept within DB_INV_ITEM_NAME_STR_LEN (lldbstrings.h), as
+/// correctInventoryName does.
+pub fn link_name(name: &str) -> String {
+    ascii_field(name, true, 63)
+}
+
+/// A link's description, the same way (fromLLSD keeps a `|` in a
+/// description), within DB_INV_ITEM_DESC_STR_LEN.
+pub fn link_desc(desc: &str) -> String {
+    ascii_field(desc, false, 127)
+}
+
+fn ascii_field(text: &str, no_pipe: bool, max: usize) -> String {
+    text.bytes()
+        .map(|b| {
+            if ((b as i8) < 32 && b != b'\n') || (no_pipe && b == b'|') {
+                ' '
+            } else {
+                char::from(b)
+            }
+        })
+        .take(max)
+        .collect()
+}
+
+/// Errors expose only operation/status, never a capability URL or response body.
+pub async fn mutate(
+    http: &reqwest::Client,
+    cap: &str,
+    fetch_cap: &str,
+    owner: Uuid,
+    mut change: OutfitMutation,
+) -> Result<Vec<FolderContents>, String> {
+    let cap = cap.trim_end_matches('/');
+    let mut refresh = vec![change.folder];
+    if let Some(cat) = &mut change.create {
+        let body = llsd_map! { "categories" => Llsd::Array(vec![llsd_map! {
+            "name" => cat.name.clone(), "type_default" => 47, "parent_id" => cat.parent, "category_id" => Uuid::nil(),
+        }]) };
+        let url = format!("{cap}/category/{}?tid={}", cat.parent, Uuid::new_v4());
+        let response = request(http, &url, &body, false).await?;
+        let created = response["_created_categories"].at(0).as_uuid();
+        if created.is_nil() {
+            return Err(aurora_i18n::tr!("outfits-the-server-did-not-confirm-outfit-creation-refresh-inventory").into());
+        }
+        // The server assigns the category UUID (asAISCreateCatLLSD).
+        let provisional = change.folder;
+        change.folder = created;
+        refresh = vec![cat.parent, created];
+        if let Some((_, links)) = &mut change.cof {
+            for l in links.iter_mut().filter(|l| l.folder && l.target == provisional) {
+                l.target = created;
+            }
+        }
+    }
+    let url = format!("{cap}/category/{}/links?tid={}", change.folder, Uuid::new_v4());
+    request(http, &url, &slam_body(&change.links), true).await?;
+    if let Some((cof, links)) = &change.cof {
+        let url = format!("{cap}/category/{cof}/links?tid={}", Uuid::new_v4());
+        request(http, &url, &slam_body(links), true).await?;
+        refresh.push(*cof);
+    }
+    let body = crate::inventory::fetch_request_body(&refresh, owner);
+    let response = crate::caps::post_llsd(http, fetch_cap, &body)
+        .await
+        .map_err(|_| aurora_i18n::tr!("outfits-the-outfit-was-sent-but-could-not-be-read").to_owned())?;
+    let mut contents = crate::inventory::parse_fetch_response(&response);
+    contents.sort_by_key(|c| refresh.iter().position(|id| *id == c.folder_id).unwrap_or(usize::MAX));
+    if refresh
+        .iter()
+        .any(|id| !contents.iter().any(|c| c.folder_id == *id && c.version >= 0))
+    {
+        return Err(aurora_i18n::tr!("outfits-the-outfit-is-incomplete-refresh-before-trying-again").into());
+    }
+    Ok(contents)
+}
+
+/// `mutate` on a grid without AIS, which has no call that replaces a folder's
+/// links: as slam_inventory_folder falls back to (llviewerinventory.cpp),
+/// remove_folder_contents, then link_inventory_array. Links only: the folder's
+/// other content stays.
+pub(crate) async fn mutate_udp<E, EFut>(
+    http: &reqwest::Client,
+    create_cap: Option<&str>,
+    fetch_cap: &str,
+    owner: Uuid,
+    change: OutfitMutation,
+    mut send_edit: E,
+    announce: &(dyn Fn(InvFolder) + Sync),
+) -> Result<Vec<FolderContents>, String>
+where
+    E: FnMut(UdpEdit) -> EFut,
+    EFut: std::future::Future<Output = Result<(), String>>,
+{
+    let fetch = |folders: Vec<Uuid>| async move {
+        let body = crate::inventory::fetch_request_body(&folders, owner);
+        crate::caps::post_llsd(http, fetch_cap, &body)
+            .await
+            .map(|doc| crate::inventory::parse_fetch_response(&doc))
+            .map_err(|_| aurora_i18n::tr!("outfits-the-outfit-was-sent-but-could-not-be-read").to_owned())
+    };
+    let mut change = change;
+    let mut refresh = vec![change.folder];
+    if let Some(cat) = &change.create {
+        let made = crate::inventory::operations::create_folder_without_ais(
+            http,
+            create_cap,
+            fetch_cap,
+            owner,
+            change.folder,
+            cat.parent,
+            &cat.name,
+            OUTFIT_FOLDER,
+            &mut send_edit,
+            announce,
+        )
+        .await?;
+        let Some(folder) = made else {
+            return Err(aurora_i18n::tr!("outfits-the-server-did-not-confirm-outfit-creation-refresh-inventory").into());
+        };
+        // the links go in the folder as the server named it
+        refresh = vec![cat.parent, folder];
+        change.folder = folder;
+    }
+    let mut slams = vec![(change.folder, &change.links)];
+    if let Some((cof, links)) = &change.cof {
+        slams.push((*cof, links));
+        refresh.push(*cof);
+    }
+    for (folder, links) in &slams {
+        if change.create.is_none() || *folder != change.folder {
+            for content in fetch(vec![*folder]).await? {
+                for item in content.items.iter().filter(|item| is_link(item.asset_type)) {
+                    send_edit(UdpEdit::RemoveItem(item.id)).await?;
+                }
+            }
+        }
+        for link in links.iter() {
+            send_edit(UdpEdit::Link {
+                parent: *folder,
+                target: link.target,
+                name: link.name.clone(),
+                desc: link.desc.clone(),
+                folder: link.folder,
+                inv_type: link.inv_type as i8,
+            })
+            .await?;
+        }
+    }
+    // no answer comes on the circuit: a read shows when the links landed
+    const RETRIES: u32 = 5;
+    for attempt in 0..=RETRIES {
+        let mut contents = fetch(refresh.clone()).await?;
+        let linked = slams.iter().all(|(folder, links)| {
+            links.iter().all(|link| {
+                contents
+                    .iter()
+                    .filter(|c| c.folder_id == *folder)
+                    .flat_map(|c| &c.items)
+                    .any(|item| item.asset_id == link.target && is_link(item.asset_type))
+            })
+        });
+        let complete = refresh
+            .iter()
+            .all(|id| contents.iter().any(|c| c.folder_id == *id && c.version >= 0));
+        if linked && complete {
+            contents.sort_by_key(|c| refresh.iter().position(|id| *id == c.folder_id).unwrap_or(usize::MAX));
+            return Ok(contents);
+        }
+        if attempt < RETRIES {
+            tokio::time::sleep(std::time::Duration::from_millis(200 << attempt.min(3))).await;
+        }
+    }
+    Err(aurora_i18n::tr!("outfits-the-outfit-is-incomplete-refresh-before-trying-again").into())
+}
+
+/// LLAssetType::AT_LINK and AT_LINK_FOLDER.
+fn is_link(asset_type: i32) -> bool {
+    matches!(asset_type, 24 | 25)
+}
+
+/// A refusal goes to the log with the reply's error fields, as the inventory
+/// operations do (`operations::ais`): the user sees only the status, and a
+/// refused outfit change was otherwise not in the log at all.
+async fn request(http: &reqwest::Client, url: &str, body: &Llsd, put: bool) -> Result<Llsd, String> {
+    let req = if put { http.put(url) } else { http.post(url) };
+    send_detailed(req, body).await.map_err(|refusal| {
+        log::warn!(
+            "outfit {} ({} entries) failed: HTTP {}, error_code={:?}, error_description={:?}",
+            if put { "folder slam" } else { "folder creation" },
+            body.as_array().len(),
+            refusal.status.map_or_else(|| "no reply".into(), |s| s.to_string()),
+            refusal.code,
+            refusal.description,
+        );
+        refusal.message
+    })
+}
+
+/// AISAPI::UpdateItem and favorite_send (llinventoryfunctions.cpp).
+/// The favorite belongs to the original item, and is stored by the server.
+pub async fn set_favorite(
+    http: &reqwest::Client,
+    cap: &str,
+    _fetch_cap: &str,
+    owner: Uuid,
+    item: Uuid,
+    favorite: bool,
+) -> Result<crate::inventory::InvItem, String> {
+    let value = if favorite {
+        llsd_map! { "toggled" => true }
+    } else {
+        Llsd::default()
+    };
+    let body = llsd_map! { "favorite" => value };
+    let url = format!("{}/item/{item}", cap.trim_end_matches('/'));
+    send(http.patch(url), &body).await?;
+    crate::inventory::ais::fetch_items(http, cap, owner, &[item])
+        .await
+        .map_err(|_| aurora_i18n::tr!("outfits-could-not-read-the-pick-back-refresh-before-trying").to_owned())?
+        .into_iter()
+        .find(|it| it.id == item && it.favorite == favorite)
+        .ok_or_else(|| aurora_i18n::tr!("outfits-the-server-did-not-confirm-the-pick-change").into())
+}
+
+pub(crate) async fn send(req: reqwest::RequestBuilder, body: &Llsd) -> Result<Llsd, String> {
+    send_detailed(req, body).await.map_err(|refusal| refusal.message)
+}
+
+/// A failed AIS request. AISAPI::InvokeAISCommandCoro logs the refused
+/// reply; here only its `error_code` / `error_description` are kept, for the
+/// log alone: the message shown to the user never carries the server's text.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Refusal {
+    pub message: String,
+    pub status: Option<u16>,
+    pub code: String,
+    pub description: String,
+}
+
+impl Refusal {
+    fn new(message: String) -> Self {
+        Self {
+            message,
+            ..Default::default()
+        }
+    }
+}
+
+/// A reply field fit for the log: no URL path or query (a capability), no
+/// control character, bounded.
+fn logged(value: &Llsd) -> String {
+    let text = crate::fetch::redact_urls(&value.to_string_value());
+    let mut safe = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("://") {
+            // Absolute URLs already have their paths removed above.
+            safe.push_str("://");
+            rest = after;
+        } else if rest.starts_with('/') {
+            // A server can echo a capability as a path or a scheme-relative
+            // URL. Hide any such path, not just those under /CAPS/.
+            let end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | '"' | '\'' | '>'))
+                .unwrap_or(rest.len());
+            safe.push('…');
+            rest = &rest[end..];
+        } else {
+            let c = rest.chars().next().expect("nonempty remainder");
+            safe.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    safe.chars().map(|c| if c.is_control() { ' ' } else { c }).take(256).collect()
+}
+
+/// Error text is optional. Cap the decoded body before buffering or XML
+/// parsing, including replies whose size is unknown (chunked or compressed).
+async fn refusal_reply(mut response: reqwest::Response) -> Option<Llsd> {
+    const LIMIT: usize = 64 * 1024;
+    if response.content_length().is_some_and(|len| len > LIMIT as u64) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > LIMIT - bytes.len() {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    aurora_llsd::from_xml(&bytes).ok()
+}
+
+/// AISAPI::HTTP_TIMEOUT (indra/newview/llaisapi.cpp): every AIS command
+/// waits up to three minutes for its reply. A write the server is still
+/// carrying out when the viewer gives up is done anyway, and the viewer then
+/// reads a folder the server is busy with.
+const AIS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
+pub(crate) async fn send_detailed(req: reqwest::RequestBuilder, body: &Llsd) -> Result<Llsd, Refusal> {
+    let response = req
+        .header("Content-Type", "application/llsd+xml")
+        .header("Accept", "application/llsd+xml")
+        .body(aurora_llsd::to_xml(body))
+        .timeout(AIS_TIMEOUT)
+        .send()
+        .await
+        .map_err(|_| Refusal::new(aurora_i18n::tr!("outfits-the-inventory-server-is-not-responding-refresh-before-trying").into()))?;
+    let status = response.status();
+    if !status.is_success() {
+        let reply = refusal_reply(response).await.unwrap_or_default();
+        return Err(Refusal {
+            message: aurora_i18n::tr!(
+                "outfits-the-server-rejected-the-operation-http",
+                value0 = format!("{}", status.as_u16())
+            ),
+            status: Some(status.as_u16()),
+            code: logged(&reply["error_code"]),
+            description: logged(&reply["error_description"]),
+        });
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| Refusal::new(aurora_i18n::tr!("outfits-interrupted-inventory-response").into()))?;
+    aurora_llsd::from_xml(&bytes).map_err(|_| Refusal::new(aurora_i18n::tr!("outfits-unreadable-inventory-response").into()))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn refusal_fields_redact_relative_capabilities() {
+        for value in [
+            "Rejected /CAPS/private-token/item/x?secret=1",
+            "Rejected //sim.example/CAPS/private-token/item/x?secret=1",
+            "Rejected '/caps/private-token/item/x?secret=1' again",
+            "Rejected /inventory/private-token?secret=1",
+            "Rejected (/CAPS/private-token/item/x?secret=1)",
+        ] {
+            let safe = logged(&Llsd::String(value.into()));
+            assert!(safe.starts_with("Rejected "), "{safe}");
+            assert!(!safe.contains("private-token") && !safe.contains("secret=1"), "{safe}");
+        }
+        assert_eq!(
+            logged(&Llsd::String("Invalid field desc\ntry again".into())),
+            "Invalid field desc try again"
+        );
+        assert_eq!(logged(&Llsd::String("é".repeat(300))).chars().count(), 256);
+    }
+
+    // Exercise the real HTTP reader with a length, EOF framing and chunked
+    // framing. Oversized replies must discard even valid diagnostic fields.
+    async fn refusal_from_body(body: Vec<u8>, framing: &str) -> Refusal {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local server");
+        let address = listener.local_addr().expect("local address");
+        let header = match framing {
+            "length" => format!("Content-Length: {}\r\n", body.len()),
+            "chunked" => "Transfer-Encoding: chunked\r\n".into(),
+            _ => String::new(),
+        };
+        let chunked = framing == "chunked";
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("request");
+            let mut request = Vec::new();
+            loop {
+                let mut buffer = [0; 4096];
+                let read = socket.read(&mut buffer).await.expect("read request");
+                assert!(read > 0);
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|part| part == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            socket
+                .write_all(format!("HTTP/1.1 400 Bad Request\r\n{header}Connection: close\r\n\r\n").as_bytes())
+                .await
+                .expect("header");
+            for part in body.chunks(4096) {
+                if chunked && socket.write_all(format!("{:x}\r\n", part.len()).as_bytes()).await.is_err() {
+                    return;
+                }
+                if socket.write_all(part).await.is_err() {
+                    return; // The bounded reader can close before the body ends.
+                }
+                if chunked && socket.write_all(b"\r\n").await.is_err() {
+                    return;
+                }
+            }
+            if chunked {
+                let _ = socket.write_all(b"0\r\n\r\n").await;
+            }
+            crate::test_http::finish(socket);
+        });
+        let refusal = send_detailed(
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("client")
+                .get(format!("http://{address}")),
+            &Llsd::new_map(),
+        )
+        .await
+        .expect_err("HTTP 400");
+        task.await.expect("server");
+        refusal
+    }
+
+    #[tokio::test]
+    async fn refusal_body_is_bounded_with_and_without_a_content_length() {
+        for framing in ["length", "eof", "chunked"] {
+            for size in [64 * 1024, 64 * 1024 + 1, 2 * 1024 * 1024] {
+                let mut body = aurora_llsd::to_xml(&llsd_map! {
+                    "error_code" => 400, "error_description" => "Invalid field desc",
+                });
+                // Trailing XML whitespace leaves a valid document, including
+                // valid fields before the limit: no partial parse is allowed.
+                body.resize(size, b' ');
+                let refusal = refusal_from_body(body, framing).await;
+                assert_eq!(refusal.status, Some(400));
+                assert!(refusal.message.contains("400") && !refusal.message.contains("Invalid"));
+                if size == 64 * 1024 {
+                    assert_eq!(refusal.code, "400", "{framing}");
+                    assert_eq!(refusal.description, "Invalid field desc", "{framing}");
+                } else {
+                    assert!(refusal.code.is_empty() && refusal.description.is_empty(), "{framing}: {refusal:?}");
+                }
+            }
+        }
+    }
+
+    fn folder_reply(folder: Uuid, children: &[Uuid], links: &[Uuid]) -> Llsd {
+        let categories = children
+            .iter()
+            .map(|id| llsd_map! { "category_id" => *id, "parent_id" => folder, "name" => "Look", "type_default" => 47, "version" => 1 })
+            .collect();
+        let items = links
+            .iter()
+            .map(|target| llsd_map! { "item_id" => Uuid::new_v4(), "parent_id" => folder, "asset_id" => *target, "name" => "Hair", "type" => 24, "inv_type" => 18 })
+            .collect();
+        llsd_map! { "folders" => Llsd::Array(vec![llsd_map! {
+            "folder_id" => folder, "version" => 3, "categories" => Llsd::Array(categories), "items" => Llsd::Array(items),
+        }]) }
+    }
+
+    fn new_outfit(folder: Uuid, parent: Uuid, target: Uuid) -> OutfitMutation {
+        OutfitMutation {
+            folder,
+            create: Some(InvFolder {
+                id: folder,
+                parent,
+                name: "Look".into(),
+                ..Default::default()
+            }),
+            links: vec![OutfitLink {
+                target,
+                name: "Hair".into(),
+                desc: String::new(),
+                folder: false,
+                inv_type: 18,
+            }],
+            cof: None,
+        }
+    }
+
+    fn recorder() -> (
+        std::sync::Arc<std::sync::Mutex<Vec<UdpEdit>>>,
+        impl FnMut(UdpEdit) -> std::future::Ready<Result<(), String>>,
+    ) {
+        let edits = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = edits.clone();
+        let send = move |edit| {
+            log.lock().expect("edits").push(edit);
+            std::future::ready(Ok(()))
+        };
+        (edits, send)
+    }
+
+    #[tokio::test]
+    async fn links_wait_for_a_new_outfit_folder_to_show() {
+        let (folder, parent, target) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let (url, task) = server(vec![
+            (200, folder_reply(parent, &[], &[])),
+            (200, folder_reply(parent, &[folder], &[])),
+            (
+                200,
+                llsd_map! { "folders" => Llsd::Array(vec![
+                    folder_reply(parent, &[folder], &[])["folders"].at(0).clone(),
+                    folder_reply(folder, &[], &[target])["folders"].at(0).clone(),
+                ]) },
+            ),
+        ])
+        .await;
+        let (edits, send) = recorder();
+        let result = mutate_udp(
+            &crate::test_http_client(),
+            None,
+            &format!("{url}/fetch"),
+            Uuid::nil(),
+            new_outfit(folder, parent, target),
+            send,
+            &|_| {},
+        )
+        .await;
+        task.abort();
+        assert!(result.is_ok(), "{result:?}");
+        let edits = edits.lock().expect("edits");
+        assert!(
+            matches!(edits.as_slice(), [UdpEdit::CreateFolder { .. }, UdpEdit::Link { .. }]),
+            "{edits:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_outfit_folder_comes_from_create_inventory_category_when_the_region_has_it() {
+        let (requested, parent, target) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let assigned = Uuid::from_u128(9);
+        let (url, task) = server(vec![
+            (
+                200,
+                llsd_map! { "folder_id" => assigned, "parent_id" => parent, "type" => 47, "name" => "Look" },
+            ),
+            (
+                200,
+                llsd_map! { "folders" => Llsd::Array(vec![
+                    folder_reply(parent, &[assigned], &[])["folders"].at(0).clone(),
+                    folder_reply(assigned, &[], &[target])["folders"].at(0).clone(),
+                ]) },
+            ),
+        ])
+        .await;
+        let (edits, mut send) = recorder();
+        // the order the viewer learns things in: the folder, then its links
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = order.clone();
+        let send = move |edit: UdpEdit| {
+            seen.lock()
+                .expect("order")
+                .push(format!("{edit:?}").split([' ', '{']).next().unwrap_or("").to_owned());
+            send(edit)
+        };
+        let announced = order.clone();
+        let result = mutate_udp(
+            &crate::test_http_client(),
+            Some(&format!("{url}/create")),
+            &format!("{url}/fetch"),
+            Uuid::nil(),
+            new_outfit(requested, parent, target),
+            send,
+            &move |folder| {
+                assert_eq!((folder.id, folder.parent, folder.type_default), (assigned, parent, 47));
+                announced.lock().expect("order").push("Folder".into());
+            },
+        )
+        .await;
+        assert_eq!(*order.lock().expect("order"), ["Folder", "Link"], "known before its links arrive");
+        let requests = task.await.expect("requests");
+        assert!(result.is_ok(), "{result:?}");
+        // createNewCategory's body, answered at once: no polling
+        assert!(requests[0].0.starts_with("POST /create "), "{}", requests[0].0);
+        assert_eq!(requests[0].1["folder_id"].as_uuid(), requested);
+        assert_eq!(requests[0].1["parent_id"].as_uuid(), parent);
+        assert_eq!(requests[0].1["type"].as_i32(), 47);
+        assert_eq!(requests[0].1["name"].to_string_value(), "Look");
+        assert_eq!(requests.len(), 2, "the folder is not polled for");
+        let edits = edits.lock().expect("edits");
+        let [UdpEdit::Link { parent: linked, .. }] = edits.as_slice() else {
+            panic!("only the link goes over the circuit: {edits:?}");
+        };
+        assert_eq!(*linked, assigned, "in the folder as the server named it");
+    }
+
+    #[tokio::test]
+    async fn no_link_is_sent_for_a_folder_that_never_shows() {
+        let (folder, parent, target) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let (url, task) = server(vec![(200, folder_reply(parent, &[], &[])); 7]).await;
+        let (edits, send) = recorder();
+        let result = mutate_udp(
+            &crate::test_http_client(),
+            None,
+            &format!("{url}/fetch"),
+            Uuid::nil(),
+            new_outfit(folder, parent, target),
+            send,
+            &|_| {},
+        )
+        .await;
+        task.abort();
+        assert!(result.is_err());
+        // a link sent now would land in a default folder
+        assert!(matches!(edits.lock().expect("edits").as_slice(), [UdpEdit::CreateFolder { .. }]));
+    }
+
+    pub(crate) async fn server(replies: Vec<(u16, Llsd)>) -> (String, tokio::task::JoinHandle<Vec<(String, Llsd)>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local test server");
+        let url = format!("http://{}", listener.local_addr().expect("local address"));
+        let task = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for (status, reply) in replies {
+                let (mut socket, _) = listener.accept().await.expect("request");
+                let mut bytes = Vec::new();
+                let (start, len) = loop {
+                    let mut buffer = [0u8; 4096];
+                    let n = socket.read(&mut buffer).await.expect("HTTP read");
+                    assert!(n > 0, "request ended before its body");
+                    bytes.extend_from_slice(&buffer[..n]);
+                    if let Some(pos) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&bytes[..pos]);
+                        let len = header
+                            .lines()
+                            .find_map(|line| {
+                                line.split_once(':')
+                                    .filter(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if bytes.len() >= pos + 4 + len {
+                            break (pos + 4, len);
+                        }
+                    }
+                };
+                let first = String::from_utf8_lossy(&bytes[..start])
+                    .lines()
+                    .next()
+                    .expect("request line")
+                    .to_owned();
+                requests.push((
+                    first,
+                    if len == 0 {
+                        Llsd::Undef
+                    } else {
+                        // a raw upload (a bake) is kept as its bytes
+                        aurora_llsd::from_xml(&bytes[start..start + len])
+                            .unwrap_or_else(|_| Llsd::Binary(bytes[start..start + len].to_vec()))
+                    },
+                ));
+                let body = aurora_llsd::to_xml(&reply);
+                let header = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(header.as_bytes()).await.expect("HTTP header");
+                socket.write_all(&body).await.expect("HTTP body");
+                crate::test_http::finish(socket);
+            }
+            requests
+        });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn save_as_uses_server_category_id_and_refetches_before_success() {
+        let parent = Uuid::from_u128(48);
+        let cof = Uuid::from_u128(46);
+        let assigned = Uuid::from_u128(200);
+        let provisional = Uuid::from_u128(100);
+        let contents = llsd_map! {"folders"=>Llsd::Array(vec![
+            llsd_map! {"folder_id"=>assigned,"version"=>2},llsd_map! {"folder_id"=>cof,"version"=>3},
+            llsd_map! {"folder_id"=>parent,"version"=>4,"categories"=>Llsd::Array(vec![llsd_map! {"category_id"=>assigned,"parent_id"=>parent,"name"=>"Tenue","type_default"=>47}])},
+        ])};
+        let (url, task) = server(vec![
+            (200, llsd_map! {"_created_categories"=>Llsd::Array(vec![assigned.into()])}),
+            (200, Llsd::new_map()),
+            (200, Llsd::new_map()),
+            (200, contents),
+        ])
+        .await;
+        let link = OutfitLink {
+            target: Uuid::from_u128(1),
+            name: "Veste".into(),
+            desc: "@800".into(),
+            folder: false,
+            inv_type: 18,
+        };
+        let change = OutfitMutation {
+            folder: provisional,
+            create: Some(InvFolder {
+                id: provisional,
+                parent,
+                name: "Tenue".into(),
+                type_default: 47,
+                version: 1,
+                ..Default::default()
+            }),
+            links: vec![link.clone()],
+            cof: Some((
+                cof,
+                vec![
+                    link,
+                    OutfitLink {
+                        target: provisional,
+                        name: "Tenue".into(),
+                        desc: String::new(),
+                        folder: true,
+                        inv_type: 8,
+                    },
+                ],
+            )),
+        };
+        let result = mutate(
+            &crate::test_http_client(),
+            &url,
+            &format!("{url}/fetch"),
+            Uuid::from_u128(5),
+            change,
+        )
+        .await
+        .expect("saved outfit");
+        assert_eq!(result[0].folder_id, parent, "parent must be applied before its new child");
+        let requests = task.await.expect("server");
+        assert!(requests[0].0.starts_with(&format!("POST /category/{parent}?tid=")));
+        assert!(requests[1].0.starts_with(&format!("PUT /category/{assigned}/links?tid=")));
+        assert!(matches!(requests[1].1, Llsd::Array(_)), "AIS SlamFolder accepts a plain array");
+        assert_eq!(requests[2].1.at(1)["linked_id"].as_uuid(), assigned);
+        assert!(
+            requests[1..3]
+                .iter()
+                .all(|(_, body)| body.as_array().iter().all(|l| l["inv_type"] == Llsd::Undef)),
+            "SlamFolder carries no inventory type (LLAppearanceMgr::updateCOF)"
+        );
+        assert!(requests[3].0.starts_with("POST /fetch "));
+    }
+
+    #[tokio::test]
+    async fn refusal_does_not_report_a_saved_outfit_or_expose_response_text() {
+        let (url, task) = server(vec![(403, llsd_map! {"error"=>"private server information"})]).await;
+        let change = OutfitMutation {
+            folder: Uuid::from_u128(46),
+            create: None,
+            links: Vec::new(),
+            cof: None,
+        };
+        let error = mutate(&crate::test_http_client(), &url, &format!("{url}/fetch"), Uuid::nil(), change)
+            .await
+            .expect_err("refused");
+        assert!(error.contains("403"));
+        assert!(!error.contains("private"));
+        assert!(!error.contains(&url));
+        assert_eq!(task.await.expect("server").len(), 1);
+    }
+
+    #[test]
+    fn ais_links_keep_targets_and_layer_order() {
+        let links = vec![
+            OutfitLink {
+                target: Uuid::from_u128(42),
+                name: "Tatouage".into(),
+                desc: "@1201".into(),
+                folder: false,
+                inv_type: 18,
+            },
+            OutfitLink {
+                target: Uuid::from_u128(43),
+                name: "Tenue".into(),
+                desc: String::new(),
+                folder: true,
+                inv_type: 8,
+            },
+        ];
+        let body = links_body(&links);
+        assert_eq!(body.at(0)["linked_id"].as_uuid(), links[0].target);
+        assert_eq!(body.at(0)["desc"].as_str(), "@1201");
+        assert_eq!(body.at(0)["type"].as_i32(), 24);
+        assert_eq!(body.at(1)["type"].as_i32(), 25);
+        assert_eq!(
+            body.at(0)["inv_type"].as_i32(),
+            18,
+            "link_inventory_array sends the original's type"
+        );
+        let slam = slam_body(&links);
+        assert_eq!(slam.at(0)["linked_id"].as_uuid(), links[0].target);
+        assert_eq!(slam.at(0)["desc"].as_str(), "@1201");
+        assert_eq!(slam.at(1)["type"].as_i32(), 25);
+        for link in slam.as_array() {
+            let keys: Vec<_> = link.as_map().into_iter().flat_map(|m| m.keys().map(String::as_str)).collect();
+            assert_eq!(keys, ["desc", "linked_id", "name", "type"], "updateCOF's four fields only");
+        }
+    }
+
+    /// #4225: wearing rewrites the whole Current Outfit, so one link the
+    /// server refuses stops every wear. The Legacy Viewer's links carry the
+    /// names its inventory holds, plain ASCII (LLInventoryItem::fromLLSD).
+    #[test]
+    fn link_names_and_descriptions_are_plain_ascii_like_the_legacy_viewer() {
+        // é is two bytes, ✨ three: each byte becomes a space, as
+        // replaceNonstandardASCII reads them signed
+        assert_eq!(link_name("Café ✨ | Top"), format!("Caf{}Top", " ".repeat(9)));
+        assert_eq!(link_name("Tab\there\nline"), "Tab here\nline");
+        assert_eq!(link_name(&"a".repeat(80)).len(), 63);
+        assert_eq!(link_name(&"é".repeat(40)), " ".repeat(63));
+        assert_eq!(link_name(""), "");
+        assert_eq!(link_desc("@1201"), "@1201");
+        assert_eq!(
+            link_desc("RLV|locked ♥"),
+            format!("RLV|locked{}", " ".repeat(4)),
+            "fromLLSD keeps a pipe in a description"
+        );
+        assert_eq!(link_desc(&"d".repeat(200)).len(), 127);
+        let link = OutfitLink {
+            target: Uuid::from_u128(7),
+            name: "Robe « été »".into(),
+            desc: "♥".into(),
+            folder: false,
+            inv_type: 18,
+        };
+        for body in [links_body(std::slice::from_ref(&link)), slam_body(std::slice::from_ref(&link))] {
+            let name = body.at(0)["name"].to_string_value();
+            let desc = body.at(0)["desc"].to_string_value();
+            assert!(name.is_ascii() && desc.is_ascii(), "{name:?} {desc:?}");
+            assert_eq!(name.len(), link.name.len(), "one space per byte, as the Legacy Viewer");
+            assert_eq!(body.at(0)["linked_id"].as_uuid(), link.target);
+        }
+    }
+
+    #[tokio::test]
+    async fn favorites_patch_the_original_and_are_confirmed_by_refetch() {
+        let id = Uuid::from_u128(42);
+        for favorite in [true, false] {
+            let value = if favorite {
+                llsd_map! { "toggled" => true }
+            } else {
+                Llsd::Undef
+            };
+            let (url, task) = server(vec![
+                (200, Llsd::new_map()),
+                (
+                    200,
+                    llsd_map! { "item_id" => id, "parent_id" => Uuid::from_u128(1), "name" => "Object", "type" => 6, "inv_type" => 6, "favorite" => value.clone() },
+                ),
+            ])
+            .await;
+            let it = set_favorite(&crate::test_http_client(), &url, &format!("{url}/fetch"), Uuid::nil(), id, favorite)
+                .await
+                .expect("favorite");
+            assert_eq!(it.favorite, favorite);
+            let requests = task.await.expect("server");
+            assert!(requests[0].0.starts_with(&format!("PATCH /item/{id} ")));
+            assert_eq!(requests[0].1["favorite"], value);
+            assert!(requests[1].0.starts_with(&format!("GET /item/{id} ")));
+        }
+    }
+}

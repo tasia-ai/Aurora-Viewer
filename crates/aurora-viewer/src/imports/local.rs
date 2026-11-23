@@ -1,0 +1,896 @@
+//! Local previews, following LLLocalBitmap, LLLocalGLTFMaterial and
+//! VJLocalMeshObject (indra/newview, originally LGPL 2.1). File checks,
+//! decoding, geometry, mips and staging are worker jobs.
+
+use super::*;
+use aurora_render::{StagedTexture, StagingPool};
+use std::time::{Duration, Instant, SystemTime};
+
+pub(super) mod scene;
+
+pub struct Texture {
+    pub id: Uuid,
+    pub staged: StagedTexture,
+    pub alpha: crate::scene::jobs::AlphaKind,
+    pub has_alpha: bool,
+}
+pub struct Prepared {
+    pub entry: Uuid,
+    pub generation: u64,
+    pub textures: Vec<Texture>,
+    pub images: HashMap<Uuid, Arc<aurora_render::preview::Image>>,
+    pub material: Option<PbrMaterial>,
+    pub meshes: Vec<Mesh>,
+    pub scene_size: Option<glam::Vec3>,
+}
+pub struct Mesh {
+    pub id: Uuid,
+    pub data: Arc<Vec<u8>>,
+    pub header: aurora_assets::MeshHeader,
+    pub skin: Option<Arc<aurora_assets::SkinInfo>>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Target {
+    pub entry: Uuid,
+    pub model: usize,
+    pub use_scale: bool,
+    #[serde(default)]
+    pub scene: bool,
+}
+impl Target {
+    pub fn mesh(&self, entry: &Entry) -> Option<(Uuid, Option<glam::Vec3>)> {
+        if self.scene {
+            Some((*entry.local_mesh_ids.last()?, Some(entry.local_scene_size?)))
+        } else {
+            // A reload with fewer models must not bind an old model index
+            // to the assembly appended after the individual assets.
+            let count = entry
+                .local_mesh_ids
+                .len()
+                .checked_sub(usize::from(entry.local_scene_size.is_some()))?;
+            Some((*entry.local_mesh_ids.get(..count)?.get(self.model)?, None))
+        }
+    }
+}
+pub struct Rez {
+    pub entry: Uuid,
+    pub known: HashSet<Uuid>,
+}
+
+#[derive(Default)]
+pub struct AppearanceStatus {
+    pub faces: HashMap<usize, u64>,
+    pub textures: usize,
+    pub materials: usize,
+    pub remembered_objects: usize,
+}
+
+impl Imports {
+    /// Only applied appearances count: loading a file into the library alone
+    /// must not announce that it is replacing a surface in the world.
+    pub fn appearance_status(&self, objects: &crate::world::objects::ObjectStore) -> AppearanceStatus {
+        let ids: HashSet<_> = self.local_appearance_targets.keys().map(|(id, _)| *id).collect();
+        let mut status = AppearanceStatus {
+            remembered_objects: ids.len(),
+            ..Default::default()
+        };
+        let mut textures = HashSet::new();
+        let mut materials = HashSet::new();
+        for id in ids {
+            let Some(index) = objects.index_of_uuid(&id) else { continue };
+            let Some(object) = objects.get(index) else { continue };
+            let mut mask = 0u64;
+            for face in 0..aurora_prim::te::MAX_TES {
+                if let Some(appearance) = object.local_appearance(face) {
+                    mask |= 1u64.checked_shl(face as u32).unwrap_or(0);
+                    for (id, material) in appearance.entries() {
+                        if material {
+                            materials.insert(id);
+                        } else {
+                            textures.insert(id);
+                        }
+                    }
+                }
+            }
+            if mask != 0 {
+                status.faces.insert(index, mask);
+            }
+        }
+        status.textures = textures.len();
+        status.materials = materials.len();
+        status
+    }
+
+    /// Clear this account/grid's applications, including absent objects, while
+    /// keeping the local library, source files and local mesh geometry intact.
+    pub fn clear_all_appearance_targets(&mut self, objects: &mut crate::world::objects::ObjectStore) {
+        self.sync_local_duplicate_bindings(objects);
+        objects.cancel_local_duplicates();
+        let ids: Vec<_> = self
+            .local_appearance_targets
+            .keys()
+            .map(|(id, _)| *id)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        self.local_appearance_targets.clear();
+        self.persistence.attachments.clear();
+        self.clear_appearance_targets(objects, &ids, None);
+        self.save_local_registry(true);
+    }
+}
+pub type Stamp = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
+pub fn stamp(paths: &[PathBuf]) -> Stamp {
+    paths
+        .iter()
+        .map(|path| {
+            (
+                path.clone(),
+                std::fs::metadata(path)
+                    .ok()
+                    .and_then(|m| m.modified().ok().map(|time| (time, m.len()))),
+            )
+        })
+        .collect()
+}
+/// Reloads of a changed file that may fail in a row before the watch gives
+/// up until the file changes again (LL_LOCAL_UPDATE_RETRIES,
+/// indra/newview/lllocalbitmaps.cpp): painting programs lock or rewrite the
+/// file while they export it.
+pub const RELOAD_RETRIES: u8 = 5;
+pub struct Watch {
+    pub paths: Vec<PathBuf>,
+    /// The files as last loaded. Like LLLocalBitmap::updateSelf, a new stamp
+    /// is only accepted once its reload has started, and only kept once that
+    /// reload succeeded, so an export is never skipped.
+    pub stamp: Stamp,
+    pub next: Instant,
+    pub pending: bool,
+    /// Failed reloads of the current change (LLLocalBitmap::mUpdateRetries).
+    pub failures: u8,
+    /// Whether the reload under way was started by this watch, not by the
+    /// Reload button: only those are retried quietly, as the Legacy Viewer
+    /// only retries inside its timer (LLLocalBitmapMgr::doUpdates).
+    pub auto: bool,
+}
+impl Watch {
+    pub fn new(mut paths: Vec<PathBuf>) -> Self {
+        paths.sort();
+        paths.dedup();
+        Self {
+            stamp: stamp(&paths),
+            paths,
+            next: Instant::now() + Duration::from_secs(3),
+            pending: false,
+            failures: 0,
+            auto: false,
+        }
+    }
+    /// After a successful reload: the stamp seen when the change was noticed
+    /// (`seen`) replaces the one taken after the files were read, path by
+    /// path, so a write that landed during the read is reloaded at the next
+    /// check instead of being taken as already loaded.
+    pub fn reloaded(&mut self, seen: &Stamp) {
+        for (path, value) in &mut self.stamp {
+            if let Some((_, before)) = seen.iter().find(|(seen, _)| seen == path) {
+                *value = *before;
+            }
+        }
+        self.failures = 0;
+    }
+    /// After a failed reload: true while the next check should try again.
+    /// The last stamp tried is forgotten so that the unchanged file still
+    /// counts as changed.
+    pub fn failed(&mut self) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        if self.failures > RELOAD_RETRIES {
+            return false;
+        }
+        self.stamp.clear();
+        true
+    }
+}
+fn prepare(
+    id: Uuid,
+    generation: u64,
+    source: &Source,
+    options: import_texture::Options,
+    pool: Option<&StagingPool>,
+) -> Result<Prepared, String> {
+    let mut prepared = Prepared {
+        entry: id,
+        generation,
+        textures: Vec::new(),
+        images: HashMap::new(),
+        material: None,
+        meshes: Vec::new(),
+        scene_size: None,
+    };
+    let mut textures = Vec::new();
+    match source {
+        Source::Texture(image) => textures.push((id, image.clone())),
+        Source::Material { value, images } => {
+            let mut value = value.clone();
+            let mut ids = [
+                value.base_color_texture,
+                value.normal_texture,
+                value.metallic_roughness_texture,
+                value.emissive_texture,
+            ];
+            for (slot, image) in images.iter().enumerate() {
+                if let Some(image) = image
+                    && image.asset.is_none()
+                {
+                    ids[slot] = Some(image.key);
+                    textures.push((image.key, image.pixels.clone()));
+                }
+            }
+            value.base_color_texture = ids[0];
+            value.normal_texture = ids[1];
+            value.metallic_roughness_texture = ids[2];
+            value.emissive_texture = ids[3];
+            prepared.material = Some(value);
+        }
+        Source::Mesh(draft) => {
+            use aurora_assets::import_mesh::{encode, process};
+            use sha2::{Digest, Sha256};
+            let models = draft
+                .prepared
+                .as_ref()
+                .map_or_else(|| super::mesh::prepare(draft).map(Arc::new), |p| Ok(p.clone()))
+                .map_err(|e| e.to_string())?;
+            for (index, lods) in models.lods.iter().enumerate() {
+                let data = encode::asset(
+                    lods,
+                    None,
+                    &process::Physics::default(),
+                    encode::Options {
+                        skin: draft.options.skin,
+                        joints: draft.options.joints,
+                        lock_scale: draft.options.lock_scale,
+                        pelvis_offset: draft.options.pelvis,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                let header = aurora_assets::parse_mesh_header(&data).map_err(|e| e.to_string())?;
+                let skin = header
+                    .skin
+                    .and_then(|range| aurora_assets::mesh::section_bytes(&data, range))
+                    .map(aurora_assets::decode_skin)
+                    .transpose()
+                    .map_err(|e| e.to_string())?
+                    .map(Arc::new);
+                let mut hash = Sha256::new();
+                hash.update(id.as_bytes());
+                hash.update(generation.to_le_bytes());
+                hash.update(index.to_le_bytes());
+                let digest = hash.finalize();
+                let mut bytes = [0u8; 16];
+                bytes.copy_from_slice(&digest[..16]);
+                prepared.meshes.push(Mesh {
+                    id: Uuid::from_bytes(bytes),
+                    data: Arc::new(data),
+                    header,
+                    skin,
+                });
+            }
+            if scene::supported(draft) {
+                let (lods, size) = scene::assemble(draft, &models).map_err(|e| e.to_string())?;
+                let data = encode::local_asset(&lods).map_err(|e| e.to_string())?;
+                let header = aurora_assets::parse_mesh_header(&data).map_err(|e| e.to_string())?;
+                // Stable for this entry/revision, separate from every individual model.
+                let mut hash = Sha256::new();
+                hash.update(id.as_bytes());
+                hash.update(generation.to_le_bytes());
+                hash.update(b"local-scene");
+                let digest = hash.finalize();
+                let mut bytes = [0u8; 16];
+                bytes.copy_from_slice(&digest[..16]);
+                prepared.meshes.push(Mesh {
+                    id: Uuid::from_bytes(bytes),
+                    data: Arc::new(data),
+                    header,
+                    skin: None,
+                });
+                prepared.scene_size = Some(size);
+            }
+        }
+        _ => return Err(aurora_i18n::tr!("import-local-images-only").into()),
+    }
+    let mut seen = HashSet::new();
+    for (id, pixels) in textures {
+        let pool = pool.ok_or_else(|| aurora_i18n::tr!("import-local-staging-busy").to_owned())?;
+        if !seen.insert(id) {
+            continue;
+        }
+        let pixels = import_texture::prepare(&pixels, options).map_err(|e| e.to_string())?;
+        let rgba = crate::scene::jobs::to_rgba(pixels.components, &pixels.data, pixels.width as usize * pixels.height as usize);
+        let alpha = crate::scene::jobs::classify_alpha(&rgba);
+        let has_alpha = pixels.components == 4;
+        prepared.images.insert(
+            id,
+            Arc::new(aurora_render::preview::Image {
+                size: [pixels.width, pixels.height],
+                rgba: rgba.clone().into(),
+            }),
+        );
+        let mips = aurora_render::build_mips(pixels.width, pixels.height, rgba, 12);
+        let refs = mips.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect::<Vec<_>>();
+        let staged = StagedTexture::new(pool, &refs).ok_or_else(|| aurora_i18n::tr!("import-local-staging-busy").to_owned())?;
+        prepared.textures.push(Texture {
+            id,
+            staged,
+            alpha,
+            has_alpha,
+        });
+    }
+    Ok(prepared)
+}
+impl Imports {
+    pub fn target_local(&mut self, entry_id: Uuid, object: Uuid, faces: &[u8], use_scale: bool) {
+        use crate::world::objects::LocalAppearance;
+        let Some(entry) = self.entries.iter().find(|entry| entry.id == entry_id) else {
+            return;
+        };
+        let appearance = match &entry.source {
+            Some(Source::Mesh(draft)) => {
+                self.local_targets.insert(
+                    object,
+                    Target {
+                        entry: entry_id,
+                        model: draft.scene.instances.get(entry.local_model).map_or(0, |instance| instance.model),
+                        use_scale,
+                        scene: entry.local_scene && scene::supported(draft),
+                    },
+                );
+                return;
+            }
+            Some(Source::Texture(_)) => LocalAppearance::Texture(entry_id),
+            Some(Source::Material { .. }) => LocalAppearance::Material(entry_id),
+            _ => return,
+        };
+        let slot = if matches!(appearance, LocalAppearance::Material(_)) {
+            crate::world::objects::LocalTextureSlot::Material
+        } else {
+            crate::world::objects::LocalTextureSlot::Diffuse
+        };
+        if faces.is_empty() {
+            let faces: Vec<_> = self
+                .local_appearance_targets
+                .iter()
+                .filter(|((id, face), _)| *id == object && face.is_some())
+                .map(|((_, face), value)| (*face, *value))
+                .collect();
+            for (face, current) in faces {
+                self.set_local_appearance_target(object, face, LocalAppearance::with_texture(Some(current), slot, Some(entry_id)));
+            }
+            let current = self.local_appearance_targets.get(&(object, None)).copied();
+            self.set_local_appearance_target(object, None, LocalAppearance::with_texture(current, slot, Some(entry_id)));
+        } else {
+            for face in faces {
+                let current = self
+                    .local_appearance_targets
+                    .get(&(object, Some(*face)))
+                    .or_else(|| self.local_appearance_targets.get(&(object, None)))
+                    .copied();
+                self.set_local_appearance_target(object, Some(*face), LocalAppearance::with_texture(current, slot, Some(entry_id)));
+            }
+        }
+    }
+    pub fn apply_appearance_targets(&self, objects: &mut crate::world::objects::ObjectStore) {
+        for ((id, face), appearance) in &self.local_appearance_targets {
+            let Some(appearance) = appearance.retain(|id| self.entries.iter().any(|entry| entry.id == id && entry.local_published)) else {
+                continue;
+            };
+            let Some(index) = objects.index_of_uuid(id) else { continue };
+            if objects.get(index).is_some_and(|object| {
+                object.render.local_appearance.get(face) == Some(&appearance)
+                    && (face.is_some()
+                        || object
+                            .render
+                            .local_appearance
+                            .keys()
+                            .all(|face| face.is_none() || self.local_appearance_targets.contains_key(&(*id, *face))))
+            }) {
+                continue;
+            }
+            if let Some(object) = objects.get_mut(index) {
+                if face.is_none() {
+                    object
+                        .render
+                        .local_appearance
+                        .retain(|face, _| face.is_none() || self.local_appearance_targets.contains_key(&(*id, *face)));
+                }
+                object.render.local_appearance.insert(*face, appearance);
+                object.material_dirty = true;
+                object.render.needs_records = true;
+            }
+        }
+    }
+
+    pub fn sync_local_duplicate_bindings(&mut self, objects: &mut crate::world::objects::ObjectStore) {
+        let mut changes = objects.take_local_duplicate_changes();
+        for (id, face, appearance) in &mut changes {
+            let retained =
+                appearance.and_then(|value| value.retain(|id| self.entries.iter().any(|entry| entry.id == id && entry.local_published)));
+            // A local file may have been removed while the copy was in flight.
+            if retained != *appearance
+                && let Some(index) = objects.index_of_uuid(id)
+                && let Some(object) = objects.get_mut(index)
+            {
+                if let Some(value) = retained {
+                    object.render.local_appearance.insert(*face, value);
+                } else {
+                    object.render.local_appearance.remove(face);
+                }
+                object.material_dirty = true;
+                object.render.needs_records = true;
+            }
+            *appearance = retained;
+        }
+        self.sync_local_appearance_changes(changes);
+    }
+    pub fn clear_appearance_targets(&mut self, objects: &mut crate::world::objects::ObjectStore, ids: &[Uuid], entry: Option<Uuid>) {
+        self.local_appearance_targets.retain(|(id, _), appearance| {
+            if !ids.contains(id) {
+                return true;
+            }
+            let Some(remaining) = appearance.retain(|id| entry.is_some_and(|entry| id != entry)) else {
+                return false;
+            };
+            *appearance = remaining;
+            true
+        });
+        for id in ids {
+            let Some(index) = objects.index_of_uuid(id) else { continue };
+            if let Some(object) = objects.get_mut(index) {
+                let mut changed = false;
+                object.render.local_appearance.retain(|_, appearance| {
+                    let remaining = appearance.retain(|id| entry.is_some_and(|entry| id != entry));
+                    changed |= remaining != Some(*appearance);
+                    if let Some(remaining) = remaining {
+                        *appearance = remaining;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if changed {
+                    object.material_dirty = true;
+                    object.render.needs_records = true;
+                }
+            }
+        }
+    }
+    pub fn publish_local(&mut self, id: Uuid, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, pool: Option<Arc<StagingPool>>) {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.local && !e.local_pending) else {
+            return;
+        };
+        entry.sync_image_size(self.load_preferences.limit_texture_size);
+        let Some(source) = entry.source.clone() else {
+            return;
+        };
+        entry.local_pending = true;
+        entry.local_failed_generation = None;
+        let generation = entry.preview_generation;
+        let options = entry.options;
+        let tx = self.tx.clone();
+        let wake = ctx.clone();
+        jobs.execute(move || {
+            let result = prepare(id, generation, &source, options, pool.as_deref());
+            let _ = tx.send(Worker::Local(id, generation, result));
+            wake.request_repaint();
+        });
+    }
+    /// Mesh assets are CPU data, so installing them must not depend on the
+    /// graphics handle temporarily owned by App::frame during UI callbacks.
+    pub fn install_local_meshes(&mut self, meshes: &mut crate::scene::meshes::MeshStreamer, jobs: &crate::scene::jobs::Jobs) -> bool {
+        if self.local_uploads.is_empty() {
+            return false;
+        }
+        let mut remaining = Vec::new();
+        let mut changed = false;
+        for prepared in self.local_uploads.drain(..) {
+            if prepared.meshes.is_empty() || !prepared.textures.is_empty() || prepared.material.is_some() {
+                remaining.push(prepared);
+                continue;
+            }
+            let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == prepared.entry) else {
+                jobs.discard(prepared);
+                continue;
+            };
+            if entry.preview_generation != prepared.generation {
+                entry.local_pending = false;
+                jobs.discard(prepared);
+                continue;
+            }
+            for id in entry.local_mesh_ids.drain(..) {
+                meshes.remove_local(&id);
+            }
+            entry.local_scene_size = prepared.scene_size;
+            for mesh in prepared.meshes {
+                entry.local_mesh_ids.push(mesh.id);
+                meshes.insert_local(mesh.id, mesh.data, mesh.header, mesh.skin);
+            }
+            entry.local_published = true;
+            entry.local_generation = prepared.generation;
+            entry.local_pending = false;
+            changed = true;
+        }
+        self.local_uploads = remaining;
+        changed
+    }
+    pub fn watch_local(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
+        let now = Instant::now();
+        for entry in &mut self.entries {
+            if !entry.local_live {
+                continue;
+            }
+            let Some(watch) = &mut entry.watch else {
+                continue;
+            };
+            if watch.pending || watch.next > now {
+                continue;
+            }
+            watch.pending = true;
+            watch.next = now
+                + Duration::from_secs_f32(
+                    self.load_preferences
+                        .local_reload_seconds
+                        .clamp(if entry.source.is_none() { 5.0 } else { 0.1 }, 3600.0),
+                );
+            let paths = watch.paths.clone();
+            let id = entry.id;
+            let tx = self.tx.clone();
+            let wake = ctx.clone();
+            jobs.execute(move || {
+                let _ = tx.send(Worker::Watch(id, stamp(&paths)));
+                wake.request_repaint();
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_scene_objects_reduces_live_appearances_and_preserves_restoration() {
+        use crate::world::objects::{ObjKey, ObjectStore};
+        for count in [1, 3] {
+            for material in [false, true] {
+                let source = if material {
+                    Source::Material {
+                        value: PbrMaterial::default(),
+                        images: Box::new(std::array::from_fn(|_| None)),
+                    }
+                } else {
+                    Source::Texture(Arc::new(DecodedImage {
+                        width: 1,
+                        height: 1,
+                        components: 3,
+                        data: vec![255; 3],
+                        discard: 0,
+                    }))
+                };
+                let mut entry = Entry::new("local-demo".into(), Ok(source), Default::default());
+                entry.local = true;
+                entry.local_published = true;
+                let id = entry.id;
+                let mut imports = Imports {
+                    entries: vec![entry],
+                    ..Default::default()
+                };
+                let mut objects = ObjectStore::default();
+                let mut updates = Vec::new();
+                for n in 0..count {
+                    let mut update = crate::demo::action_avatar(false);
+                    update.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+                    update.parent_id = 0;
+                    update.local_id = 970 + n as u32;
+                    update.full_id = Uuid::new_v4();
+                    objects.upsert(1, update.clone());
+                    imports.target_local(id, update.full_id, &[], false);
+                    updates.push(update);
+                }
+                imports.apply_appearance_targets(&mut objects);
+                assert_eq!(imports.appearance_status(&objects).faces.len(), count);
+                for (n, update) in updates.iter().enumerate() {
+                    objects.remove(&ObjKey {
+                        region: 1,
+                        local_id: update.local_id,
+                    });
+                    let status = imports.appearance_status(&objects);
+                    assert_eq!(status.faces.len(), count - n - 1);
+                    assert_eq!(status.textures + status.materials, usize::from(n + 1 < count));
+                    assert_eq!(status.remembered_objects, count, "absent objects keep their stored applications");
+                }
+                objects.upsert(1, updates[0].clone());
+                imports.apply_appearance_targets(&mut objects);
+                let status = imports.appearance_status(&objects);
+                assert_eq!(status.faces.len(), 1);
+                assert_eq!((status.textures, status.materials), if material { (0, 1) } else { (1, 0) });
+                assert_eq!(imports.entries.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn local_duplicates_join_the_registry_and_share_file_removal_without_resurrection() {
+        use crate::world::objects::{LocalAppearance, ObjectStore};
+        for removal in 0..3 {
+            let removed_in_flight = removal != 0;
+            let mut update = crate::demo::action_avatar(false);
+            update.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+            update.parent_id = 0;
+            let original_id = update.full_id;
+            let mut objects = ObjectStore::default();
+            objects.upsert(0, update.clone());
+            let mut entry = Entry::new(
+                "local.gltf".into(),
+                Ok(Source::Material {
+                    value: PbrMaterial::default(),
+                    images: Box::new(std::array::from_fn(|_| None)),
+                }),
+                Default::default(),
+            );
+            entry.local = true;
+            entry.local_published = true;
+            let material = entry.id;
+            let mut imports = Imports {
+                entries: vec![entry],
+                ..Default::default()
+            };
+            imports.set_local_appearance_target(original_id, Some(1), Some(LocalAppearance::Material(material)));
+            imports.apply_appearance_targets(&mut objects);
+            objects.expect_local_duplicates(0, &[update.local_id], glam::Vec3::X, false, None);
+            if removal == 1 {
+                imports.entries.clear();
+            } else if removal == 2 {
+                imports.clear_all_appearance_targets(&mut objects);
+            }
+            update.local_id += 100;
+            update.full_id = Uuid::new_v4();
+            update.position += glam::Vec3::X;
+            let copy_id = update.full_id;
+            let copy = objects.upsert(0, update);
+            imports.sync_local_duplicate_bindings(&mut objects);
+            if removed_in_flight {
+                assert!(objects.get(copy).unwrap().render.local_appearance.is_empty());
+                assert!(!imports.local_appearance_targets.contains_key(&(copy_id, Some(1))));
+                continue;
+            }
+            assert_eq!(
+                imports.local_appearance_targets[&(copy_id, Some(1))],
+                LocalAppearance::Material(material)
+            );
+            assert_eq!(imports.appearance_status(&objects).remembered_objects, 2);
+            imports.clear_appearance_targets(&mut objects, &[original_id], None);
+            assert_eq!(
+                objects.get(copy).unwrap().local_appearance(1),
+                Some(LocalAppearance::Material(material))
+            );
+            imports.clear_appearance_targets(&mut objects, &[copy_id], Some(material));
+            imports.apply_appearance_targets(&mut objects);
+            assert!(objects.get(copy).unwrap().render.local_appearance.is_empty());
+        }
+    }
+
+    #[test]
+    fn removing_a_local_map_preserves_other_channels_and_does_not_reapply_it() {
+        use crate::world::objects::{LocalAppearance, LocalTextureSlot, ObjectStore};
+        let mut update = crate::demo::action_avatar(false);
+        update.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        let id = update.full_id;
+        let mut objects = ObjectStore::default();
+        let index = objects.upsert(0, update);
+        let mut imports = Imports::default();
+        let mut appearance = None;
+        for (n, slot) in [LocalTextureSlot::Diffuse, LocalTextureSlot::Normal, LocalTextureSlot::Specular]
+            .into_iter()
+            .enumerate()
+        {
+            let mut entry = Entry::new(
+                format!("channel-{n}.png").into(),
+                Ok(Source::Texture(Arc::new(DecodedImage {
+                    width: 1,
+                    height: 1,
+                    components: 3,
+                    data: vec![128, 128, 255],
+                    discard: 0,
+                }))),
+                Default::default(),
+            );
+            entry.local = true;
+            entry.local_published = true;
+            appearance = LocalAppearance::with_texture(appearance, slot, Some(entry.id));
+            imports.entries.push(entry);
+        }
+        let diffuse = imports.entries[0].id;
+        let normal = imports.entries[1].id;
+        let specular = imports.entries[2].id;
+        imports.set_local_appearance_target(id, Some(0), appearance);
+        imports.apply_appearance_targets(&mut objects);
+        assert_eq!(imports.appearance_status(&objects).textures, 3);
+        imports.clear_appearance_targets(&mut objects, &[id], Some(normal));
+        imports.apply_appearance_targets(&mut objects);
+        let object = objects.get(index).unwrap();
+        assert_eq!(object.local_texture(0, LocalTextureSlot::Diffuse), Some(diffuse));
+        assert_eq!(object.local_texture(0, LocalTextureSlot::Normal), None);
+        assert_eq!(object.local_texture(0, LocalTextureSlot::Specular), Some(specular));
+        assert_eq!(imports.appearance_status(&objects).textures, 2);
+        // Applying a surface from the library preserves the map bindings too.
+        imports.target_local(normal, id, &[], false);
+        imports.apply_appearance_targets(&mut objects);
+        assert_eq!(
+            objects.get(index).unwrap().local_texture(0, LocalTextureSlot::Diffuse),
+            Some(normal)
+        );
+        assert_eq!(
+            objects.get(index).unwrap().local_texture(0, LocalTextureSlot::Specular),
+            Some(specular)
+        );
+        imports.clear_all_appearance_targets(&mut objects);
+        assert!(objects.get(index).unwrap().render.local_appearance.is_empty());
+    }
+
+    #[test]
+    fn local_appearance_applies_selected_faces_and_restores_latest_server_state() {
+        use crate::world::objects::{LocalAppearance, ObjectStore};
+        let mut update = crate::demo::action_avatar(false);
+        update.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        let id = update.full_id;
+        let server_material = Uuid::new_v4();
+        update.extra.render_materials = vec![(0, server_material)];
+        let mut objects = ObjectStore::default();
+        let index = objects.upsert(0, update.clone());
+        let mut texture = Entry::new(
+            "image.png".into(),
+            Ok(Source::Texture(Arc::new(DecodedImage {
+                width: 1,
+                height: 1,
+                components: 3,
+                data: vec![255; 3],
+                discard: 0,
+            }))),
+            Default::default(),
+        );
+        let texture_id = texture.id;
+        let mut material = Entry::new(
+            "material.gltf".into(),
+            Ok(Source::Material {
+                value: PbrMaterial::default(),
+                images: Box::new(std::array::from_fn(|_| None)),
+            }),
+            Default::default(),
+        );
+        material.local_published = true;
+        let material_id = material.id;
+        texture.local = true;
+        let mut imports = Imports {
+            entries: vec![texture, material],
+            ..Default::default()
+        };
+        imports.target_local(texture_id, id, &[], false);
+        imports.apply_appearance_targets(&mut objects);
+        assert!(
+            objects.get(index).expect("object").render.local_appearance.is_empty(),
+            "wait until the local asset is installed"
+        );
+        imports.entries[0].local_published = true;
+        imports.apply_appearance_targets(&mut objects);
+        let object = objects.get(index).expect("object");
+        assert_eq!(object.visual_texture_face(0).texture, texture_id);
+        assert_eq!(
+            object.visual_material(0),
+            None,
+            "a texture preview replaces the visible PBR material"
+        );
+        assert_eq!(object.extra.render_materials, update.extra.render_materials);
+        assert_ne!(object.te.as_ref().expect("server TE").face(0).texture, texture_id);
+        imports.target_local(material_id, id, &[1], false);
+        imports.apply_appearance_targets(&mut objects);
+        assert_eq!(
+            objects.get(index).expect("object").local_appearance(0),
+            Some(LocalAppearance::Texture(texture_id))
+        );
+        assert_eq!(objects.get(index).expect("object").visual_material(1), Some(material_id));
+        // Only effective local appearances are reported, once per source,
+        // even when the all-face binding is overridden on a particular face.
+        let status = imports.appearance_status(&objects);
+        assert_eq!((status.textures, status.materials, status.remembered_objects), (1, 1, 1));
+        assert_eq!(status.faces.len(), 1);
+        assert_eq!(status.faces[&index] & 3, 3);
+        // Simulator updates remain authoritative underneath both local previews.
+        update.extra.render_materials = vec![(0, Uuid::new_v4()), (1, server_material)];
+        objects.upsert(0, update.clone());
+        assert_eq!(objects.get(index).expect("object").visual_material(1), Some(material_id));
+        imports.clear_appearance_targets(&mut objects, &[id], Some(material_id));
+        assert_eq!(
+            objects.get(index).expect("object").visual_material(1),
+            None,
+            "the underlying local texture remains"
+        );
+        imports.clear_appearance_targets(&mut objects, &[id], None);
+        let object = objects.get(index).expect("object");
+        assert_eq!(object.visual_material(0), Some(update.extra.render_materials[0].1));
+        assert_eq!(object.visual_material(1), Some(server_material));
+        assert_eq!(object.visual_texture_face(0), *update.texture_entry.as_ref().expect("TE").face(0));
+        assert!(object.material_dirty && object.render.needs_records);
+        assert!(imports.local_appearance_targets.is_empty());
+        assert!(imports.appearance_status(&objects).faces.is_empty());
+    }
+
+    #[test]
+    fn local_mesh_jobs_encode_and_install_without_a_graphics_handle_and_replace_only_current_results() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let mut entry = Entry::new(
+            "mesh.dae".into(),
+            Ok(Source::Mesh(Box::new(crate::imports::tests::mesh_fixture()))),
+            Default::default(),
+        );
+        entry.local = true;
+        let id = entry.id;
+        let mut imports = Imports {
+            entries: vec![entry],
+            ..Default::default()
+        };
+        let mut streamer =
+            crate::scene::meshes::MeshStreamer::new(std::env::temp_dir().join(format!("aurora-local-mesh-{}", Uuid::new_v4())));
+        let receive = |imports: &mut Imports| {
+            let Worker::Local(received, generation, result) =
+                imports.rx.recv_timeout(Duration::from_secs(10)).expect("local worker finishes")
+            else {
+                panic!("local mesh result")
+            };
+            assert_eq!(received, id);
+            let prepared = result.expect("mesh preparation needs no GPU staging");
+            assert_eq!(prepared.generation, generation);
+            assert!(prepared.textures.is_empty() && prepared.material.is_none());
+            let mesh = &prepared.meshes[0];
+            let section = aurora_assets::mesh::section_bytes(&mesh.data, mesh.header.lods[3].expect("high LOD")).expect("high section");
+            let faces = aurora_assets::decode_mesh_lod(section).expect("runtime decoder accepts the local mesh");
+            assert_eq!(faces.iter().map(|face| face.indices.len() / 3).sum::<usize>(), 12);
+            imports.local_uploads.push(prepared);
+        };
+        imports.publish_local(id, &jobs, &ctx, None);
+        assert!(imports.entries[0].local_pending);
+        receive(&mut imports);
+        assert!(imports.install_local_meshes(&mut streamer, &jobs));
+        let original = imports.entries[0].local_mesh_ids[0];
+        let original_ids = imports.entries[0].local_mesh_ids.clone();
+        assert!(streamer.meta(&original).is_some());
+        assert!(imports.entries[0].local_published);
+        assert!(!imports.entries[0].local_pending);
+
+        imports.publish_local(id, &jobs, &ctx, None);
+        receive(&mut imports);
+        imports.entries[0].invalidate_preview();
+        assert!(
+            !imports.install_local_meshes(&mut streamer, &jobs),
+            "an obsolete result cannot replace the active mesh"
+        );
+        assert_eq!(imports.entries[0].local_mesh_ids, original_ids);
+        assert!(
+            !imports.entries[0].local_pending,
+            "an obsolete result must not prevent a new request"
+        );
+
+        imports.publish_local(id, &jobs, &ctx, None);
+        receive(&mut imports);
+        assert!(imports.install_local_meshes(&mut streamer, &jobs));
+        let replacement = imports.entries[0].local_mesh_ids[0];
+        assert_ne!(replacement, original);
+        assert!(streamer.meta(&replacement).is_some());
+        assert!(streamer.meta(&original).is_none(), "reloading retires the former local mesh");
+        assert!(
+            original_ids.iter().all(|id| streamer.meta(id).is_none()),
+            "retire the complete old assembly too"
+        );
+        assert_eq!(imports.entries[0].local_generation, imports.entries[0].preview_generation);
+        assert!(imports.local_uploads.is_empty());
+    }
+}

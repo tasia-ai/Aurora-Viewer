@@ -1,0 +1,218 @@
+//! What crosses from the main thread to the render thread, and back.
+//!
+//! A [`FramePacket`] is everything one frame needs, owned: the render
+//! thread never reads the scene's stores, which the main thread is already
+//! changing for the next frame. It holds
+//!
+//! - the frame's write journal (writes.rs): dirty ranges of the draw
+//!   records, face and object tables, joint palettes, skin bindings,
+//!   geometry and texel writes, texture locations; and the streamed copies
+//!   recorded for it (upload.rs), with the staging chunks they free;
+//! - the scene's GPU buffers and bind group as they are for this frame
+//!   ([`SceneGpu`]): the main thread may replace them (a table that grows,
+//!   a new texture page) while the frame is still being drawn;
+//! - camera, environment, lights and probes ([`FrameParams`]), the draw
+//!   lists still built on the CPU ([`DrawLists`]: terrain, water, blended
+//!   faces, glow, debug, selection, impostors, particles) and the view of
+//!   the GPU culling;
+//! - the interface: egui shapes, still to tessellate, and texture changes
+//!   (ui_frame.rs);
+//! - the window surface state and the render settings to apply;
+//! - the readbacks asked for: the pixel under the cursor, the pixels
+//!   clicked on (their depth, the faces drawn there), a capture.
+//!
+//! A [`FrameResult`] comes back once the frame is presented: its
+//! statistics, the readbacks that arrived, and the packet's buffers to
+//! fill again.
+
+use crate::drawn_pick::{DrawnAnswer, DrawnRequest};
+use crate::gpu_cull::CullCounts;
+use crate::pick::{ClickAnswer, ClickRequest};
+use crate::types::{DrawLists, FrameParams, RenderSettings, RenderStats};
+use crate::ui_frame::EguiFrame;
+use crate::upload::FrameUploads;
+use crate::writes::GpuWrites;
+use glam::Vec3;
+use std::time::Instant;
+
+/// Capture of the presented image asked with a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Capture {
+    /// The 3D view, before the interface is drawn over it.
+    Scene,
+    /// The whole frame.
+    Full,
+    /// The whole frame, drawn offscreen at the photo's size.
+    Snapshot(crate::SnapshotSpec),
+    /// A film's frame, read back without waiting (film_readback.rs): the 3D
+    /// view of the window's frame, or (`Some`) the frame drawn offscreen at
+    /// the film's size, as a photo is.
+    Film(u64, Option<crate::SnapshotSpec>),
+}
+
+/// Which capture a frame carries: the scene alone wins over the whole
+/// frame (one answer resets both requests), none when the surface cannot be
+/// read back.
+pub(crate) fn capture_for(scene: bool, full: bool, can_capture: bool) -> Option<Capture> {
+    match (can_capture, scene, full) {
+        (false, _, _) | (_, false, false) => None,
+        (_, true, _) => Some(Capture::Scene),
+        (_, false, true) => Some(Capture::Full),
+    }
+}
+
+/// Window surface as the main thread wants it for a frame; the render
+/// thread reconfigures the swapchain when it differs from what it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SurfaceState {
+    pub width: u32,
+    pub height: u32,
+    pub vsync: bool,
+}
+
+/// The scene's data on the GPU for one frame: handles (reference counted)
+/// taken when the frame is handed over.
+#[derive(Clone)]
+pub(crate) struct SceneGpu {
+    /// Draw records, joint palettes and skin bindings (one bind group).
+    pub records: wgpu::Buffer,
+    pub palettes: wgpu::Buffer,
+    pub skin_binds: wgpu::Buffer,
+    /// What the records' model matrices and the palettes were when the last
+    /// frame was drawn (motion vectors; `motion_history.rs` keeps them).
+    pub prev_models: wgpu::Buffer,
+    pub prev_palettes: wgpu::Buffer,
+    /// Changes when one of the five buffers above was reallocated.
+    pub records_key: (u64, u64),
+    /// Face table (one entry per draw record) and object table of the GPU
+    /// culling, with their sizes.
+    pub faces: wgpu::Buffer,
+    pub face_count: usize,
+    pub objects: wgpu::Buffer,
+    pub object_count: usize,
+    /// Joint boxes of the rigged geometries the culling poses.
+    pub joint_boxes: wgpu::Buffer,
+    /// Record ids handed out so far (sizes the occlusion's visibility flags).
+    pub record_slots: usize,
+    /// Texture pages, sampler and locations.
+    pub textures: wgpu::BindGroup,
+    pub vertices: wgpu::Buffer,
+    pub skin: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+}
+
+/// Buffers of a packet that keep their memory from frame to frame.
+#[derive(Default)]
+pub(crate) struct Spent {
+    pub writes: GpuWrites,
+    pub lists: DrawLists,
+}
+
+pub(crate) struct FramePacket {
+    /// Optional caller-owned output, retained through GPU submission. None
+    /// acquires the desktop swapchain (or the existing snapshot target).
+    pub output: Option<wgpu::Texture>,
+    /// Frames handed over before this one.
+    pub index: u64,
+    pub writes: GpuWrites,
+    pub uploads: FrameUploads,
+    pub scene: SceneGpu,
+    pub params: FrameParams,
+    pub lists: DrawLists,
+    pub ui: Option<EguiFrame>,
+    /// The windows of the interface outside the viewer's (outside.rs):
+    /// opened, closed, and those to draw after this frame.
+    pub outside: crate::outside::Packet,
+    pub surface: SurfaceState,
+    pub settings: RenderSettings,
+    /// Pixel whose depth to read back (hover; answered a few frames later).
+    pub hover: Option<(u32, u32)>,
+    /// Clicks made on the frame before this one: their depth is copied
+    /// before this frame is encoded, and answered with a later result.
+    pub picks: Vec<ClickRequest>,
+    /// Pixels whose drawn faces to read back: drawn again in this frame,
+    /// answered with a later result (drawn_pick.rs).
+    pub drawn: Vec<DrawnRequest>,
+    /// Requests of earlier frames given up since the frame before: not
+    /// drawn for if they still wait.
+    pub drawn_forgotten: Vec<u64>,
+    pub capture: Option<Capture>,
+    /// The panorama to project from the cube of the six faces, before the
+    /// frame is drawn (equirect.rs); answered by a later result.
+    pub equirect: Option<Box<crate::EquirectJob>>,
+    /// Count the luminance histogram of this frame shown at that exposure
+    /// (the photo viewfinder; answered a few frames later).
+    pub histogram: Option<f32>,
+    /// A small picture of this frame's 3D view, tagged (thumbnail.rs;
+    /// answered a few frames later, never waited for).
+    pub thumbnail: Option<u64>,
+    /// The second camera's view, drawn after this frame (second_view.rs).
+    pub second_view: Option<crate::second_view::SecondViewJob>,
+    /// Start the motion history again (`Renderer::cut_motion_history`).
+    pub motion_cut: bool,
+    /// How far every position moved since the last frame (m, x and y): a
+    /// border crossing made them relative to another region
+    /// (`Renderer::shift_world`). The weather's memories move with them.
+    pub world_shift: [f32; 2],
+    /// The faces the ray-traced shadows trace this frame (rt_shadows.rs;
+    /// None when the device does not trace).
+    pub rt: Option<std::sync::Arc<crate::rt_shadows::Faces>>,
+    /// When the frame began reading its input (`Renderer::mark_input`):
+    /// the time to its presentation is the latency the frame pacing cuts.
+    pub input_at: Option<Instant>,
+}
+
+pub(crate) struct FrameResult {
+    pub index: u64,
+    /// The renderer's side of the statistics (the scene's stores add theirs).
+    pub stats: RenderStats,
+    /// Last hover answer: world position under the requested pixel.
+    pub hover: Option<Vec3>,
+    /// The clicks answered since the last result.
+    pub picks: Vec<ClickAnswer>,
+    /// What was drawn under the pixels asked, by ticket.
+    pub drawn: Vec<DrawnAnswer>,
+    /// The poser's part pick read back since the last result (part_pick.rs):
+    /// the visible part class under the cursor, 0 for none of the subject.
+    pub part_pick: Option<(u32, [u32; 2])>,
+    /// Last GPU culling counts read back.
+    pub cull: CullCounts,
+    /// The capture asked with this frame (width, height, RGBA8); None when
+    /// the frame could not be drawn (no swapchain image).
+    pub captured: Option<(u32, u32, Vec<u8>)>,
+    /// The frame was a photo (`Capture::Snapshot`): `captured` is its image,
+    /// None when it could not be drawn.
+    pub snapshot: bool,
+    /// The oldest panorama asked whose readback is over (width, height,
+    /// RGBA8); Some(None) when it could not be made.
+    pub equirect: Option<crate::equirect::Answer>,
+    /// The luminance histogram counted lately (`FramePacket::histogram`).
+    pub histogram: Option<Box<[u32; crate::HISTOGRAM_BINS]>>,
+    /// The small pictures made since the last result (`FramePacket::thumbnail`).
+    pub thumbnails: Vec<crate::Thumbnail>,
+    /// What became of the windows outside since the last result.
+    pub outside: Vec<crate::OutsideEvent>,
+    /// The film frames read back since the last result, in their order.
+    pub films: Vec<crate::film_readback::FilmFrame>,
+    /// The ray tracer that drew this frame (`RtShadows::made`), 0 without
+    /// one: turned off, or still being made.
+    pub rt: u32,
+    pub spent: Spent,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_capture_wins_and_needs_a_readable_surface() {
+        assert_eq!(capture_for(false, false, true), None);
+        assert_eq!(capture_for(true, false, true), Some(Capture::Scene));
+        assert_eq!(capture_for(false, true, true), Some(Capture::Full));
+        // both asked: the 3D view alone, as before (one answer for both)
+        assert_eq!(capture_for(true, true, true), Some(Capture::Scene));
+        // a surface without COPY_SRC never answers: no capture is carried,
+        // so the frame is not made to wait for one
+        assert_eq!(capture_for(true, true, false), None);
+    }
+}

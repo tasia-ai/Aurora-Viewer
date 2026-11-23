@@ -1,0 +1,1268 @@
+//! "Environment" window and "Personal lighting".
+//!
+//! The selector is Firestorm's quick preferences environment block
+//! (FloaterQuickPrefs, newview/quickprefs.cpp, floater_quickprefs.xml:
+//! "Sky environment", "Water environment", "Day/Night" lists with < > arrows,
+//! "Personal lighting…" and the reset button), plus Aurora's time of day
+//! presets. "Personal lighting" follows LLFloaterEnvironmentAdjust
+//! (newview/llfloaterenvironmentadjust.cpp, floater_adjust_environment.xml):
+//! the same controls, ranges and scales, on the local sky. Both originally
+//! LGPL 2.1.
+
+use super::widgets::{self, Floater};
+use crate::theme::Palette;
+use crate::world::eep::SkyFrame;
+use crate::world::eep_env::{EnvSelector, LocalView};
+use crate::world::env_select::{self, SettingsCatalog, SettingsKind, Shown};
+use crate::world::inventory::Inventory;
+use egui::{RichText, Vec2};
+use glam::{Quat, Vec3};
+use uuid::Uuid;
+
+use crate::weather::WeatherSettings;
+
+/// What the window asks the app to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvAction {
+    /// Apply a settings item from a list.
+    Pick(SettingsKind, Uuid),
+    /// "Shared environment" (the reset button).
+    Shared,
+    /// A time of day preset (1..=4).
+    Preset(u8),
+    /// Keep the local environment for the parcel under the agent.
+    SaveParcel,
+    /// Forget what is kept for that parcel.
+    ForgetParcel,
+}
+
+/// What can be done for the parcel under the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParcelChoice {
+    /// No local environment to keep, or no parcel yet.
+    #[default]
+    Nothing,
+    Save,
+    Saved,
+}
+
+/// LLFloaterEnvironmentAdjust slider scales.
+const SLIDER_SCALE_SUN_AMBIENT: f32 = 3.0;
+const SLIDER_SCALE_BLUE_HORIZON_DENSITY: f32 = 2.0;
+const SLIDER_SCALE_GLOW_R: f32 = 20.0;
+const SLIDER_SCALE_GLOW_B: f32 = -5.0;
+/// F_APPROXIMATELY_ZERO (llmath.h).
+const APPROXIMATELY_ZERO: f32 = 0.00001;
+
+/// The least width of the selector's label column; the real one comes from
+/// [`label_column_w`], so that "Sky environment" / "Water environment" are
+/// not painted over their lists (#3109).
+const LABEL_W: f32 = 74.0;
+const COMBO_W: f32 = 216.0;
+/// Height of a list's entries under its search field.
+const LIST_H: f32 = 420.0;
+const LABEL_FONT: f32 = 12.5;
+/// Width of the Environment window with a label column of [`LABEL_W`]; a
+/// wider column widens the window by as much.
+const SELECTOR_W: f32 = 440.0;
+
+/// The labels of the selector's rows: sky, water, day cycle and time of day.
+fn selector_labels() -> [&'static str; 4] {
+    [
+        aurora_i18n::tr!("ui-environment-sky-environment"),
+        aurora_i18n::tr!("ui-environment-water-environment"),
+        aurora_i18n::tr!("extra-day-night"),
+        aurora_i18n::tr!("ui-environment-time"),
+    ]
+}
+
+/// Widest of `labels` at the selector's label size, so the column fits the
+/// current language instead of a fixed English guess.
+fn label_column_w(ctx: &egui::Context, labels: &[&str]) -> f32 {
+    let font = egui::FontId::proportional(LABEL_FONT);
+    labels
+        .iter()
+        .map(|label| {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap((*label).to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+                    .size()
+                    .x
+            })
+        })
+        .fold(LABEL_W, f32::max)
+        .ceil()
+}
+
+/// Label in a fixed column, cut at the column's width so a long string
+/// cannot cover the list (on the width only: a large text size is taller
+/// than the row's 20 px and keeps its descenders).
+fn paint_selector_label(ui: &mut egui::Ui, p: &Palette, label: &str, tip: &str, label_w: f32) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(label_w, 20.0), egui::Sense::hover());
+    let clip = egui::Rect::from_x_y_ranges(rect.x_range(), ui.clip_rect().y_range()).intersect(ui.clip_rect());
+    ui.painter().with_clip_rect(clip).text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(LABEL_FONT),
+        p.ink,
+    );
+    if !tip.is_empty() {
+        resp.on_hover_text(tip);
+    }
+}
+
+#[derive(Default)]
+pub struct EnvironmentUi {
+    /// The Weather window's clean-up button was pressed (taken by the app:
+    /// the snow lying, the wet ground and puddles, the footprints and the
+    /// snow on avatars go at once).
+    pub weather_clean: bool,
+    /// Its snow-fill button was pressed (taken by the app: the snow lies
+    /// everywhere as deep as a long snowfall leaves it).
+    pub weather_fill: bool,
+    catalog: SettingsCatalog,
+    /// Inventory generation, sort and A–Z choice the lists were built
+    /// from, and when.
+    built: Option<(u64, super::inventory::view::Sort, bool)>,
+    built_at: Option<std::time::Instant>,
+    /// Folders still to load for the lists (0: complete).
+    pub scan_left: usize,
+    /// "Reset" of "Personal lighting" waits for a confirmation
+    /// (PersonalSettingsConfirmReset).
+    confirm_reset: bool,
+    /// The sun and moon beacons of "Personal lighting" (kept by the app).
+    pub beacons: [bool; 2],
+    /// Where the real night sky is seen from (kept by the app in the
+    /// settings; `None` with the Legacy Viewer's stars).
+    pub night: Option<NightSkyPick>,
+    /// The Aurora Weather window is open (from the Environment window).
+    pub weather_open: bool,
+    /// The parcel button (kept by the app).
+    pub parcel_choice: ParcelChoice,
+    /// Open this list's drop-down on the next frame (demo captures).
+    pub open_list: Option<SettingsKind>,
+    /// Type this into an open list's search field (demo captures).
+    pub search_list: Option<(SettingsKind, &'static str)>,
+    /// RLVa holds the environment (@setenv or @setsphere, kept by the app):
+    /// the lists, "Personal lighting", the way back to the shared
+    /// environment and the time presets are greyed, as
+    /// FloaterQuickPrefs::enableWindlightButtons does
+    /// (indra/newview/quickprefs.cpp). The Environment window has them
+    /// greyed too, where the Legacy Viewer has no such window.
+    pub rlva_locked: bool,
+    /// `AURORA_DEMO_WEATHER_WINDOW` was looked at (once, at the start).
+    demo_weather_done: bool,
+}
+
+impl EnvironmentUi {
+    /// Rebuild the lists when the inventory changed (loadPresets), at most
+    /// once a second while folders keep arriving.
+    pub fn refresh(&mut self, ctx: &egui::Context, inv: &Inventory) {
+        let version = (inv.generation, super::inventory::view::picker_sort(ctx), lists_by_name(ctx));
+        let due = self.built_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1)) || self.scan_left == 0;
+        let sort_changed = self.built.is_some_and(|built| (built.1, built.2) != (version.1, version.2));
+        if self.built != Some(version) && (due || sort_changed) {
+            let ranks = list_ranks(ctx, inv);
+            self.catalog = SettingsCatalog::build(inv, |id| ranks.rank(id));
+            self.built = Some(version);
+            self.built_at = Some(std::time::Instant::now());
+        }
+    }
+
+    pub fn catalog(&self) -> &SettingsCatalog {
+        &self.catalog
+    }
+
+    /// The selector window. `lighting` opens "Personal lighting".
+    pub fn show_selector(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        view: LocalView,
+        loading: bool,
+        time_of_day: u8,
+        open: &mut bool,
+        lighting: &mut bool,
+        weather: &mut WeatherSettings,
+    ) -> Vec<EnvAction> {
+        let mut out = Vec::new();
+        let screen = ctx.content_rect();
+        // left of the notification toasts (top right)
+        let pos = egui::pos2(screen.right() - 740.0, screen.top() + 90.0);
+        // as wide as its labels ask: English needs more than French or
+        // Japanese, whose labels fit the least column
+        let label_w = label_column_w(ctx, &selector_labels());
+        Floater::new(
+            "environment_selector",
+            aurora_i18n::tr!("common-environment"),
+            pos,
+            Vec2::new(SELECTOR_W + label_w - LABEL_W, 300.0),
+        )
+        .fixed()
+        .help(aurora_i18n::tr!("ui-environment-choose-a-sky-water-or-day-cycle-from-your"))
+        .show(ctx, p, open, |ui| {
+            let mut weather_open = self.weather_open;
+            self.selector_body(
+                ui,
+                p,
+                view,
+                loading,
+                Some(time_of_day),
+                LABEL_W,
+                lighting,
+                Some(&mut weather_open),
+                &mut out,
+            );
+            self.weather_open = weather_open;
+        });
+        // Aurora Weather, its own window (opened from the Environment window
+        // or the Quick preferences, drawn here for both)
+        if !self.demo_weather_done {
+            self.demo_weather_done = true;
+            if let Some(mode) = crate::demo::env::weather_window() {
+                crate::demo::env::weather_scene(mode, weather);
+                self.weather_open = true;
+            }
+        }
+        let mut weather_open = self.weather_open;
+        self.show_weather(ctx, p, weather, &mut weather_open);
+        self.weather_open = weather_open;
+        out
+    }
+
+    /// "Aurora Weather": the weather drawn for this viewer, beside the
+    /// Environment window (Aurora's own: the Legacy Viewer has none).
+    fn show_weather(&mut self, ctx: &egui::Context, p: &Palette, weather: &mut WeatherSettings, open: &mut bool) {
+        if !*open {
+            return;
+        }
+        let screen = ctx.content_rect();
+        // left of the Environment window, which it opens beside
+        let left = screen.right() - 750.0 - super::weather_window::WINDOW_W;
+        let pos = egui::pos2(left.max(screen.left() + 10.0), screen.top() + 90.0);
+        let actions = Floater::new(
+            "aurora_weather",
+            aurora_i18n::tr!("ui-weather-aurora"),
+            pos,
+            Vec2::new(super::weather_window::WINDOW_W, 300.0),
+        )
+        .auto_height()
+        .help(aurora_i18n::tr!("ui-weather-window-help"))
+        .show(ctx, p, open, |ui| super::weather_window::body(ui, p, weather));
+        if let Some(actions) = actions {
+            self.weather_clean |= actions.clean;
+            self.weather_fill |= actions.fill;
+        }
+    }
+
+    /// The lists, "Personal lighting…", the reset button and (with
+    /// `time_of_day`) the time presets, shared by the Environment window and
+    /// the Quick preferences window (the Legacy Viewer's has no presets);
+    /// `label_w` is the width of the labels' column.
+    #[allow(clippy::too_many_arguments)]
+    pub fn selector_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        view: LocalView,
+        loading: bool,
+        time_of_day: Option<u8>,
+        label_w: f32,
+        lighting: &mut bool,
+        weather_open: Option<&mut bool>,
+        out: &mut Vec<EnvAction>,
+    ) {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
+        let [sky, water, day, time] = selector_labels();
+        // Quick preferences passes a wide column; the Environment window's
+        // 74 px was too narrow for English "Water environment" (#3109).
+        let label_w = label_w.max(label_column_w(ui.ctx(), &[sky, water, day, time]));
+        let free = !self.rlva_locked;
+        let rows = [
+            (SettingsKind::Sky, sky, aurora_i18n::tr!("ui-environment-sky-settings"), view.sky),
+            (
+                SettingsKind::Water,
+                water,
+                aurora_i18n::tr!("ui-environment-water-settings"),
+                view.water,
+            ),
+            (
+                SettingsKind::Day,
+                day,
+                aurora_i18n::tr!("ui-environment-day-cycle-settings"),
+                view.day,
+            ),
+        ];
+        for (kind, label, tip, shown) in rows {
+            widgets::surface(ui, p, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    paint_selector_label(ui, p, label, tip, label_w);
+                    ui.add_enabled_ui(free, |ui| {
+                        if let Some(a) = self.list_row(ui, p, kind, shown) {
+                            out.push(a);
+                        }
+                    });
+                });
+            });
+        }
+        ui.add_space(6.0);
+        widgets::divider(ui, p);
+        // Actions use the whole width, and wrap as the text grows (#3613).
+        // Indenting them by the labels' width clipped Aurora Weather.
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(free, |ui| {
+                if widgets::flat_button(ui, p, aurora_i18n::tr!("common-personal-lighting"))
+                    .on_hover_text(aurora_i18n::tr!("ui-environment-adjust-the-current-sky-for-your-view-only"))
+                    .clicked()
+                {
+                    *lighting = !*lighting;
+                }
+            });
+            // each arrow right after its own button: this one the sky's,
+            // water's and day cycle's (it leaves my own weather alone)
+            if widgets::icon_button(
+                ui,
+                p,
+                "restore",
+                aurora_i18n::tr!("ui-environment-return-to-shared-environment"),
+                free,
+            ) {
+                out.push(EnvAction::Shared);
+            }
+            // the parcel pin beside it: it keeps or forgets this same
+            // sky, water and day cycle for the parcel; greyed while RLVa
+            // holds the environment, like the lists
+            if self.parcel_choice == ParcelChoice::Saved {
+                let forget = ui
+                    .add_enabled_ui(free, |ui| {
+                        widgets::icon_toggle(ui, p, "map-pin-filled", aurora_i18n::tr!("parcel-environment-forget"), true)
+                    })
+                    .inner;
+                if forget && free {
+                    out.push(EnvAction::ForgetParcel);
+                }
+            } else if widgets::icon_button(
+                ui,
+                p,
+                "map-pin-filled",
+                aurora_i18n::tr!("parcel-environment-save"),
+                free && self.parcel_choice == ParcelChoice::Save,
+            ) {
+                out.push(EnvAction::SaveParcel);
+            }
+            // Aurora Weather after them ("Aurora" in the aurora gradient):
+            // this viewer's own weather, nothing for a region to set
+            let Some(open) = weather_open else {
+                return;
+            };
+            ui.add_space(12.0);
+            {
+                let font = widgets::control_font(ui, 12.0);
+                let label = crate::ui::options::aurora_word(p, aurora_i18n::tr!("ui-weather-aurora"), font, p.ink);
+                if ui
+                    .add_enabled(free, egui::Button::new(label).min_size(Vec2::new(0.0, 20.0)))
+                    .on_hover_text(aurora_i18n::tr!("ui-weather-window-tip"))
+                    .clicked()
+                {
+                    *open = !*open;
+                }
+            }
+        });
+        if let Some(time_of_day) = time_of_day {
+            widgets::divider(ui, p);
+            ui.horizontal(|ui| {
+                paint_selector_label(ui, p, time, "", label_w);
+                for (i, name) in [
+                    aurora_i18n::tr!("ui-environment-sunrise"),
+                    aurora_i18n::tr!("common-midday"),
+                    aurora_i18n::tr!("ui-environment-lie-down"),
+                    aurora_i18n::tr!("common-midnight"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let preset = i as u8 + 1;
+                    let on = time_of_day == preset;
+                    let text = RichText::new(*name).size(12.0).color(if on { p.on_accent } else { p.muted });
+                    let b = egui::Button::new(text)
+                        .fill(if on { p.violet } else { p.raised })
+                        .corner_radius(ui.visuals().window_corner_radius)
+                        .min_size(Vec2::new(0.0, 20.0));
+                    if ui
+                        .add_enabled(free, b)
+                        .on_hover_text(super::bars::time_of_day()[preset as usize])
+                        .clicked()
+                    {
+                        // FSRepeatedEnvTogglesShared is off by default: the
+                        // same preset again stays
+                        out.push(EnvAction::Preset(preset));
+                    }
+                }
+            });
+        }
+        let status = if self.scan_left > 0 {
+            aurora_i18n::tr!("ui-environment-loading-inventory-folders", value0 = format!("{}", self.scan_left))
+        } else if loading {
+            aurora_i18n::tr!("ui-environment-loading-settings").to_owned()
+        } else {
+            let c = &self.catalog;
+            aurora_i18n::tr!(
+                "ui-environment-skies-waters-day-cycles",
+                value0 = format!("{}", c.sky.len()),
+                value1 = format!("{}", c.water.len()),
+                value2 = format!("{}", c.day.len())
+            )
+        };
+        ui.label(RichText::new(status).size(11.0).color(p.muted_dim));
+    }
+
+    /// One list with its < > arrows.
+    fn list_row(&mut self, ui: &mut egui::Ui, p: &Palette, kind: SettingsKind, shown: Shown) -> Option<EnvAction> {
+        let salt = ("env_list", kind as u8);
+        // opened by `settings_list` itself: its combo sits in a child `Ui`,
+        // whose ids are not this one's
+        if self.open_list == Some(kind) {
+            self.open_list = None;
+            ui.data_mut(|d| d.insert_temp(demo_open_id(&salt), String::new()));
+        }
+        if let Some((k, text)) = self.search_list
+            && k == kind
+        {
+            self.search_list = None;
+            ui.data_mut(|d| d.insert_temp(demo_open_id(&salt), text.to_owned()));
+        }
+        settings_list(ui, p, &self.catalog, kind, shown, salt, COMBO_W).map(|id| EnvAction::Pick(kind, id))
+    }
+
+    /// "Personal lighting": edits the local sky at once. Returns
+    /// [`EnvAction::Shared`] when "Reset" is confirmed.
+    pub fn show_lighting(&mut self, ctx: &egui::Context, p: &Palette, eep: &mut EnvSelector, open: &mut bool) -> Option<EnvAction> {
+        let mut out = None;
+        let screen = ctx.content_rect();
+        let pos = egui::pos2(screen.right() - 1150.0, screen.top() + 90.0);
+        let was_open = *open;
+        Floater::new(
+            "personal_lighting",
+            aurora_i18n::tr!("ui-environment-personal-lighting"),
+            pos,
+            Vec2::new(400.0, 560.0),
+        )
+        .fixed()
+        .help(aurora_i18n::tr!("ui-environment-adjusts-the-sky-for-your-view-only-other-people"))
+        .show(ctx, p, open, |ui| {
+            let Some(mut s) = eep.personal_sky() else {
+                ui.label(
+                    RichText::new(aurora_i18n::tr!("ui-environment-no-local-sky-to-edit"))
+                        .size(12.0)
+                        .color(p.muted),
+                );
+                return;
+            };
+            let before = s;
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+            ui.spacing_mut().slider_width = 160.0;
+            section(ui, p, aurora_i18n::tr!("ui-environment-sky"));
+            egui::Grid::new("personal_lighting_colors")
+                .num_columns(4)
+                .spacing(Vec2::new(8.0, 4.0))
+                .show(ui, |ui| {
+                    color(ui, p, aurora_i18n::tr!("common-ambient"), &mut s.ambient, SLIDER_SCALE_SUN_AMBIENT);
+                    color(
+                        ui,
+                        p,
+                        aurora_i18n::tr!("ui-environment-sun"),
+                        &mut s.sunlight,
+                        SLIDER_SCALE_SUN_AMBIENT,
+                    );
+                    ui.end_row();
+                    color(
+                        ui,
+                        p,
+                        aurora_i18n::tr!("ui-environment-blue-horizon"),
+                        &mut s.blue_horizon,
+                        SLIDER_SCALE_BLUE_HORIZON_DENSITY,
+                    );
+                    color(
+                        ui,
+                        p,
+                        aurora_i18n::tr!("ui-environment-blue-density"),
+                        &mut s.blue_density,
+                        SLIDER_SCALE_BLUE_HORIZON_DENSITY,
+                    );
+                    ui.end_row();
+                    color(ui, p, aurora_i18n::tr!("ui-environment-clouds"), &mut s.cloud_color, 1.0);
+                    ui.end_row();
+                });
+            slider(
+                ui,
+                p,
+                aurora_i18n::tr!("ui-environment-haze-horizon"),
+                &mut s.haze_horizon,
+                0.0..=5.0,
+            );
+            slider(
+                ui,
+                p,
+                aurora_i18n::tr!("ui-environment-haze-density"),
+                &mut s.haze_density,
+                0.0..=5.0,
+            );
+            slider(
+                ui,
+                p,
+                aurora_i18n::tr!("ui-environment-cloud-coverage"),
+                &mut s.cloud_shadow,
+                0.0..=1.0,
+            );
+            slider(ui, p, aurora_i18n::tr!("ui-environment-cloud-size"), &mut s.cloud_scale, 0.01..=3.0);
+            let mut ambiance = s.probe_ambiance;
+            if slider(ui, p, aurora_i18n::tr!("ui-environment-probe-ambiance"), &mut ambiance, 0.0..=10.0)
+                .on_hover_text(aurora_i18n::tr!(
+                    "ui-environment-intensity-of-indirect-environment-lighting-at-zero-hdr-scale"
+                ))
+                .changed()
+            {
+                // setReflectionProbeAmbiance: the sky is no longer "classic"
+                s.probe_ambiance = ambiance;
+                s.can_auto_adjust = false;
+            }
+            // updateGammaLabel
+            let hdr = s.probe_ambiance != 0.0;
+            let r = slider(
+                ui,
+                p,
+                if hdr {
+                    aurora_i18n::tr!("ui-environment-hdr-scale")
+                } else {
+                    aurora_i18n::tr!("common-brightness")
+                },
+                &mut s.gamma,
+                0.0..=20.0,
+            );
+            if hdr {
+                r.on_hover_text(aurora_i18n::tr!(
+                    "ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies"
+                ));
+            }
+            section(ui, p, aurora_i18n::tr!("ui-environment-sun"));
+            // floater_adjust_environment's sunbeacon / moonbeacon
+            widgets::checkbox(ui, p, &mut self.beacons[0], aurora_i18n::tr!("ui-env-editor-sun-beacon"));
+            let (mut az, mut el) = azimuth_elevation(s.sun_rotation);
+            let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
+            let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
+            if a || e {
+                s.sun_rotation = rotation_from(az, el);
+            }
+            slider(ui, p, aurora_i18n::tr!("common-scale"), &mut s.sun_scale, 0.25..=20.0);
+            // glow: 40..0.2 shown as 0..1.99 (size), focus scaled by -5
+            let mut focus = s.glow.z / SLIDER_SCALE_GLOW_B;
+            let mut size = 2.0 - s.glow.x / SLIDER_SCALE_GLOW_R;
+            let f = slider(ui, p, aurora_i18n::tr!("ui-environment-glare-sharpness"), &mut focus, -2.0..=2.0).changed();
+            let z = slider(ui, p, aurora_i18n::tr!("ui-environment-glow-size"), &mut size, 0.0..=1.99).changed();
+            if f || z {
+                s.glow = Vec3::new((2.0 - size) * SLIDER_SCALE_GLOW_R, 0.0, focus * SLIDER_SCALE_GLOW_B);
+            }
+            slider(
+                ui,
+                p,
+                aurora_i18n::tr!("ui-environment-star-brightness"),
+                &mut s.star_brightness,
+                0.0..=500.0,
+            );
+            section(ui, p, aurora_i18n::tr!("ui-environment-moon"));
+            widgets::checkbox(ui, p, &mut self.beacons[1], aurora_i18n::tr!("ui-env-editor-moon-beacon"));
+            let (mut az, mut el) = azimuth_elevation(s.moon_rotation);
+            let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
+            let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
+            if a || e {
+                s.moon_rotation = rotation_from(az, el);
+            }
+            if let Some(night) = &mut self.night {
+                night_sky_rows(ui, p, night);
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if self.confirm_reset {
+                    ui.label(
+                        RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2"))
+                            .size(12.0)
+                            .color(p.ink),
+                    );
+                    if widgets::flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
+                        self.confirm_reset = false;
+                        out = Some(EnvAction::Shared);
+                    }
+                    if widgets::flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
+                        self.confirm_reset = false;
+                    }
+                } else if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
+                    .on_hover_text(aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"))
+                    .clicked()
+                {
+                    self.confirm_reset = true;
+                }
+            });
+            if !same_sky(&before, &s) {
+                eep.edit_personal(|sky| {
+                    *sky = s;
+                    true
+                });
+            }
+        });
+        if out.is_some() {
+            *open = false;
+        }
+        if was_open && !*open {
+            self.confirm_reset = false;
+        }
+        out
+    }
+}
+
+/// Personal Lighting's night sky rows: the same place, latitude and
+/// longitude as
+/// Preferences › Graphics › Environment (world/night_sky.rs), so a photo's
+/// stars can be set from the photo window's light panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NightSkyPick {
+    pub place: crate::world::night_sky::SkyPlace,
+    pub latitude: f32,
+    pub longitude: f32,
+    /// The longitude counts (the star hour is the real time).
+    pub real_time: bool,
+    /// Changed this frame.
+    pub changed: bool,
+}
+
+fn night_sky_rows(ui: &mut egui::Ui, p: &Palette, night: &mut NightSkyPick) {
+    use crate::world::night_sky::SkyPlace;
+    section(ui, p, aurora_i18n::tr!("ui-options-night-sky"));
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(130.0, 18.0), egui::Sense::hover());
+        ui.painter().text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            aurora_i18n::tr!("ui-options-night-sky-place"),
+            egui::FontId::proportional(12.0),
+            p.ink,
+        );
+        egui::ComboBox::from_id_salt("personal_lighting_sky_place")
+            .width(160.0)
+            .selected_text(night.place.label())
+            .show_ui(ui, |ui| {
+                for place in SkyPlace::ALL {
+                    night.changed |= ui.selectable_value(&mut night.place, place, place.label()).changed();
+                }
+            });
+    })
+    .response
+    .on_hover_text(aurora_i18n::tr!("ui-options-night-sky-place-help"));
+    if let Some(latitude) = night.place.latitude() {
+        night.latitude = latitude;
+    }
+    if let Some(longitude) = night.place.longitude() {
+        night.longitude = longitude;
+    }
+    // a preset's latitude is shown, greyed; Custom sets its own
+    let custom = night.place == SkyPlace::Custom;
+    ui.add_enabled_ui(custom, |ui| {
+        night.changed |= slider(
+            ui,
+            p,
+            aurora_i18n::tr!("ui-options-night-sky-latitude"),
+            &mut night.latitude,
+            -90.0..=90.0,
+        )
+        .changed();
+    });
+    // the longitude counts with the real time only (Preferences, "Star hour")
+    ui.add_enabled_ui(custom && night.real_time, |ui| {
+        night.changed |= slider(
+            ui,
+            p,
+            aurora_i18n::tr!("ui-options-night-sky-longitude"),
+            &mut night.longitude,
+            -180.0..=180.0,
+        )
+        .on_hover_text(aurora_i18n::tr!("ui-options-night-sky-longitude-help"))
+        .changed();
+    });
+}
+
+fn section(ui: &mut egui::Ui, p: &Palette, title: &str) {
+    ui.add_space(2.0);
+    ui.label(RichText::new(title).size(13.0).strong().color(p.ink));
+}
+
+pub(super) fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Response {
+    slider_w(ui, p, label, v, range, 130.0)
+}
+
+/// [`slider`] with a wider label column (the sky and water editors).
+pub(super) fn slider_w(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    label_w: f32,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, 18.0), egui::Sense::hover());
+        ui.painter().text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.0),
+            p.ink,
+        );
+        // clamped and stepped when moved only: a value off the 0.01 steps
+        // (any real sky) stays as it is, and the settings unchanged
+        ui.add(widgets::restricted_number(
+            egui::Slider::new(v, range)
+                .custom_parser(aurora_i18n::parse_number)
+                .step_by(0.01)
+                .max_decimals(2)
+                .clamping(egui::SliderClamping::Edits)
+                .trailing_fill(true),
+            widgets::TextPolicy::Decimal,
+        ))
+    })
+    .inner
+}
+
+/// A label and its color swatch (LLColorSwatchCtrl) showing `value / scale`,
+/// two grid cells.
+pub(super) fn color(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut Vec3, scale: f32) {
+    color_w(ui, p, label, value, scale, 122.0);
+}
+
+/// [`color`] with a wider label column (the sky and water editors).
+pub(super) fn color_w(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut Vec3, scale: f32, label_w: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, 20.0), egui::Sense::hover());
+    ui.painter().text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        p.ink,
+    );
+    // linear components, as egui's color button edited them
+    let [r, g, b] = (*value / scale).clamp(Vec3::ZERO, Vec3::ONE).to_array();
+    let mut srgba = egui::Color32::from(egui::Rgba::from_rgb(r, g, b)).to_srgba_unmultiplied();
+    ui.spacing_mut().interact_size = Vec2::new(44.0, 18.0);
+    if super::widgets::color_button(ui, p, ("sky_color", label), &mut srgba, false).changed() {
+        let linear = egui::Rgba::from(egui::Color32::from_rgb(srgba[0], srgba[1], srgba[2]));
+        *value = Vec3::new(linear.r(), linear.g(), linear.b()) * scale;
+    }
+}
+
+fn same_sky(a: &SkyFrame, b: &SkyFrame) -> bool {
+    a.ambient == b.ambient
+        && a.blue_horizon == b.blue_horizon
+        && a.blue_density == b.blue_density
+        && a.sunlight == b.sunlight
+        && a.cloud_color == b.cloud_color
+        && a.haze_horizon == b.haze_horizon
+        && a.haze_density == b.haze_density
+        && a.cloud_shadow == b.cloud_shadow
+        && a.cloud_scale == b.cloud_scale
+        && a.probe_ambiance == b.probe_ambiance
+        && a.can_auto_adjust == b.can_auto_adjust
+        && a.gamma == b.gamma
+        && a.sun_rotation == b.sun_rotation
+        && a.sun_scale == b.sun_scale
+        && a.glow == b.glow
+        && a.star_brightness == b.star_brightness
+        && a.moon_rotation == b.moon_rotation
+}
+
+/// One sky, water or day cycle list with its < > arrows (FloaterQuickPrefs'
+/// combos and their Prev / Next buttons), `width` wide: the item picked.
+/// Also the photo's Light section.
+pub fn settings_list(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    catalog: &SettingsCatalog,
+    kind: SettingsKind,
+    shown: Shown,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    width: f32,
+) -> Option<Uuid> {
+    let list = catalog.list(kind);
+    let second = if kind == SettingsKind::Day {
+        aurora_i18n::tr!("common-nothing")
+    } else {
+        aurora_i18n::tr!("ui-environment-based-on-day-cycle")
+    };
+    let item = match shown {
+        Shown::Item(id) => catalog.choice_of(kind, id),
+        _ => None,
+    };
+    let text = match shown {
+        Shown::Shared => aurora_i18n::tr!("ui-environment-shared-environment").to_owned(),
+        Shown::DayBased => second.to_owned(),
+        Shown::Item(_) => item.map_or_else(
+            || aurora_i18n::tr!("ui-environment-inventory-settings").to_owned(),
+            |c| c.name.clone(),
+        ),
+        Shown::Preset(n) => super::bars::time_of_day()
+            .get(n as usize)
+            .copied()
+            .unwrap_or(aurora_i18n::tr!("common-time-of-day"))
+            .to_owned(),
+        Shown::Personal => aurora_i18n::tr!("ui-environment-personal-lighting").to_owned(),
+    };
+    let mut picked = None;
+    // `width` at most: a long name is cut, never widening its window
+    let size = Vec2::new(width, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_max_width(width);
+        // the search text lives with the list; a list that opens starts it
+        // empty, with the field focused so typing filters at once
+        let combo_id = ui.make_persistent_id(egui::IdSalt::new(&salt));
+        let query_id = combo_id.with("search");
+        let popup_id = combo_id.with("popup");
+        let height_id = combo_id.with("content-height");
+        let demo = ui.data_mut(|d| d.remove_temp::<String>(demo_open_id(&salt)));
+        if let Some(text) = &demo {
+            egui::Popup::open_id(ui.ctx(), popup_id);
+            ui.data_mut(|d| d.insert_temp(query_id, text.clone()));
+        }
+        let open = egui::ComboBox::is_open(ui.ctx(), combo_id);
+        let opening = !open || demo.is_some();
+        if opening && demo.is_none() {
+            ui.data_mut(|d| d.remove_temp::<String>(query_id));
+        }
+        let mut query: String = ui.data_mut(|d| d.get_temp(query_id)).unwrap_or_default();
+        // Give egui the measured height and the button's width before it
+        // positions the popup. Filtering keeps an upward list anchored and
+        // never feeds a scrollbar's animated width into the next frame.
+        if opening && demo.is_none() {
+            ui.data_mut(|d| d.remove_temp::<f32>(height_id));
+        } else if let Some(wanted) = ui.data(|d| d.get_temp::<f32>(height_id))
+            && let Some(mut area) = egui::AreaState::load(ui.ctx(), popup_id)
+        {
+            area.size = area.size.map(|_| Vec2::new(width, wanted));
+            let layer = egui::LayerId::new(egui::Order::Foreground, popup_id);
+            ui.ctx().memory_mut(|m| m.areas_mut().set_state(layer, area));
+        }
+        let margins = egui::Frame::popup(ui.style()).total_margin().sum().y;
+        let max_content_height = LIST_H + 40.0;
+        let mut content_height = None;
+        egui::ComboBox::from_id_salt(salt)
+            .width(width)
+            .height(max_content_height)
+            .selected_text(RichText::new(&text).size(12.0).color(p.ink))
+            .truncate()
+            // a click in the search field must not close the list
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                // The scroll area's divider and search field fill this width.
+                // Derive it from the button, never the previous popup width:
+                // a scrollbar otherwise feeds its extra width into each frame.
+                // ComboBox owns another scroll area around this content.
+                // Reserve its full gutter even while its bar is animating
+                // after a filter change, rather than briefly widening the menu.
+                let gutter = ui.spacing().scroll.allocated_width();
+                ui.set_width((width - egui::Frame::popup(ui.style()).total_margin().sum().x - gutter).max(1.0));
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                // Aurora addition: the Legacy Viewer's lists only jump to
+                // the first name starting with the letters typed
+                // (LLScrollListCtrl::handleUnicodeCharHere). `search_field`
+                // with ↑ ↓ left to the list, so ↓ reaches the names, and
+                // the A–Z switch at its end (also an Aurora addition).
+                let search = ui
+                    .horizontal(|ui| {
+                        let width = ui.available_width() - 20.0 - ui.spacing().item_spacing.x;
+                        let search = crate::ui::widgets::search_text_edit(ui, p, &mut query, |edit| {
+                            edit.hint_text(aurora_i18n::tr!("ui-environment-search-by-name"))
+                                .desired_width(width)
+                                .event_filter(egui::EventFilter {
+                                    horizontal_arrows: true,
+                                    vertical_arrows: false,
+                                    ..Default::default()
+                                })
+                        });
+                        order_toggle(ui, p);
+                        search
+                    })
+                    .inner;
+                if opening {
+                    search.request_focus();
+                }
+                let matches = env_select::matching(list, &query);
+                // Enter takes the first match
+                let enter = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if enter && let Some(c) = matches.first() {
+                    if shown != Shown::Item(c.asset) {
+                        picked = Some(c.asset);
+                    }
+                    ui.close();
+                }
+                // the search stays put above its own scrolling list
+                let searching = !query.trim().is_empty();
+                let scroll = egui::ScrollArea::vertical().max_height(LIST_H).show(ui, |ui| {
+                    if !searching {
+                        // the two fixed entries show the state; they cannot be
+                        // picked (setDefaultPresetsEnabled(false))
+                        for (i, label) in [aurora_i18n::tr!("ui-environment-shared-environment"), second]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let on = env_select::shown_index(list, shown) == i && !matches!(shown, Shown::Preset(_) | Shown::Personal);
+                            ui.add_enabled(false, egui::Button::selectable(on, RichText::new(label).size(12.0)));
+                        }
+                        widgets::divider(ui, p);
+                    } else if matches.is_empty() {
+                        // cut to the list's width: the drop-down does not wrap,
+                        // and a long query would widen it
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(aurora_i18n::tr!("ui-environment-no-match", query = query.trim().to_string()))
+                                    .size(12.0)
+                                    .color(p.muted),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    for c in matches {
+                        let on = shown == Shown::Item(c.asset);
+                        if widgets::search_list_item(ui, on, RichText::new(&c.name).size(12.0))
+                            .on_hover_text(&c.name)
+                            .clicked()
+                        {
+                            if !on {
+                                picked = Some(c.asset);
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+                // what the names ask for, not only the part of them that fit
+                let cut = scroll.content_size.y.min(LIST_H) - scroll.inner_rect.height();
+                content_height = Some(ui.min_rect().height() + cut.max(0.0));
+            });
+        if let Some(content) = content_height {
+            let wanted = (content.min(max_content_height) + margins).min(ui.ctx().content_rect().height());
+            ui.data_mut(|d| d.insert_temp(height_id, wanted));
+        }
+        ui.data_mut(|d| d.insert_temp(query_id, query));
+    });
+    if widgets::icon_button(ui, p, "caret-left-filled", aurora_i18n::tr!("common-previous"), !list.is_empty()) {
+        picked = env_select::step(list, env_select::shown_index(list, shown), false);
+    }
+    if widgets::icon_button(ui, p, "caret-right-filled", aurora_i18n::tr!("common-next"), !list.is_empty()) {
+        picked = env_select::step(list, env_select::shown_index(list, shown), true);
+    }
+    picked
+}
+
+/// A list to open on its next frame, with this text in its search field
+/// (demo captures).
+pub(crate) fn demo_open_id(salt: &(impl std::hash::Hash + std::fmt::Debug)) -> egui::Id {
+    egui::Id::unique("env_list_demo_open").with(salt)
+}
+
+/// Whether the sky, water and day cycle lists are A–Z (`env_lists_by_name`
+/// of the settings), published by the app once per frame like the
+/// inventory selectors' sort. Every list of settings items follows it: the
+/// selector and the photo's Light section, the editors' Load menus, the
+/// parcel and region pickers.
+pub fn set_lists_by_name(ctx: &egui::Context, by_name: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("env_lists_by_name"), by_name));
+}
+
+pub fn lists_by_name(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::unique("env_lists_by_name"))).unwrap_or_default()
+}
+
+/// The choice a list's switch made since the app last saved it.
+pub fn take_lists_by_name_change(ctx: &egui::Context) -> Option<bool> {
+    ctx.data_mut(|d| d.remove_temp(egui::Id::unique("env_lists_by_name_changed")))
+}
+
+fn flip_lists_by_name(ctx: &egui::Context, by_name: bool) {
+    set_lists_by_name(ctx, by_name);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("env_lists_by_name_changed"), by_name));
+}
+
+/// The A–Z switch beside a list's search field.
+pub fn order_toggle(ui: &mut egui::Ui, p: &Palette) {
+    let mut by_name = lists_by_name(ui.ctx());
+    let tip = if by_name {
+        aurora_i18n::tr!("ui-environment-sorted-by-name")
+    } else {
+        aurora_i18n::tr!("ui-environment-in-inventory-order")
+    };
+    if widgets::sort_by_name_toggle(ui, p, &mut by_name, tip) {
+        flip_lists_by_name(ui.ctx(), by_name);
+    }
+}
+
+/// The same switch as the first row of a Load menu, which stays open.
+pub fn order_menu_row(ui: &mut egui::Ui, p: &Palette) {
+    let mut by_name = lists_by_name(ui.ctx());
+    if super::menu::toggle(
+        ui,
+        p,
+        "sort-ascending-letters",
+        aurora_i18n::tr!("ui-environment-sort-by-name"),
+        &mut by_name,
+    ) {
+        flip_lists_by_name(ui.ctx(), by_name);
+    }
+    super::menu::separator(ui, p);
+}
+
+/// The place of each settings item in the lists ([`env_select::ranks`]),
+/// kept until the inventory, its sort or the lists' order change.
+pub struct ListRanks {
+    version: (Uuid, Uuid, u64, super::inventory::view::Sort, &'static str, bool),
+    ranks: std::collections::HashMap<Uuid, usize>,
+}
+
+impl ListRanks {
+    pub fn rank(&self, id: Uuid) -> usize {
+        self.ranks.get(&id).copied().unwrap_or(usize::MAX)
+    }
+}
+
+pub fn list_ranks(ctx: &egui::Context, inv: &Inventory) -> std::sync::Arc<ListRanks> {
+    let key = egui::Id::unique("env_list_ranks");
+    let version = (
+        inv.root,
+        inv.lib_root,
+        inv.generation,
+        super::inventory::view::picker_sort(ctx),
+        aurora_i18n::language(),
+        lists_by_name(ctx),
+    );
+    if let Some(ranks) = ctx.data(|d| d.get_temp::<std::sync::Arc<ListRanks>>(key))
+        && ranks.version == version
+    {
+        return ranks;
+    }
+    let order = super::inventory::view::picker_order(ctx, inv);
+    let ranks = std::sync::Arc::new(ListRanks {
+        version,
+        ranks: env_select::ranks(inv, version.5, |id| order.rank(id)),
+    });
+    ctx.data_mut(|d| d.insert_temp(key, ranks.clone()));
+    ranks
+}
+
+/// Azimuth and elevation (degrees) of a sun or moon rotation
+/// (LLVirtualTrackball::getAzimuthAndElevationDeg).
+pub fn azimuth_elevation(q: Quat) -> (f32, f32) {
+    let d = q * Vec3::X;
+    let mut az = if d.x.abs() > APPROXIMATELY_ZERO || d.y.abs() > APPROXIMATELY_ZERO {
+        d.x.atan2(d.y)
+    } else {
+        0.0
+    };
+    az -= std::f32::consts::FRAC_PI_2;
+    if az < 0.0 {
+        az += std::f32::consts::TAU;
+    }
+    (az.to_degrees(), d.z.clamp(-1.0, 1.0).asin().to_degrees())
+}
+
+/// The rotation for an azimuth and elevation (degrees): elevation about Y,
+/// then azimuth about Z (onSunAzimElevChanged).
+pub fn rotation_from(azimuth: f32, elevation: f32) -> Quat {
+    let az = azimuth.to_radians();
+    let mut el = elevation.to_radians();
+    if el.abs() < APPROXIMATELY_ZERO {
+        el = APPROXIMATELY_ZERO;
+    }
+    Quat::from_rotation_z(-az) * Quat::from_rotation_y(-el)
+}
+
+/// The compass point nearest `degrees` (clockwise from north).
+pub(crate) fn compass_point(degrees: f32) -> String {
+    let i = ((degrees.rem_euclid(360.0) + 22.5) / 45.0) as usize % 8;
+    match i {
+        0 => aurora_i18n::tr!("ui-weather-compass-n"),
+        1 => aurora_i18n::tr!("ui-weather-compass-ne"),
+        2 => aurora_i18n::tr!("ui-weather-compass-e"),
+        3 => aurora_i18n::tr!("ui-weather-compass-se"),
+        4 => aurora_i18n::tr!("ui-weather-compass-s"),
+        5 => aurora_i18n::tr!("ui-weather-compass-sw"),
+        6 => aurora_i18n::tr!("ui-weather-compass-w"),
+        _ => aurora_i18n::tr!("ui-weather-compass-nw"),
+    }
+    .to_string()
+}
+
+/// The names of the aurora's colours, in [`crate::weather::AuroraColours::ALL`] order.
+pub(crate) fn colour_names() -> [&'static str; 3] {
+    [
+        aurora_i18n::tr!("ui-weather-northern-lights-green"),
+        aurora_i18n::tr!("ui-weather-northern-lights-violet"),
+        aurora_i18n::tr!("ui-weather-northern-lights-red"),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrolling_environment_popup_keeps_its_width_across_frames_and_filtering() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let catalog = SettingsCatalog {
+            sky: (0..60)
+                .map(|n| env_select::SettingsChoice {
+                    item: Uuid::from_u128(n + 1),
+                    asset: Uuid::from_u128(n + 101),
+                    name: format!("A very long environment name for the scrolling sky list {n}"),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        for text_size in [1.0, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, text_size);
+            let salt = "stable_environment_popup";
+            let mut baseline = None::<f32>;
+            for frame in 0..80 {
+                if [0, 30, 40].contains(&frame) {
+                    let query = if frame == 30 { "not found" } else { "" };
+                    ctx.data_mut(|d| d.insert_temp(demo_open_id(&salt), query.to_owned()));
+                }
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        settings_list(ui, &p, &catalog, SettingsKind::Sky, Shown::Shared, salt, 240.0);
+                    },
+                );
+                output.textures_delta.clear();
+                let popup = ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground)).expect("popup open");
+                let rect = egui::AreaState::load(&ctx, popup.id).expect("popup area").rect();
+                if frame == 10 {
+                    baseline = Some(rect.width());
+                }
+                if frame >= 10 {
+                    assert!(
+                        (rect.width() - baseline.unwrap()).abs() < 2.0,
+                        "text size {text_size}, frame {frame}: {rect:?}, initial {baseline:?}"
+                    );
+                    assert!(rect.width() < 280.0, "the popup stays near its 240 px button: {rect:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selector_label_column_fits_water_environment() {
+        let ctx = egui::Context::default();
+        let mut width = 0.0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                // English whatever the language of the PC running the test
+                // (`tr!` follows it: "Env. eau" fits the old column)
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    width = label_column_w(
+                        ui.ctx(),
+                        &[
+                            aurora_i18n::text_in("en", "ui-environment-sky-environment"),
+                            aurora_i18n::text_in("en", "ui-environment-water-environment"),
+                            aurora_i18n::text_in("en", "extra-day-night"),
+                            aurora_i18n::text_in("en", "ui-environment-time"),
+                        ],
+                    );
+                });
+            },
+        );
+        // the font atlas of the first frame: dropped uncleared, it panics
+        // under debug assertions (`--profile ci`, the merge queue)
+        output.textures_delta.clear();
+        assert!(
+            width > LABEL_W,
+            "English Water environment needs more than the old {LABEL_W} px column, got {width}"
+        );
+        let water = aurora_i18n::text_in("en", "ui-environment-water-environment");
+        let water_w = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(water.to_owned(), egui::FontId::proportional(LABEL_FONT), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        });
+        assert!(width + 0.5 >= water_w, "column {width} must cover {water} ({water_w})");
+    }
+
+    #[test]
+    fn an_open_list_grows_as_inventory_arrives_and_stays_anchored_after_filtering() {
+        let theme = crate::theme::Theme::default();
+        let palette = theme.palette();
+        let empty = SettingsCatalog::default();
+        let loaded = SettingsCatalog {
+            sky: (0..30)
+                .map(|n| env_select::SettingsChoice {
+                    item: Uuid::from_u128(n + 1),
+                    asset: Uuid::from_u128(n + 101),
+                    name: format!("Sky {n}"),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        for below in [true, false] {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, 1.0);
+            let salt = "streaming_environment_list";
+            let frame = |catalog: &SettingsCatalog, search: Option<&str>| {
+                if let Some(search) = search {
+                    ctx.data_mut(|d| d.insert_temp(demo_open_id(&salt), search.to_owned()));
+                }
+                for _ in 0..4 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 800.0))),
+                        ..Default::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ui| {
+                        ui.add_space(if below { 20.0 } else { 740.0 });
+                        settings_list(ui, &palette, catalog, SettingsKind::Sky, Shown::Shared, salt, COMBO_W);
+                    });
+                    output.textures_delta.clear();
+                }
+                let popup = ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground)).expect("open popup");
+                egui::AreaState::load(&ctx, popup.id).expect("popup area").rect()
+            };
+            let initial = frame(&empty, Some(""));
+            let full = frame(&loaded, None);
+            assert!(full.height() > initial.height() + 180.0, "new inventory: {initial:?} -> {full:?}");
+            let filtered = frame(&loaded, Some("no such sky"));
+            let restored = frame(&loaded, Some(""));
+            assert!(filtered.height() + 180.0 < full.height());
+            assert!((restored.height() - full.height()).abs() < 2.0);
+            let edge = |r: egui::Rect| if below { r.top() } else { r.bottom() };
+            assert!((edge(initial) - edge(full)).abs() < 2.0 && (edge(filtered) - edge(restored)).abs() < 2.0);
+        }
+    }
+
+    #[test]
+    fn azimuth_and_elevation_round_trip() {
+        for (az, el) in [(0.0f32, 30.0f32), (30.0, 10.0), (135.0, -20.0), (270.0, 60.0), (359.0, 1.0)] {
+            let q = rotation_from(az, el);
+            let (a, e) = azimuth_elevation(q);
+            assert!((a - az).abs() < 0.01 || (a - az).abs() > 359.9, "{az} -> {a}");
+            assert!((e - el).abs() < 0.01, "{el} -> {e}");
+            // elevation lifts the direction, azimuth turns it clockwise from east
+            let d = q * Vec3::X;
+            assert!((d.z - el.to_radians().sin()).abs() < 1e-5);
+        }
+        let d = rotation_from(90.0, 0.0) * Vec3::X;
+        assert!(d.y < -0.99, "90° is south of east: {d}");
+        let (_, e) = azimuth_elevation(rotation_from(0.0, 90.0));
+        assert!((e - 90.0).abs() < 0.1, "{e}");
+    }
+}
