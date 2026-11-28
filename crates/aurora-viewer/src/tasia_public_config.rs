@@ -16,6 +16,7 @@ static CONFIG: OnceLock<PublicConfig> = OnceLock::new();
 struct PublicConfig {
     marks: ProfileMarks,
     update_source: Option<Source>,
+    feedback_url: Option<String>,
 }
 
 impl PublicConfig {
@@ -39,7 +40,22 @@ impl PublicConfig {
                 .as_str()?;
             Source::manifest(url).ok()
         });
-        Ok(Self { marks, update_source })
+        let feedback_url = document.pointer("/services/tasia_feedback_form").and_then(|service| {
+            if service.get("enabled").and_then(Value::as_bool) != Some(true) {
+                return None;
+            }
+            let url = service
+                .get("base_url")
+                .or_else(|| service.get("baseurl"))
+                .or_else(|| service.get("url"))?
+                .as_str()?;
+            public_url(url).ok().map(|url| url.to_string())
+        });
+        Ok(Self {
+            marks,
+            update_source,
+            feedback_url,
+        })
     }
 }
 
@@ -50,6 +66,7 @@ fn public_url(value: &str) -> Result<reqwest::Url> {
     ensure!(
         url.scheme() == "https"
             && url.host_str() == Some("api.tasiaviewer.work")
+            && url.port_or_known_default() == Some(443)
             && url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
@@ -117,12 +134,124 @@ pub fn load() {
     }
 }
 
+pub fn profile_metadata(id: &Uuid) -> Option<&'static ProfileMark> {
+    CONFIG.get()?.marks.get(id)
+}
+
 pub fn profile_mark(id: &Uuid) -> Option<&'static ProfileMark> {
-    CONFIG.get()?.marks.get(id).filter(|mark| mark.label().is_some())
+    profile_metadata(id).filter(|mark| mark.label().is_some())
+}
+
+/// Authentication is supplied only at runtime, never in public JSON or compiled into the executable.
+pub fn feedback_form_config() -> Option<(String, String)> {
+    let url = std::env::var("TASIA_FEEDBACK_URL")
+        .ok()
+        .or_else(|| CONFIG.get()?.feedback_url.clone())?;
+    let url = public_url(&url).ok()?;
+    let token = std::env::var("TASIA_FEEDBACK_TOKEN").ok()?;
+    if token.is_empty() || token.len() > 512 || token.chars().any(char::is_control) {
+        return None;
+    }
+    Some((url.to_string(), token))
 }
 
 pub fn viewer_update_source() -> Option<Source> {
     CONFIG.get()?.update_source.clone()
+}
+
+// At most two concurrent downloads and 32 cached images. Image decoding stays
+// off the UI thread; texture creation stays on it. A failed image falls back
+// to the native profile art, rather than retrying on every frame.
+#[derive(Default)]
+struct ImageCache {
+    clock: u64,
+    entries: std::collections::HashMap<String, ImageEntry>,
+}
+struct ImageEntry {
+    used: u64,
+    state: ImageState,
+}
+enum ImageState {
+    Pending,
+    Ready(egui::ColorImage),
+    Loaded(egui::TextureHandle),
+    Failed,
+}
+
+fn image_cache() -> &'static std::sync::Mutex<ImageCache> {
+    static CACHE: OnceLock<std::sync::Mutex<ImageCache>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+pub fn profile_image(ctx: &egui::Context, url: &str) -> Option<egui::TextureHandle> {
+    if !crate::tasia_gallery::trusted_image_url(url) {
+        return None;
+    }
+    let mut cache = image_cache().lock().ok()?;
+    cache.clock = cache.clock.wrapping_add(1);
+    let used = cache.clock;
+    if let Some(entry) = cache.entries.get_mut(url) {
+        entry.used = used;
+        match &entry.state {
+            ImageState::Loaded(texture) => return Some(texture.clone()),
+            ImageState::Ready(image) => {
+                let texture = ctx.load_texture("tasia-profile-art", image.clone(), egui::TextureOptions::LINEAR);
+                entry.state = ImageState::Loaded(texture.clone());
+                return Some(texture);
+            }
+            ImageState::Pending | ImageState::Failed => return None,
+        }
+    }
+    if cache
+        .entries
+        .values()
+        .filter(|entry| matches!(&entry.state, ImageState::Pending))
+        .count()
+        >= 2
+    {
+        ctx.request_repaint_after(Duration::from_millis(250));
+        return None;
+    }
+    if cache.entries.len() >= 32 {
+        let victim = cache
+            .entries
+            .iter()
+            .filter(|(_, entry)| !matches!(&entry.state, ImageState::Pending))
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(key, _)| key.clone())?;
+        cache.entries.remove(&victim);
+    }
+    cache.entries.insert(
+        url.to_owned(),
+        ImageEntry {
+            used,
+            state: ImageState::Pending,
+        },
+    );
+    drop(cache);
+    let key = url.to_owned();
+    let request_key = key.clone();
+    let repaint = ctx.clone();
+    let thread = std::thread::Builder::new().name("tasia-profile-art".into()).spawn(move || {
+        let image = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()
+            .and_then(|runtime| runtime.block_on(crate::tasia_gallery::fetch_profile_image(&request_key)));
+        if let Ok(mut cache) = image_cache().lock()
+            && let Some(entry) = cache.entries.get_mut(&request_key)
+        {
+            entry.state = image.map_or(ImageState::Failed, ImageState::Ready);
+        }
+        repaint.request_repaint();
+    });
+    if thread.is_err()
+        && let Ok(mut cache) = image_cache().lock()
+        && let Some(entry) = cache.entries.get_mut(&key)
+    {
+        entry.state = ImageState::Failed;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -154,6 +283,23 @@ mod tests {
         }
         assert!(PublicConfig::from_json(b"[]").is_err());
         assert!(PublicConfig::from_json(br#"{"users":{}}"#).is_err());
+    }
+
+    #[test]
+    fn public_feedback_config_only_accepts_explicit_trusted_service() {
+        let good = PublicConfig::from_json(
+            br#"{"services":{"tasia_feedback_form":{"enabled":true,"base_url":"https://api.tasiaviewer.work/feedback/"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(good.feedback_url.as_deref(), Some("https://api.tasiaviewer.work/feedback/"));
+        for bytes in [
+            br#"{"services":{"tasia_feedback_form":{"enabled":false,"base_url":"https://api.tasiaviewer.work/feedback/"}}}"#.as_slice(),
+            br#"{"services":{"tasia_feedback_form":{"enabled":true,"base_url":"https://api.tasiaviewer.work:8443/feedback/"}}}"#.as_slice(),
+            br#"{"services":{"tasia_feedback_form":{"enabled":true,"base_url":"https://api.tasiaviewer.work.example.invalid/feedback/"}}}"#
+                .as_slice(),
+        ] {
+            assert!(PublicConfig::from_json(bytes).unwrap().feedback_url.is_none());
+        }
     }
 
     #[test]

@@ -46,7 +46,10 @@ impl Look {
     pub fn tooltip(&self) -> &'static str {
         match self.mark {
             Mark::Aurora => aurora_i18n::tr!("nameplate-aurora-staff-tooltip"),
-            Mark::Tasia(_) => self.tasia.filter(|mark| !mark.profile_text.is_empty()).map_or_else(|| self.label(), |mark| mark.profile_text.as_str()),
+            Mark::Tasia(_) => self
+                .tasia
+                .filter(|mark| !mark.profile_text.is_empty())
+                .map_or_else(|| self.label(), |mark| mark.profile_text.as_str()),
             Mark::Linden => aurora_i18n::tr!("nameplate-linden-lab-tooltip"),
         }
     }

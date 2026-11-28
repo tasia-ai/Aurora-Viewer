@@ -64,6 +64,9 @@ pub enum BarAction {
     ReportAbuse,
     /// Help › Server release notes (LLFloaterAbout's release notes link).
     ServerReleaseNotes,
+    TasiaChat,
+    TasiaFeed,
+    TasiaFeedback,
     /// Contents › Message of the day: the login message again in the
     /// nearby chat (Advanced.ToggleHUDInfo "motd").
     MessageOfTheDay,
@@ -1873,6 +1876,15 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         if menu::command(ui, p, "bug-title").item("bug-filled", aurora_i18n::tr!("bug-title")) {
             *action = BarAction::ReportBug;
         }
+        if menu::command(ui, p, "tasia_chat").item("message-filled", aurora_i18n::tr!("tasia-chat-title")) {
+            *action = BarAction::TasiaChat;
+        }
+        if menu::command(ui, p, "tasia_feed").item("photo", aurora_i18n::tr!("tasia-feed-gallery-title")) {
+            *action = BarAction::TasiaFeed;
+        }
+        if menu::command(ui, p, "tasia_feedback").item("message-report-filled", aurora_i18n::tr!("feedback-form-title")) {
+            *action = BarAction::TasiaFeedback;
+        }
         if menu::command(ui, p, "report-abuse-title").item("flag-filled", aurora_i18n::tr!("report-abuse-title")) {
             *action = BarAction::ReportAbuse;
         }
@@ -3134,6 +3146,9 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "poser" => return BarAction::TogglePoser,
         "profile" => return BarAction::ToggleMyProfile,
         "reporter" => return BarAction::ToggleReportAbuse,
+        "tasia_chat" => return BarAction::TasiaChat,
+        "tasia_feed" => return BarAction::TasiaFeed,
+        "tasia_feedback" => return BarAction::TasiaFeedback,
         "teleport_history" => return BarAction::TeleportHistory,
         "landmark_here" => return BarAction::CreateLandmark,
         "marketplacelistings" => return BarAction::ToggleMarketplaceListings,

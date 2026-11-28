@@ -138,6 +138,11 @@ pub(super) fn window(ctx: &egui::Context, env: &mut Env, w: &mut Window, index: 
 
 /// The name in large: the display name, else the name the viewer has.
 pub(super) fn display_name(world: &World, scope: NameScope, id: &Uuid) -> String {
+    if let Some(mark) = crate::tasia_public_config::profile_metadata(id)
+        && !mark.display_name.is_empty()
+    {
+        return mark.display_name.clone();
+    }
     world
         .social
         .avatar_names
@@ -162,11 +167,10 @@ fn names_line(world: &World, scope: NameScope, id: &Uuid, shown: &str) -> Vec<St
     if let Some(legacy) = from_names.or_else(|| world.legacy_name_in(scope, id)).filter(|n| n != shown) {
         parts.push(legacy);
     }
-    if let Some(user) = world
-        .social
-        .avatar_names
-        .get_in(scope, id)
-        .map(|n| n.username.clone())
+    if let Some(user) = crate::tasia_public_config::profile_metadata(id)
+        .map(|mark| mark.username.clone())
+        .filter(|name| !name.is_empty())
+        .or_else(|| world.social.avatar_names.get_in(scope, id).map(|n| n.username.clone()))
         .filter(|u| !u.is_empty() && u != shown && !parts.contains(u))
     {
         parts.push(user);
@@ -491,7 +495,14 @@ fn header(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, f: &Facts) {
     let who_h = hero::measured(ui, key, PHOTO);
     let (banner, line, tabs) = hero::rows(full, top, who_h.max(PHOTO));
     let picture = profile.map(|pr| pr.sl_image).filter(|i| !i.is_nil());
-    paint_banner(ui, p, banner, picture.and_then(|i| env.banners.get(&i)));
+    let custom_banner = crate::tasia_public_config::profile_metadata(&id)
+        .and_then(|mark| crate::tasia_public_config::profile_image(ui.ctx(), &mark.banner_url));
+    paint_banner(
+        ui,
+        p,
+        banner,
+        custom_banner.as_ref().or_else(|| picture.and_then(|i| env.banners.get(&i))),
+    );
     hero::veil(ui, ui.painter(), p, banner);
     let mark = crate::world::staff::mark(world, &id);
     crate::ui::staff::banner_light(ui, p, banner, mark);
@@ -561,7 +572,14 @@ fn header_compact(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, f: &Facts) {
     let top = ui.cursor().top();
     let banner = Rect::from_min_size(pos2(full.left(), top), Vec2::new(full.width(), 70.0));
     let picture = profile.map(|pr| pr.sl_image).filter(|i| !i.is_nil());
-    paint_banner(ui, p, banner, picture.and_then(|i| env.banners.get(&i)));
+    let custom_banner = crate::tasia_public_config::profile_metadata(&id)
+        .and_then(|mark| crate::tasia_public_config::profile_image(ui.ctx(), &mark.banner_url));
+    paint_banner(
+        ui,
+        p,
+        banner,
+        custom_banner.as_ref().or_else(|| picture.and_then(|i| env.banners.get(&i))),
+    );
     let mark = crate::world::staff::mark(world, &id);
     crate::ui::staff::banner_light(ui, p, banner, mark);
     let photo_rect = Rect::from_min_size(banner.min + Vec2::new(14.0, 34.0), Vec2::splat(PHOTO));
@@ -699,6 +717,59 @@ fn who_it_is(
                 ui.add(widgets::elided_label(ui, small(age), max));
             }
         });
+    }
+    if let Some(mark) = crate::tasia_public_config::profile_metadata(&id) {
+        let text = mark.profile_text.trim();
+        if !text.is_empty()
+            && ![
+                name.as_str(),
+                &mark.username,
+                &mark.account_type,
+                &mark.custom_title,
+                &mark.badge_name,
+            ]
+            .iter()
+            .any(|other| text.eq_ignore_ascii_case(other))
+        {
+            let max = ui.available_width();
+            ui.add(widgets::elided_label(ui, RichText::new(text).size(12.5).color(p.muted), max));
+        }
+        let label = mark.label().unwrap_or_default();
+        let account = mark.account_type.trim();
+        let badge = mark.badge_name.trim();
+        let image = crate::tasia_public_config::profile_image(ui.ctx(), &mark.badge_icon);
+        if !account.is_empty() || !badge.is_empty() || image.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                if !account.is_empty()
+                    && !account.eq_ignore_ascii_case(label)
+                    && !f.account.is_some_and(|(current, _)| account.eq_ignore_ascii_case(current))
+                {
+                    pill(
+                        ui,
+                        Some(Lead::Icon("id-filled")),
+                        account,
+                        None,
+                        p.amber,
+                        p.amber.gamma_multiply(0.14),
+                        Sense::hover(),
+                    );
+                }
+                if let Some(image) = &image {
+                    ui.add(egui::Image::new((image.id(), Vec2::splat(18.0))).maintain_aspect_ratio(true));
+                }
+                if !badge.is_empty() && !badge.eq_ignore_ascii_case(label) && !badge.eq_ignore_ascii_case(account) {
+                    pill(
+                        ui,
+                        Some(Lead::Icon("star-filled")),
+                        badge,
+                        None,
+                        p.amber,
+                        p.amber.gamma_multiply(0.14),
+                        Sense::hover(),
+                    );
+                }
+            });
+        }
     }
     ui.add_space(if compact { 4.0 } else { 6.0 });
     ui.spacing_mut().item_spacing.y = 4.0;

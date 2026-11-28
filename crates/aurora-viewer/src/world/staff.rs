@@ -155,10 +155,16 @@ pub mod profile_marks {
     impl ProfileMark {
         /// Prefer the configured title, then the account type or badge name.
         pub fn label(&self) -> Option<&str> {
-            [&self.custom_title, &self.account_type, &self.badge_name, &self.display_name, &self.username]
-                .into_iter()
-                .map(String::as_str)
-                .find(|value| !value.is_empty())
+            [
+                &self.custom_title,
+                &self.account_type,
+                &self.badge_name,
+                &self.display_name,
+                &self.username,
+            ]
+            .into_iter()
+            .map(String::as_str)
+            .find(|value| !value.is_empty())
         }
 
         pub fn id(&self) -> Option<Uuid> {
@@ -242,8 +248,7 @@ pub mod profile_marks {
             if bytes.len() > MAX_DOCUMENT_BYTES {
                 return Err(ParseError::TooLarge);
             }
-            let document: Document =
-                serde_json::from_slice(bytes).map_err(ParseError::InvalidDocument)?;
+            let document: Document = serde_json::from_slice(bytes).map_err(ParseError::InvalidDocument)?;
             let marks = document
                 .users
                 .into_iter()

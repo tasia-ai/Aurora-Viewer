@@ -171,6 +171,7 @@ mod stand_fidget;
 mod stand_fly;
 mod stream_list;
 mod suggest_demo;
+pub(crate) mod tasia_gallery;
 mod task_notecards;
 mod teleport_lookup;
 mod teleport_screen;
@@ -1009,6 +1010,10 @@ pub struct App {
     pose_stand: crate::pose_stand::Stand,
     /// The conversation log's window (`app/conversation_log.rs`).
     conversation_log_ui: ui::conversation_log::ConversationLogUi,
+    /// Tasia custom services: public Feed gallery, chat and feedback form.
+    tasia_gallery: tasia_gallery::Gallery,
+    tasia_chat_ui: ui::tasia_chat::TasiaChat,
+    tasia_feedback_form: ui::tasia_feedback::Form,
     about: about::About,
     /// Preferences › Remove Aurora from this computer (`app/uninstall.rs`).
     uninstall: uninstall::Uninstall,
@@ -2318,6 +2323,9 @@ impl App {
             grid_status_was_open: false,
             pose_stand: Default::default(),
             conversation_log_ui: Default::default(),
+            tasia_gallery: Default::default(),
+            tasia_chat_ui: Default::default(),
+            tasia_feedback_form: Default::default(),
             about: Default::default(),
             uninstall: Default::default(),
             stream_titles: Default::default(),
@@ -3889,6 +3897,9 @@ impl App {
         self.balance_gains = Default::default();
         // the next session signs in with its own cookie (the browser stops)
         self.marketplace_ui = Default::default();
+        self.tasia_gallery = Default::default();
+        self.tasia_chat_ui = Default::default();
+        self.tasia_feedback_form = Default::default();
         self.web_browser_ui = Default::default();
         // closed, or the next session would open the home page by itself
         self.panels.web_browser = false;
@@ -17284,6 +17295,52 @@ impl App {
                 }
             }
             BarAction::ServerReleaseNotes => self.send(NetCommand::ServerReleaseNotes),
+            BarAction::TasiaChat => {
+                let grid = match self.settings.grid {
+                    crate::settings::GridChoice::SecondLife => "agni".to_owned(),
+                    crate::settings::GridChoice::SecondLifeBeta => "aditi".to_owned(),
+                    crate::settings::GridChoice::Custom => {
+                        let login = crate::grids::service(&self.settings.login_uri()).ok();
+                        self.settings
+                            .grids
+                            .iter()
+                            .find(|grid| !grid.nickname.is_empty() && crate::grids::service(&grid.login).ok() == login)
+                            .map(|grid| grid.nickname.clone())
+                            .or_else(|| {
+                                reqwest::Url::parse(&self.settings.login_uri())
+                                    .ok()
+                                    .and_then(|url| url.host_str().map(str::to_owned))
+                            })
+                            .unwrap_or_else(|| "custom".to_owned())
+                    }
+                };
+                // The saved login field may be cleared, edited or from a
+                // different account. Bind the Chat handoff to the actual
+                // simulator session, not to persisted login preferences or
+                // UI-formatted names (which may include RLVa/contact aliases).
+                if let Some(login) = self.world.login.as_ref() {
+                    let canonical = self
+                        .world
+                        .social
+                        .avatar_names
+                        .raw(&self.world.agent_id)
+                        .map(|name| (name.username.as_str(), name.display_name.as_str()));
+                    let (username, display) = ui::tasia_chat::session_names(canonical, &login.first_name, &login.last_name);
+                    if !self.world.agent_id.is_nil() && !username.is_empty() {
+                        let url = ui::tasia_chat::identity_url(self.world.agent_id, &username, &display, &grid);
+                        self.tasia_chat_ui.open(&url);
+                    } else {
+                        log::warn!("Tasia Chat handoff skipped: avatar identity unavailable");
+                    }
+                } else {
+                    log::warn!("Tasia Chat handoff skipped: no logged-in avatar");
+                }
+            }
+            BarAction::TasiaFeed => {
+                self.tasia_gallery.open = true;
+                self.tasia_gallery.refresh();
+            }
+            BarAction::TasiaFeedback => self.tasia_feedback_form.open(),
             // FSCommon::report_to_nearby_chat(gAgent.mMOTD)
             BarAction::MessageOfTheDay => self.world.system_message(self.world.motd.clone()),
             BarAction::Import => {
@@ -18313,6 +18370,7 @@ impl App {
     /// All embedded web windows share native input ownership and shortcut guards.
     fn web_has_focus(&self) -> bool {
         self.signup_ui.web_has_focus()
+            || self.tasia_chat_ui.web_has_focus()
             || self.profile_ui.web_has_focus()
             || self.search_ui.web_has_focus()
             || self.marketplace_ui.web_has_focus()
@@ -18326,6 +18384,7 @@ impl App {
     fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
         self.signup_ui
             .focused_web()
+            .or_else(|| self.tasia_chat_ui.focused_web())
             .or_else(|| self.profile_ui.focused_web())
             .or_else(|| self.search_ui.focused_web())
             .or_else(|| self.marketplace_ui.focused_web())
@@ -21999,6 +22058,13 @@ impl App {
                 );
                 self.conversation_log_window(&ctx, &p);
                 self.avatar_align_window(&ctx, &p);
+                self.tasia_gallery_window(&ctx, &p);
+                let feedback = self
+                    .tasia_feedback_form
+                    .open
+                    .then(crate::tasia_public_config::feedback_form_config)
+                    .flatten();
+                self.tasia_feedback_form.show(&ctx, &p, self.net.runtime(), feedback, self.demo);
                 if let Some(ui::voice_controls::Action::LeaveCall) = self.voice_controls_ui.show(
                     &ctx,
                     &p,
@@ -22039,6 +22105,7 @@ impl App {
                 let paths = self.media.plugins(&self.settings.media).cloned();
                 let browser =
                     crate::media::browser_settings(&crate::settings::cache_dir(), aurora_i18n::grid_language(), &self.settings.media);
+                self.tasia_chat_ui.show(&ctx, &p, paths.as_ref(), &browser);
                 let cookie = self.media.openid.cookie();
                 let profile_base = match self.settings.grid {
                     // AURORA_DEMO_FEED=<page>: the feed browser on a local page
