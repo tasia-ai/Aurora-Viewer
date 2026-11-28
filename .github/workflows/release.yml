@@ -19,6 +19,10 @@ name: Release
 # use): the updater installs nothing else (docs/UPDATES.md, "Signed
 # updates"). A dry run signs the macOS
 # application ad hoc, whatever the repository's signing setup.
+# The publication jobs require the explicit TASIA_PUBLISH_FROM_SOURCE=true
+# repository variable. With it unset, a tag run leaves signed release artifacts
+# for the manual handoff; no GitHub release is created. A draft pre-release is
+# made only after automated validation and human review.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+*']
@@ -35,7 +39,7 @@ on:
       - packaging/linux/**
       - packaging/macos/**
       - scripts/package-macos.ps1
-      - assets/branding/aurora.icns
+      - assets/branding/tasia-logo.png
       - scripts/verify-version.ps1
       - scripts/sign-release.ps1
 
@@ -114,7 +118,7 @@ jobs:
         run: |
           dump_syms target/release/aurora-viewer.exe --store symbols
           if ($LASTEXITCODE -ne 0) { throw 'dump_syms failed' }
-          $zip = "Aurora-Viewer-$env:TAG-windows-x64-symbols.zip"
+          $zip = "Tasia-Viewer-$env:TAG-windows-x64-symbols.zip"
           & 7z a -tzip -mx=9 $zip ./symbols/* | Out-Null
           if ($LASTEXITCODE -ne 0) { throw '7z failed' }
           $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -150,7 +154,7 @@ jobs:
         shell: pwsh
         run: |
           $v = $env:TAG
-          $dir = "Aurora-Viewer-$v-windows-x64"
+          $dir = "Tasia-Viewer-$v-windows-x64"
           ./scripts/package.ps1 -Exe target/release/aurora-viewer.exe -Out $dir
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
           $hash = (Get-FileHash -LiteralPath "$dir.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -173,7 +177,7 @@ jobs:
           compression-level: 0
           retention-days: 7
       - name: Dry-run symbols
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || vars.TASIA_PUBLISH_FROM_SOURCE != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: symbols-windows-dry-run
@@ -188,7 +192,7 @@ jobs:
   # Policy §1.c) comes before the generated notes.
   publish-windows:
     needs: windows
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.TASIA_PUBLISH_FROM_SOURCE == 'true'
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -213,7 +217,7 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           UPDATE_SIGNING_KEY_NEXT: ${{ secrets.UPDATE_SIGNING_KEY_NEXT }}
-        run: ./scripts/sign-release.ps1 -Files "Aurora-Viewer-$env:TAG-windows-x64.zip.sha256", aurora-update-policy.json
+        run: ./scripts/sign-release.ps1 -Files "Tasia-Viewer-$env:TAG-windows-x64.zip.sha256", aurora-update-policy.json
       - name: Publish
         shell: pwsh
         env:
@@ -221,8 +225,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $v = $env:TAG
-          $zip = "Aurora-Viewer-$v-windows-x64.zip"
-          $symbols = "Aurora-Viewer-$v-windows-x64-symbols.zip"
+          $zip = "Tasia-Viewer-$v-windows-x64.zip"
+          $symbols = "Tasia-Viewer-$v-windows-x64-symbols.zip"
           $notes = '.github/release-notes-header.md'
           # a signed release names its signing first: the SignPath
           # Foundation's terms ask for it on the download pages
@@ -231,7 +235,7 @@ jobs:
             $notes = Join-Path $env:RUNNER_TEMP 'release-notes-header.md'
             Set-Content -LiteralPath $notes -Value @($line, '', (Get-Content -Raw -LiteralPath '.github/release-notes-header.md')) -Encoding utf8NoBOM
           }
-          $ghArgs = @($v, $zip, "$zip.sha256", "$zip.sha256.sig", $symbols, "$symbols.sha256", 'aurora-update-policy.json', 'aurora-update-policy.json.sig', '--title', "Aurora Viewer $v", '--notes-file', $notes, '--generate-notes', '--verify-tag')
+          $ghArgs = @($v, $zip, "$zip.sha256", "$zip.sha256.sig", $symbols, "$symbols.sha256", 'aurora-update-policy.json', 'aurora-update-policy.json.sig', '--title', "Tasia Viewer $v", '--notes-file', $notes, '--generate-notes', '--verify-tag')
           if ($v -match '-') { $ghArgs += '--prerelease' }   # v0.3.0-beta.1
           gh release create @ghArgs
 
@@ -278,7 +282,7 @@ jobs:
         shell: pwsh
         run: |
           $v = $env:TAG
-          $dir = "Aurora-Viewer-$v-linux-x64"
+          $dir = "Tasia-Viewer-$v-linux-x64"
           ./scripts/package.ps1 -Exe target/release/aurora-viewer -Out $dir
           & tar -czf "$dir.tar.gz" $dir
           if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
@@ -313,7 +317,7 @@ jobs:
           compression-level: 0
           retention-days: 7
       - name: Dry-run archive
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || vars.TASIA_PUBLISH_FROM_SOURCE != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: viewer-linux-dry-run
@@ -324,7 +328,7 @@ jobs:
 
   publish-linux:
     needs: [linux, publish-windows]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.TASIA_PUBLISH_FROM_SOURCE == 'true'
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -346,17 +350,17 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           UPDATE_SIGNING_KEY_NEXT: ${{ secrets.UPDATE_SIGNING_KEY_NEXT }}
-        run: ./scripts/sign-release.ps1 -Files "Aurora-Viewer-$env:TAG-linux-x64.tar.gz.sha256"
+        run: ./scripts/sign-release.ps1 -Files "Tasia-Viewer-$env:TAG-linux-x64.tar.gz.sha256"
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          archive="Aurora-Viewer-$TAG-linux-x64.tar.gz"
+          archive="Tasia-Viewer-$TAG-linux-x64.tar.gz"
           gh release upload "$TAG" "$archive" "$archive.sha256" "$archive.sha256.sig"
 
   # The macOS application (Apple Silicon) joins the release like the Linux
-  # archive: "Aurora Viewer.app" in a disk image, next to a link to
+  # archive: "Tasia Viewer.app" in a disk image, next to a link to
   # Applications to drag it onto, as Mac applications are installed. Signed with the Developer ID, then notarized and stapled,
   # when the repository has the Apple secrets (docs/MACOS.md, "Signing");
   # signed ad hoc otherwise, which macOS opens only after "Open Anyway" in
@@ -368,7 +372,7 @@ jobs:
     runs-on: macos-15
     env:
       TAG: ${{ inputs.tag || github.event_name == 'push' && github.ref_name || 'dry-run' }}
-      APP: Aurora Viewer.app
+      APP: Tasia Viewer.app
       # never on a pull request: its dry run signs ad hoc
       SIGNED: ${{ github.event_name != 'pull_request' && secrets.MACOS_CERTIFICATE_P12 != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
@@ -445,12 +449,12 @@ jobs:
       # signature (and its stapled ticket)
       - name: Disk image
         run: |
-          dmg="Aurora-Viewer-$TAG-macos-arm64.dmg"
+          dmg="Tasia-Viewer-$TAG-macos-arm64.dmg"
           stage="$RUNNER_TEMP/dmg"
           mkdir -p "$stage"
           ditto "$APP" "$stage/$APP"
           ln -s /Applications "$stage/Applications"
-          hdiutil create -volname "Aurora Viewer" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
+          hdiutil create -volname "Tasia Viewer" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
           shasum -a 256 "$dmg" > "$dmg.sha256"
           echo "ARCHIVE=$dmg" >> "$GITHUB_ENV"
       - name: Release files
@@ -465,7 +469,7 @@ jobs:
           compression-level: 0
           retention-days: 7
       - name: Dry-run application
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || vars.TASIA_PUBLISH_FROM_SOURCE != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: viewer-macos-dry-run
@@ -478,7 +482,7 @@ jobs:
   # whose image is genuine, though it does not install it
   publish-macos:
     needs: [macos, publish-windows]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.TASIA_PUBLISH_FROM_SOURCE == 'true'
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -500,11 +504,11 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           UPDATE_SIGNING_KEY_NEXT: ${{ secrets.UPDATE_SIGNING_KEY_NEXT }}
-        run: ./scripts/sign-release.ps1 -Files "Aurora-Viewer-$env:TAG-macos-arm64.dmg.sha256"
+        run: ./scripts/sign-release.ps1 -Files "Tasia-Viewer-$env:TAG-macos-arm64.dmg.sha256"
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          dmg="Aurora-Viewer-$TAG-macos-arm64.dmg"
+          dmg="Tasia-Viewer-$TAG-macos-arm64.dmg"
           gh release upload "$TAG" "$dmg" "$dmg.sha256" "$dmg.sha256.sig"

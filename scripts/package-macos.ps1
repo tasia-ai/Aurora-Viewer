@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-    Builds "Aurora Viewer.app" from the built viewer: the executable in
+    Builds "Tasia Viewer.app" from the built viewer: the executable in
     Contents/MacOS, the files of package.ps1 (licences, notices, install
     metadata) with the icon and the translated texts of Info.plist in
     Contents/Resources. The macOS job of the release runs it (PowerShell 7);
     signing and notarization come after, in the workflow.
 .EXAMPLE
-    ./scripts/package-macos.ps1 -Exe target/release/aurora-viewer -Out "Aurora Viewer.app"
+    ./scripts/package-macos.ps1 -Exe target/release/aurora-viewer -Out "Tasia Viewer.app"
 #>
 param(
     [Parameter(Mandatory)][string]$Exe,
@@ -35,8 +35,26 @@ $plist = Get-Content -LiteralPath (Join-Path $Source 'packaging/macos/Info.plist
 Set-Content -LiteralPath (Join-Path $contents 'Info.plist') -Value $plist.Replace('@VERSION@', $Matches[1]) -Encoding utf8NoBOM -NoNewline
 Set-Content -LiteralPath (Join-Path $contents 'PkgInfo') -Value 'APPL????' -Encoding ascii -NoNewline
 
-Copy-Item -LiteralPath (Join-Path $Source 'assets/branding/aurora.icns') -Destination (Join-Path $resources 'Aurora.icns')
+# Build the platform icon from our existing Tasia artwork on the macOS runner.
+$logo = Join-Path $Source 'assets/branding/tasia-logo.png'
+$iconset = Join-Path ([IO.Path]::GetTempPath()) ("tasia-icon-" + [Guid]::NewGuid().ToString('N') + '.iconset')
+New-Item -ItemType Directory -Path $iconset -ErrorAction Stop | Out-Null
+try {
+    foreach ($size in @(16, 32, 128, 256, 512)) {
+        foreach ($scale in @(1, 2)) {
+            $pixels = $size * $scale
+            $suffix = if ($scale -eq 2) { '@2x' } else { '' }
+            $file = Join-Path $iconset "icon_${size}x${size}${suffix}.png"
+            & sips -z $pixels $pixels $logo --out $file | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create Tasia icon: $file" }
+        }
+    }
+    & iconutil -c icns $iconset -o (Join-Path $resources 'Tasia.icns')
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to compile Tasia.icns' }
+} finally {
+    Remove-Item -LiteralPath $iconset -Recurse -Force
+}
 Get-ChildItem -LiteralPath (Join-Path $Source 'packaging/macos') -Directory -Filter '*.lproj' | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $resources -Recurse
 }
-"${Out}: Aurora Viewer $version"
+"${Out}: Tasia Viewer $version"

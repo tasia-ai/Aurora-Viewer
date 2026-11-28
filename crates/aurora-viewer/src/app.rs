@@ -373,7 +373,7 @@ const PAUSED_RESOLUTION_DIVISOR: u32 = 16;
 /// The wolf logo (window icon, login and loading screens, About, system
 /// notifications), read from the branding folder: one file for the viewer,
 /// the README and the exe icon.
-pub(crate) const LOGO_PNG: &[u8] = include_bytes!("../../../assets/branding/aurora-logo.png");
+pub(crate) const LOGO_PNG: &[u8] = include_bytes!("../../../assets/branding/tasia-logo.png");
 
 struct LogoData {
     ui: egui::ColorImage,
@@ -17147,12 +17147,10 @@ impl App {
         }
     }
 
-    /// "Report a bug" (login screen, top bar, Help menu): GitHub's issue
-    /// template chooser in the browser, in place of the built-in form
-    /// (disabled, see main.rs).
-    fn open_issue_chooser(&self) {
-        log::info!("bug report: opening the GitHub issue chooser");
-        self.egui_ctx.open_url(egui::OpenUrl::new_tab(crate::links::NEW_ISSUE));
+    /// "Report a bug" (login screen, top bar, Help menu): the native Tasia
+    /// feedback form. The upstream GitHub issue chooser is not used.
+    fn open_issue_chooser(&mut self) {
+        self.tasia_feedback_form.open();
     }
 
     /// The bug button's right click (login screen, top bar): the version a
@@ -19395,6 +19393,12 @@ impl App {
                     progress,
                 );
                 self.grid_link_question(&ctx, &p);
+                let feedback = self
+                    .tasia_feedback_form
+                    .open
+                    .then(crate::tasia_public_config::feedback_form_config)
+                    .flatten();
+                self.tasia_feedback_form.show(&ctx, &p, self.net.runtime(), feedback, self.demo);
                 self.sync_remembered_password();
                 // the cogwheel of the login screen (settings before login);
                 // the screen's cards are areas of the same order, and a click

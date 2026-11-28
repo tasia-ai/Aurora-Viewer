@@ -13,12 +13,10 @@ mod autoreplace;
 mod avatar_align;
 mod avatar_studio;
 mod blender_live;
-// Bug report form, disabled for now: "Report a bug" (login screen, top bar,
-// crash window) opens GitHub's issue chooser in the browser instead
-// (`links::NEW_ISSUE`). Its code stays in the tree, out of the build
-// (`bug_report/`, `ui/bug_report.rs`, `app/bug_report.rs`,
-// `crash/report.rs`): to bring it back, uncomment every line marked "Bug
-// report form (disabled, see main.rs)".
+// "Report a bug" (login screen, top bar) opens the native Tasia feedback
+// form. The upstream GitHub issue form and its crash-report module stay out
+// of the build (`bug_report/`, `ui/bug_report.rs`, `app/bug_report.rs`,
+// `crash/report.rs`).
 // mod bug_report;
 mod build;
 mod cache;
