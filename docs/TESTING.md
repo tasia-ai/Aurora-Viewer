@@ -7112,7 +7112,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_UPDATE_TEST_SLOW_START=<seconds>[,stuck]` | The updated viewer of this test starts slowly, moving on or stuck |
 | `AURORA_DEMO_BUG_REPORT=<mode>` | Public bug report with demo data, nothing sent (no effect while the form is disabled) |
 | `AURORA_DEMO_REPORT_ABUSE=<mode>` | Report Abuse window, its checks and its sending, nothing sent |
-| `AURORA_DEMO_MAP=1`, `mini`, `mini,names` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
+| `AURORA_DEMO_MAP=1`, `mini`, `mini,names` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `switch`, `show-on-map`, `show-link`, `minimized`, `3d`, `planet`, `live-islands`, `visit`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, the spherical globe with live sim islands, Visit View's internal local reconstruction, coordinate entry and clickable 3D beacon |
 | `AURORA_DEMO_NOTIF=1`, `AURORA_DEMO_STATUSMENU=1` or `invisible`, `AURORA_DEMO_MICMENU=1`, `AURORA_DEMO_NAVEDIT=1` | Notification list, status menu, microphone panel, location field |
 | `AURORA_DEMO_PARCEL_NAME=<text>` | Any parcel name in the place island (odd names, line breaks) |
 | `AURORA_DEMO_BARS=<words>` | Top and bottom bars: islands and dock, Legacy bars, place island, favourites, menus, balance, clock, hidden interface, immersive mode, chat bar autohide / Conversations window only; `profiles` / `fpspresets`: saved graphics fixtures / FPS hover card |
@@ -10346,6 +10346,33 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   on one line), the layer pills at the top right (greyed when zoomed out),
   zoom / my position / home at the bottom right; the panels fade while the map
   is dragged and never let a click through to the map.
+  `3d` / `planet` opens the spherical World Map with the View control, without
+  changing the saved projection: the full globe is centred on entering, even
+  offline or with no region metadata. Left drag turns the planet, the wheel
+  closes in around the point under the pointer, right drag rolls the view, and
+  the compass / Reset control returns north up. "Show globe" zooms back out
+  around the current focus; "Me", a landmark, a search result or the place card
+  flies the same camera to that grid coordinate without changing a simulator
+  position. Markers on the far side are not drawn; labels avoid collisions and
+  dense layers cluster with a small count as altitude increases. Imagery comes
+  from the existing map tiles; the sphere's atmosphere, sun light and stars
+  are drawn by the renderer's own wgpu pass. Land is drawn only where the grid
+  reported a sim; explicitly empty slots are water and unknown space stays
+  ocean. Add `landmarks` for the dense overview (clustering and label
+  collisions), `show-on-map` to watch the animated fly-to close in on a grid
+  coordinate, and `legacy` for the same globe in the side panel layout.
+  `live-islands` opens the globe, then at frame 420 moves the resident east and
+  applies the sim / null-sim reply the demo grid would send: the live islands
+  around them change without any teleport or shared setting change. `visit`
+  activates Visit View's internal local reconstruction with photo consent
+  granted for this capture only; no file is selected, so nothing is decoded.
+  It does not change the saved Flat / Planet choice, and "Show globe" returns
+  to the planet. To check Street Explorer, choose your own photos in Visit
+  View first, then use their world icon: the arrows, heading, field-of-view
+  slider and mini-map work only on those local files. Add `legacy` for the
+  side-panel controls.
+  These words are capture-only and never write the shared Preferences; the
+  saved consent flags stay off.
   `beacon` shows a nearby destination without the world-map window: the
   bright upper column stays visible up to the screen edge, with a pin and a
   readable location / distance label. A second column descends from the

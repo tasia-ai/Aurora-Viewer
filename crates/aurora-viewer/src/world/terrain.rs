@@ -49,6 +49,9 @@ pub struct Heightmap {
     pub heights: Vec<f32>,
     pub patch_received: Vec<bool>,
     pub patches_x: u32,
+    /// Changes whenever a patch or the region's size arrives. Readers that
+    /// keep a snapshot (the 3D World Map) reuse it until this moves.
+    pub generation: u64,
 }
 
 impl Heightmap {
@@ -61,6 +64,7 @@ impl Heightmap {
             heights: vec![0.0; (size_x * size_y) as usize],
             patch_received: vec![false; (patches_x * patches_y) as usize],
             patches_x,
+            generation: 0,
         }
     }
 
@@ -83,7 +87,9 @@ impl Heightmap {
                 grown.patch_received[(y * grown.patches_x + x) as usize] = self.patch_received[(y * self.patches_x + x) as usize];
             }
         }
+        let generation = self.generation + 1;
         *self = grown;
+        self.generation = generation;
         true
     }
 
@@ -112,6 +118,7 @@ impl Heightmap {
                 }
             }
         }
+        self.generation += 1;
         // Chunks containing this patch, plus neighbours sharing its edges.
         let cx_n = self.size_x / CHUNK_CELLS;
         let cy_n = self.size_y / CHUNK_CELLS;
@@ -128,9 +135,23 @@ impl Heightmap {
         dirty
     }
 
+    /// Whether any land the simulator sent is present. The patch flags are
+    /// authoritative when set; a few bridges send heights without them, so a
+    /// non-flat sample counts as data rather than silently drawing water.
+    pub fn has_height_data(&self) -> bool {
+        self.patch_received.iter().any(|r| *r) || self.heights.iter().any(|h| h.abs() > 1e-4)
+    }
+
     pub fn received_fraction(&self) -> f32 {
         let n = self.patch_received.iter().filter(|r| **r).count();
-        n as f32 / self.patch_received.len().max(1) as f32
+        if n > 0 {
+            return n as f32 / self.patch_received.len().max(1) as f32;
+        }
+        if !self.has_height_data() {
+            return 0.0;
+        }
+        let n = self.heights.iter().filter(|h| h.abs() > 1e-4).count();
+        n as f32 / self.heights.len().max(1) as f32
     }
 
     /// A height is usable as a neighbour edge only after its patch arrived.
@@ -516,5 +537,17 @@ mod region_size_tests {
         assert!(!map.grow(256, 256));
         assert!(!map.grow(1024, 1024));
         assert_eq!((map.size_x, map.size_y), (1024, 1024));
+    }
+
+    #[test]
+    fn heights_without_patch_flags_are_still_detected() {
+        let mut map = Heightmap::new(32, 32);
+        assert!(!map.has_height_data());
+        assert_eq!(map.received_fraction(), 0.0);
+        map.heights[0] = 42.0;
+        assert!(map.has_height_data());
+        assert!(map.received_fraction() > 0.0 && map.received_fraction() < 1.0);
+        map.apply_patch(0, 0, 16, &[12.0; 256]);
+        assert_eq!(map.received_fraction(), 0.25);
     }
 }

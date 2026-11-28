@@ -62,14 +62,16 @@ enum Tile {
 /// picked up by `update`; the texture shown meanwhile is the last one.
 struct Picture {
     tex: Option<egui::TextureHandle>,
+    /// The same pixels for the GPU passes, which cannot sample egui textures.
+    image: Option<Arc<egui::ColorImage>>,
     /// The tiles' stamps `tex` was composed from.
     built: Vec<u64>,
     composing: bool,
     used: Instant,
 }
 
-/// Region origin and cell count of a picture.
-type PictureKey = (u32, u32, u32, u32);
+/// Tile level, south-west corner and cell count of a north-up picture.
+type PictureKey = (u32, u32, u32, u32, u32);
 type Composed = (PictureKey, Vec<u64>, Option<egui::ColorImage>);
 
 struct Entry {
@@ -201,12 +203,13 @@ impl MapTiles {
                 }
             }
         }
-        let key = (gx, gy, cells_x, cells_y);
+        let key = (1, gx, gy, cells_x, cells_y);
         if !pending && images.is_empty() {
             return Err(true);
         }
         let picture = self.pictures.entry(key).or_insert_with(|| Picture {
             tex: None,
+            image: None,
             built: Vec::new(),
             composing: false,
             used: Instant::now(),
@@ -228,6 +231,71 @@ impl MapTiles {
             None if !pending && !picture.composing && !picture.built.is_empty() => Err(true),
             None => Err(false),
         }
+    }
+
+    /// A north-up square of map tiles for the world map's globe. Unlike a
+    /// region picture it keeps the pixels for the custom GPU pass; the map
+    /// server and the region coordinates are otherwise unchanged.
+    ///
+    /// Returns the composed image, its centre and half-extent in grid metres,
+    /// and a version that changes when one of its tiles changes.
+    pub fn surface_picture(&mut self, level: u32, tx: u32, ty: u32, cells: u32) -> Option<(Arc<egui::ColorImage>, [f64; 2], f64, u64)> {
+        let level = level.clamp(1, MAP_LEVELS);
+        let cells = cells.clamp(1, 4);
+        let mut images = Vec::new();
+        let mut pending = false;
+        for dy in 0..cells {
+            for dx in 0..cells {
+                let key = (level, tx.wrapping_add(dx), ty.wrapping_add(dy));
+                match self.touch(key.0, key.1, key.2, true, true) {
+                    Ok((_, Some(pixels))) => images.push(((dx, dy), pixels)),
+                    Ok((_, None)) => {
+                        // The flat map drew this tile before the globe asked
+                        // for its pixels: read them again, keeping its texture.
+                        if let Some(e) = self.tiles.get_mut(&key)
+                            && let Tile::Ready(tex, None) = &e.tile
+                        {
+                            if e.refetch_failed.is_some_and(|at| at.elapsed() < MISSING_RETRY) {
+                                continue;
+                            }
+                            e.tile = Tile::Refetch(tex.clone(), false);
+                            self.queue.push_back(key);
+                        }
+                        pending = true;
+                    }
+                    Err(false) => pending = true,
+                    Err(true) => {}
+                }
+            }
+        }
+        let key = (level, tx, ty, cells, cells);
+        let picture = self.pictures.entry(key).or_insert_with(|| Picture {
+            tex: None,
+            image: None,
+            built: Vec::new(),
+            composing: false,
+            used: Instant::now(),
+        });
+        picture.used = Instant::now();
+        let stamps: Vec<u64> = images.iter().map(|(_, p)| p.stamp).collect();
+        if !pending && images.is_empty() {
+            return picture.image.as_ref().map(|image| {
+                let (center, half, version) = surface_extent(level, tx, ty, cells, &picture.built);
+                (image.clone(), center, half, version)
+            });
+        }
+        if !pending && !picture.composing && picture.built != stamps {
+            picture.composing = true;
+            let tx_done = self.composed_tx.clone();
+            rayon::spawn(move || {
+                let refs: Vec<_> = images.iter().map(|(at, p)| (*at, p.image.as_ref())).collect();
+                let _ = tx_done.send((key, stamps, compose_region(cells, cells, &refs)));
+            });
+        }
+        let built = picture.built.clone();
+        let image = picture.image.clone()?;
+        let (center, half, version) = surface_extent(level, tx, ty, cells, &built);
+        Some((image, center, half, version))
     }
 
     fn touch(&mut self, level: u32, x: u32, y: u32, load: bool, keep: bool) -> Result<(egui::TextureHandle, Option<Pixels>), bool> {
@@ -307,12 +375,14 @@ impl MapTiles {
             picture.composing = false;
             picture.built = stamps;
             if let Some(image) = image {
-                let (gx, gy, cells_x, cells_y) = key;
+                let (level, gx, gy, cells_x, cells_y) = key;
+                let image = Arc::new(image);
                 picture.tex = Some(ctx.load_texture(
-                    format!("map-region-{gx}-{gy}-{cells_x}x{cells_y}"),
-                    image,
+                    format!("map-picture-{level}-{gx}-{gy}-{cells_x}x{cells_y}"),
+                    image.clone(),
                     egui::TextureOptions::LINEAR,
                 ));
+                picture.image = Some(image);
             }
         }
         let now = Instant::now();
@@ -413,6 +483,17 @@ pub fn region_cells(size_x: u32, size_y: u32) -> (u32, u32) {
 /// Each side uses its own length.
 pub fn region_pin(x: f32, y: f32, size_x: f32, size_y: f32) -> (f32, f32) {
     (x / size_x.max(1.0), y / size_y.max(1.0))
+}
+
+/// Grid footprint of a square of tiles: centre, half-extent and a stable
+/// version of the stamps it came from.
+fn surface_extent(level: u32, tx: u32, ty: u32, cells: u32, stamps: &[u64]) -> ([f64; 2], f64, u64) {
+    let metres = 256.0 * 2f64.powi(level as i32 - 1);
+    let centre = [(tx as f64 + cells as f64 * 0.5) * metres, (ty as f64 + cells as f64 * 0.5) * metres];
+    let version = stamps
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, s| (h ^ s).wrapping_mul(0x0000_0100_0000_01b3));
+    (centre, cells as f64 * metres * 0.5, version)
 }
 
 /// Longest side of a stitched region picture, in pixels.
@@ -635,7 +716,7 @@ mod tests {
         let _ = ready(&ctx, &mut tiles, (1, 20, 20), true);
         let _ = ready(&ctx, &mut tiles, (1, 21, 20), true);
         assert_eq!(tiles.region_picture(20, 20, 2, 1).map(|t| t.id()), Err(false), "composing");
-        let key = (20, 20, 2, 1);
+        let key = (1, 20, 20, 2, 1);
         assert!(tiles.pictures[&key].composing);
         let tex = composed(&ctx, &mut tiles, 20, 20, 2, 1);
         assert_eq!(tex.size(), [2, 1]);
@@ -701,7 +782,7 @@ mod tests {
         for e in tiles.tiles.values_mut() {
             e.kept = long_ago;
         }
-        tiles.pictures.get_mut(&(20, 20, 2, 1)).expect("picture").used = long_ago;
+        tiles.pictures.get_mut(&(1, 20, 20, 2, 1)).expect("picture").used = long_ago;
         tiles.update(&ctx);
         assert!(tiles.pictures.is_empty());
         for key in [(1, 20, 20), (1, 21, 20)] {

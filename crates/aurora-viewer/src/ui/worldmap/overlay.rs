@@ -11,9 +11,13 @@
 //! panels fade while the map is dragged, and those of the last frame keep
 //! the map from taking their clicks.
 
-use super::{DRAW_SIMINFO_THRESHOLD, ItemKind, MapPictures, PAN_TAU_CENTER, WorldMapAction, WorldMapUi, ZOOM_MAX, ZOOM_MIN, item_icon};
-use crate::settings::MapSettings;
+use super::{
+    DRAW_SIMINFO_THRESHOLD, ItemKind, MapPictures, PAN_TAU_CENTER, WorldMapAction, WorldMapUi, ZOOM_MAX, ZOOM_MIN, item_icon, planet,
+    terrain3d,
+};
+use crate::settings::{MapSettings, WorldMapProjection};
 use crate::theme::Palette;
+use crate::ui::environment::compass_point;
 use crate::ui::map_tiles::{MapTiles, scale_to_level};
 use crate::ui::minimap::{MapCamera, to_global};
 use crate::ui::widgets::{self, ActionKind};
@@ -656,8 +660,9 @@ impl WorldMapUi {
         }
         let fade = if dragging { 0.55 } else { 1.0 };
         let card = self.place_card(ui, p, world, tiles, cam, pictures, map, fade, actions);
-        self.nav(ui, p, map, fade, world.rlva_home_button_enabled(), actions);
+        self.nav(ui, p, map, fade, world.rlva_home_button_enabled(), opts, world, actions);
         self.layers(ui, p, opts, map, fade);
+        self.visit_panel(ui, p, world, cam, opts, map, fade);
         if let Some(tab) = self.ov.drawer {
             let top = map.top() + EDGE + self.ov.sizes.get("search").map_or(40.0, |s| s.y) + GAP;
             let bottom = card.map_or(map.bottom() - EDGE, |c| c.top() - GAP);
@@ -1568,10 +1573,48 @@ impl WorldMapUi {
         }
     }
 
-    /// Bottom right: zoom in and out, back to our position, home.
+    /// Top right under the layers: the optional Visit View panel. It is a
+    /// view command only; a photo's visit never sends a teleport.
+    #[allow(clippy::too_many_arguments)]
+    fn visit_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        world: &World,
+        cam: &MapCamera,
+        opts: &mut MapSettings,
+        map: Rect,
+        fade: f32,
+    ) {
+        if !self.visit.is_open() {
+            return;
+        }
+        let layers_h = self.ov.sizes.get("layers").map_or(40.0, |s| s.y);
+        let anchor = pos2(map.right() - EDGE, map.top() + EDGE + layers_h + GAP);
+        let mut panel = self.ov.open(ui, p, "visit", anchor, Align2::RIGHT_TOP, Some(250.0), fade);
+        if let Some(at) = self.visit.ui(&mut panel.frame.content_ui, p, world, opts) {
+            self.terrain_view = true;
+            self.center_on(world, cam, at.x, at.y);
+            self.terrain.fly_to(at.x, at.y, at.z as f32);
+        }
+        self.ov.close(panel);
+    }
+
+    /// Bottom right: 2D / 3D, zoom in and out, back to our position, home.
     /// `can_go_home`: RLVa leaves Teleport Home allowed (the Go Home button
     /// of LLFloaterWorldMap).
-    fn nav(&mut self, ui: &mut egui::Ui, p: &Palette, map: Rect, fade: f32, can_go_home: bool, actions: &mut Vec<WorldMapAction>) {
+    #[allow(clippy::too_many_arguments)]
+    fn nav(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        map: Rect,
+        fade: f32,
+        can_go_home: bool,
+        opts: &mut MapSettings,
+        world: &World,
+        actions: &mut Vec<WorldMapAction>,
+    ) {
         let mut panel = self.ov.open(
             ui,
             p,
@@ -1584,6 +1627,38 @@ impl WorldMapUi {
         let ui = &mut panel.frame.content_ui;
         ui.spacing_mut().item_spacing.y = 4.0;
         let size = Vec2::splat(NAV_BUTTON);
+        let flat = opts.world_projection == WorldMapProjection::Flat;
+        let terrain_mode = self.terrain_view;
+        let planet_mode = opts.world_projection == WorldMapProjection::Planet && !terrain_mode;
+        let visit = widgets::action_button(ui, p, "photo-filled", "", ActionKind::Flat, size)
+            .on_hover_text(aurora_i18n::tr!("ui-worldmap-visit"))
+            .clicked();
+        let view = widgets::action_button(
+            ui,
+            p,
+            if flat { "globe-filled" } else { "world-filled" },
+            "",
+            ActionKind::Flat,
+            size,
+        )
+        .on_hover_text(aurora_i18n::tr!("ui-worldmap-toggle-3d"))
+        .clicked();
+        // The whole planet and the resident are different destinations: a
+        // globe view never silently flies back to the avatar.
+        let globe = if planet_mode || terrain_mode {
+            widgets::action_button(ui, p, "world-filled", "", ActionKind::Flat, size)
+                .on_hover_text(aurora_i18n::tr!("ui-worldmap-show-globe"))
+                .clicked()
+        } else {
+            false
+        };
+        let north = if flat {
+            false
+        } else {
+            widgets::action_button(ui, p, "compass-filled", "", ActionKind::Flat, size)
+                .on_hover_text(aurora_i18n::tr!("ui-worldmap-reset-north"))
+                .clicked()
+        };
         let zin = widgets::action_button_if(ui, p, "plus", "", ActionKind::Flat, size, self.target_zoom < ZOOM_MAX)
             .on_hover_text(aurora_i18n::tr!("ui-worldmap-zoom-in"))
             .clicked();
@@ -1596,15 +1671,109 @@ impl WorldMapUi {
         let home = widgets::action_button_if(ui, p, "home-filled", "", ActionKind::Flat, size, can_go_home)
             .on_hover_text(aurora_i18n::tr!("common-go-home"))
             .clicked();
+        if planet_mode {
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(aurora_i18n::tr!("ui-worldmap-altitude"))
+                    .size(11.0)
+                    .color(p.muted),
+            );
+            ui.add(
+                egui::Slider::new(self.planet.target_altitude_mut(), planet::Camera::altitude_range())
+                    .logarithmic(true)
+                    .show_value(false),
+            );
+            ui.label(
+                egui::RichText::new(aurora_i18n::tr!("ui-worldmap-orientation"))
+                    .size(11.0)
+                    .color(p.muted),
+            );
+            ui.add(egui::Slider::new(self.planet.orientation_mut(), planet::Camera::orientation_range()).show_value(false));
+            let heading = self.planet.heading(map);
+            ui.label(
+                egui::RichText::new(aurora_i18n::tr!(
+                    "ui-worldmap-3d-heading",
+                    point = compass_point(heading as f32),
+                    degrees = heading.round() as u32
+                ))
+                .size(10.0)
+                .color(p.muted),
+            );
+        } else if terrain_mode {
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(aurora_i18n::tr!("ui-worldmap-altitude"))
+                    .size(11.0)
+                    .color(p.muted),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.terrain.target_distance, terrain3d::Camera::distance_range())
+                    .logarithmic(true)
+                    .show_value(false),
+            );
+            ui.label(egui::RichText::new(aurora_i18n::tr!("ui-worldmap-tilt")).size(11.0).color(p.muted));
+            ui.add(egui::Slider::new(&mut self.terrain.target_pitch, terrain3d::Camera::pitch_range()).show_value(false));
+            let heading = terrain3d::Camera::heading_degrees(self.terrain.target_yaw);
+            ui.label(
+                egui::RichText::new(aurora_i18n::tr!(
+                    "ui-worldmap-3d-heading",
+                    point = compass_point(heading),
+                    degrees = heading.round() as u32
+                ))
+                .size(10.0)
+                .color(p.muted),
+            );
+        }
         self.ov.close(panel);
+        if visit {
+            self.visit.toggle();
+            if !self.visit.is_open() {
+                self.terrain_view = false;
+            }
+        }
+        if view {
+            opts.world_projection = if flat {
+                WorldMapProjection::Planet
+            } else {
+                WorldMapProjection::Flat
+            };
+            self.terrain_view = false;
+        }
+        if globe {
+            if terrain_mode {
+                opts.world_projection = WorldMapProjection::Planet;
+                self.terrain_view = false;
+            }
+            self.planet.show_globe();
+        }
+        if north {
+            if planet_mode {
+                self.planet.reset_orientation();
+            } else {
+                self.terrain.reset_orientation();
+            }
+        }
         if zin || zout {
             let step = if zin { ZOOM_STEP } else { -ZOOM_STEP };
-            self.target_zoom = (self.target_zoom + step).clamp(ZOOM_MIN, ZOOM_MAX);
-            self.zoom_pivot = None;
+            if planet_mode {
+                self.planet.zoom_steps(step);
+            } else if terrain_mode && self.terrain.blend > 0.0 {
+                self.terrain.zoom_steps(step);
+            } else {
+                self.target_zoom = (self.target_zoom + step).clamp(ZOOM_MIN, ZOOM_MAX);
+                self.zoom_pivot = None;
+            }
         }
         if me {
             self.target_pan = Vec2::ZERO;
             self.pan_tau = PAN_TAU_CENTER;
+            if planet_mode {
+                let (x, y) = to_global(world, world.agent.position);
+                self.planet.fly_to(x, y);
+            } else if terrain_mode {
+                let (x, y) = to_global(world, world.agent.position);
+                self.terrain.fly_to(x, y, world.agent.position.z);
+            }
         }
         if home {
             actions.push(WorldMapAction::TeleportHome);

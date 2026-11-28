@@ -4926,6 +4926,22 @@ fn demo_sims() -> &'static Vec<(u16, u16, &'static str, u8)> {
     })
 }
 
+/// AURORA_DEMO_MAP=live-islands: the grid replies the resident would receive
+/// after crossing into the sims east of the demo plaza. The water slot is a
+/// real null-sim reply; nothing is written back to the grid.
+pub fn live_island_blocks() -> Vec<aurora_net::NetEvent> {
+    use aurora_net::NetEvent;
+    vec![NetEvent::MapBlocks {
+        blocks: vec![
+            map_block(1003, 1000, "Nordheim", 42),
+            map_block(1004, 1000, aurora_i18n::tr!("common-flaw"), 254),
+            map_block(1003, 1001, aurora_i18n::tr!("common-sandbox"), 13),
+            map_block(1002, 1001, "", 255),
+        ],
+        null_sims: false,
+    }]
+}
+
 fn map_block(x: u16, y: u16, name: &str, access: u8) -> aurora_net::MapBlock {
     aurora_net::MapBlock {
         x,

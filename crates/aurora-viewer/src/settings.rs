@@ -310,6 +310,29 @@ pub enum WorldMapStyle {
     Legacy,
 }
 
+/// How the world map is presented. The original map remains the 2D default;
+/// the spherical planet is the only selectable 3D choice in both layouts.
+/// Visit View's local terrain reconstruction is internal and never saved here.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WorldMapProjection {
+    #[default]
+    Flat,
+    /// Older settings named the 3D presentation `Terrain3d`; those files open
+    /// the globe instead of losing the resident's choice.
+    #[serde(alias = "Terrain3d")]
+    Planet,
+}
+
+/// Triangle budget of the cinematic map. The 3D scene only asks for the
+/// height samples and imagery it can draw within this budget.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WorldMap3dQuality {
+    Low,
+    #[default]
+    Balanced,
+    High,
+}
+
 /// The Destinations window: Aurora's own list of the guide's places
 /// (`ui/destinations/aurora.rs`, the default), or the guide's web page as
 /// the Legacy Viewer shows it (Preferences › Aurora). A grid whose guide is
@@ -4439,6 +4462,17 @@ pub struct MapSettings {
     pub mini_double_click: u8,
     /// MapScale: world map pixels per region.
     pub world_scale: f32,
+    /// Saved projection preference; the original 2D map remains the default.
+    pub world_projection: WorldMapProjection,
+    /// Detail of the height meshes and imagery fetched by the 3D map.
+    pub world_3d_quality: WorldMap3dQuality,
+    /// Explicit privacy consent to using *locally selected* photos for
+    /// approximate, on-device Visit View reconstruction. Never implied by
+    /// enabling the 3D map and disabled by default.
+    pub world_history_photo_reconstruction: bool,
+    /// Separate opt-in for retaining reconstruction artifacts locally. The
+    /// Visit View panel offers explicit deletion of the in-session cache.
+    pub world_history_reconstruction_cache: bool,
     /// MapShowPeople / MapShowInfohubs / MapShowTelehubs / MapShowLandForSale.
     pub world_people: bool,
     pub world_infohubs: bool,
@@ -4477,6 +4511,10 @@ impl Default for MapSettings {
             mini_locked: false,
             mini_double_click: 2,
             world_scale: 128.0,
+            world_projection: WorldMapProjection::Flat,
+            world_3d_quality: WorldMap3dQuality::Balanced,
+            world_history_photo_reconstruction: false,
+            world_history_reconstruction_cache: false,
             world_people: true,
             world_infohubs: true,
             world_telehubs: true,
@@ -7160,5 +7198,44 @@ mod tests {
         let loaded = file.sanitized();
         assert!(!loaded.render_scale_auto);
         assert_eq!(loaded.render_scale_percent, 67);
+    }
+
+    #[test]
+    fn the_cinematic_map_keeps_its_secure_defaults() {
+        let s = Settings::default();
+        assert_eq!(s.maps.world_projection, super::WorldMapProjection::Flat);
+        assert!(!s.maps.world_history_photo_reconstruction);
+        assert!(!s.maps.world_history_reconstruction_cache);
+    }
+
+    #[test]
+    fn an_older_settings_file_gets_the_cinematic_map_defaults() {
+        // The three fields arrived after the schema version was last bumped:
+        // `#[serde(default)]` must fill them without touching the rest.
+        let loaded: Settings = serde_json::from_str(r#"{"maps":{"world_scale":200.0}}"#).expect("synthetic old settings");
+        let loaded = loaded.sanitized();
+        assert_eq!(loaded.maps.world_projection, super::WorldMapProjection::Flat);
+        assert!(!loaded.maps.world_history_photo_reconstruction);
+        assert!(!loaded.maps.world_history_reconstruction_cache);
+        assert_eq!(loaded.maps.world_scale, 200.0);
+    }
+
+    #[test]
+    fn a_cinematic_map_choice_survives_a_save_and_reload() {
+        let mut saved = Settings::default();
+        saved.maps.world_projection = super::WorldMapProjection::Planet;
+        saved.maps.world_history_photo_reconstruction = true;
+        saved.maps.world_history_reconstruction_cache = true;
+        let document = serde_json::to_value(&saved).expect("serialize settings");
+        let loaded: Settings = serde_json::from_value(document).expect("reload settings");
+        assert_eq!(loaded.maps.world_projection, super::WorldMapProjection::Planet);
+        assert!(loaded.maps.world_history_photo_reconstruction);
+        assert!(loaded.maps.world_history_reconstruction_cache);
+    }
+
+    #[test]
+    fn the_obsolete_3d_projection_opens_the_globe() {
+        let loaded: Settings = serde_json::from_str(r#"{"maps":{"world_projection":"Terrain3d"}}"#).expect("old settings");
+        assert_eq!(loaded.sanitized().maps.world_projection, super::WorldMapProjection::Planet);
     }
 }

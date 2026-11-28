@@ -49,6 +49,11 @@ pub struct SimInfo {
     /// Size in meters (variable regions).
     pub size_x: u32,
     pub size_y: u32,
+    /// `MapBlockReply` water height, kept for the globe's live ocean level.
+    pub water_height: u8,
+    /// `MapBlockReply` agent count, kept so live land can distinguish an
+    /// occupied region from a down one without asking the grid again.
+    pub agents: u8,
 }
 
 impl SimInfo {
@@ -539,6 +544,8 @@ impl WorldMap {
                     image: b.map_image_id,
                     size_x: b.size_x as u32,
                     size_y: b.size_y as u32,
+                    water_height: b.water_height,
+                    agents: b.agents,
                 },
             );
         }

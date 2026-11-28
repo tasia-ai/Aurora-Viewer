@@ -166,6 +166,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "content: the ocean, the marks and the legend of the world map, drawn over its tiles",
     ),
     (
+        "ui/worldmap/terrain3d.rs",
+        COLOR,
+        "content: lighting of the real height mesh, its transparency and its missing-height labels",
+    ),
+    (
         "ui/debug_overlay.rs",
         COLOR,
         "debug overlay: lines drawn in the world, not a window",

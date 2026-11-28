@@ -6,7 +6,9 @@
 
 use super::super::cx::{Cx, F, field};
 use crate::build::MoveHologram;
-use crate::settings::{ChatStyle, DestinationsStyle, NotificationsStyle, PhotoWindowStyle, Settings, WorldMapStyle};
+use crate::settings::{
+    ChatStyle, DestinationsStyle, NotificationsStyle, PhotoWindowStyle, Settings, WorldMap3dQuality, WorldMapProjection, WorldMapStyle,
+};
 use crate::theme::Palette;
 use crate::world::beams::Style as BeamStyle;
 use crate::world::lookat::{Aim, Style};
@@ -218,6 +220,49 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     (WorldMapStyle::Legacy, tr!("ui-options-aurora-world-map-side"), false),
                 ],
             );
+            cx.experimental().wide().choice(
+                tr!("ui-options-aurora-world-map-projection"),
+                tr!("ui-options-aurora-world-map-projection-help-two-views"),
+                &field!(maps.world_projection),
+                &[
+                    (WorldMapProjection::Flat, tr!("ui-options-aurora-world-map-projection-flat"), true),
+                    (
+                        WorldMapProjection::Planet,
+                        tr!("ui-options-aurora-world-map-projection-planet"),
+                        true,
+                    ),
+                ],
+            );
+            let three_d = cx.s.maps.world_projection != WorldMapProjection::Flat;
+            cx.conditional(three_d, |cx| {
+                cx.experimental().wide().choice(
+                    tr!("ui-options-aurora-world-map-3d-quality"),
+                    tr!("ui-options-aurora-world-map-3d-quality-help"),
+                    &field!(maps.world_3d_quality),
+                    &[
+                        (WorldMap3dQuality::Low, tr!("ui-options-aurora-world-map-3d-quality-low"), false),
+                        (
+                            WorldMap3dQuality::Balanced,
+                            tr!("ui-options-aurora-world-map-3d-quality-balanced"),
+                            true,
+                        ),
+                        (WorldMap3dQuality::High, tr!("ui-options-aurora-world-map-3d-quality-high"), true),
+                    ],
+                );
+            });
+            cx.toggle(
+                tr!("ui-options-aurora-world-map-photo-reconstruction"),
+                tr!("ui-options-aurora-world-map-photo-reconstruction-help"),
+                &field!(maps.world_history_photo_reconstruction),
+            );
+            let photos = cx.s.maps.world_history_photo_reconstruction;
+            cx.conditional(photos, |cx| {
+                cx.toggle(
+                    tr!("ui-options-aurora-world-map-reconstruction-cache"),
+                    tr!("ui-options-aurora-world-map-reconstruction-cache-help"),
+                    &field!(maps.world_history_reconstruction_cache),
+                );
+            });
             look(
                 cx,
                 tr!("ui-options-aurora-places"),

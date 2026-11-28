@@ -442,6 +442,7 @@ pub(crate) struct Cache {
     /// The panorama viewers (panorama.rs), drawn the same way.
     pano: crate::panorama::Cache,
     meshes: crate::preview_mesh::Cache,
+    planet: crate::planet::Cache,
 }
 
 type ImageMap = HashMap<(usize, bool), (Option<Weak<Image>>, wgpu::TextureView)>;
@@ -1535,6 +1536,7 @@ impl Cache {
         scale: f32,
     ) {
         self.meshes.render(shower, device, encoder, egui, primitives, scale);
+        self.planet.render(device, queue, encoder, egui, primitives, scale);
         let mut seen = HashSet::new();
         let mut pano_seen = HashSet::new();
         for primitive in primitives {

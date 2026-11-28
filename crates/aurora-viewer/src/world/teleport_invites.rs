@@ -745,6 +745,8 @@ mod tests {
                 image: Uuid::nil(),
                 size_x: 256,
                 size_y: 256,
+                water_height: 20,
+                agents: 1,
             },
         );
         w.refresh_teleport_places();
@@ -983,6 +985,8 @@ mod tests {
                 image: Uuid::nil(),
                 size_x: 256,
                 size_y: 256,
+                water_height: 20,
+                agents: 1,
             },
         );
         w.refresh_teleport_places();
@@ -1097,6 +1101,8 @@ mod tests {
                 image: Uuid::nil(),
                 size_x: 256,
                 size_y: 256,
+                water_height: 20,
+                agents: 1,
             },
         );
     }

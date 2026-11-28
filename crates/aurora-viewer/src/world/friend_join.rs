@@ -468,6 +468,8 @@ mod tests {
                 image: Uuid::nil(),
                 size_x: 256,
                 size_y: 256,
+                water_height: 20,
+                agents: 1,
             },
         );
         assert!(w.locate_avatar(friend(), contact));
@@ -655,6 +657,8 @@ mod tests {
                 image: Uuid::nil(),
                 size_x: 512,
                 size_y: 512,
+                water_height: 20,
+                agents: 1,
             },
         );
         assert!(

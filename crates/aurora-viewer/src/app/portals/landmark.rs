@@ -370,6 +370,8 @@ mod tests {
                 image: uuid::Uuid::nil(),
                 size_x: 512,
                 size_y: 512,
+                water_height: 20,
+                agents: 1,
             },
         );
         let expected = Some(Destination {
@@ -429,6 +431,8 @@ mod tests {
                 image: uuid::Uuid::nil(),
                 size_x: 512,
                 size_y: 512,
+                water_height: 20,
+                agents: 1,
             },
         );
         let destination = source.resolve(&mut world).unwrap().unwrap();
@@ -503,6 +507,8 @@ mod tests {
                 image: uuid::Uuid::nil(),
                 size_x: 512,
                 size_y: 512,
+                water_height: 20,
+                agents: 1,
             },
         );
         let destination = source.resolve(&mut world).unwrap().unwrap();

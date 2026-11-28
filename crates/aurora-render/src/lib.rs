@@ -63,6 +63,7 @@ pub mod panorama;
 mod part_pick;
 mod pick;
 pub mod pipeline_cache;
+pub mod planet;
 #[cfg(test)]
 mod portal_tests;
 pub mod present;
@@ -259,6 +260,11 @@ mod shader_tests {
     #[test]
     fn motion_history_shader_is_valid() {
         validate(include_str!("shaders/motion_history.wgsl"));
+    }
+
+    #[test]
+    fn planet_shader_is_valid() {
+        validate(include_str!("shaders/planet.wgsl"));
     }
 
     #[test]

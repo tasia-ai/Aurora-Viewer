@@ -10877,6 +10877,9 @@ impl App {
                         image: uuid::Uuid::nil(),
                         size_x: r.heightmap.size_x.max(256),
                         size_y: r.heightmap.size_y.max(256),
+                        water_height: i.water_height.clamp(0.0, u8::MAX as f32) as u8,
+                        // The connected region always has at least us on it.
+                        agents: 1,
                     });
                 self.world.map.ratings.learn(&i.name, i.sim_access);
             }
@@ -15359,6 +15362,21 @@ impl App {
             && (self.frame_count == 600 || mode == "cycle")
         {
             self.toggle_ui_feature();
+        }
+        // AURORA_DEMO_MAP=live-islands: the resident crosses into three new
+        // sims and the globe's live land mask follows them. This is a local
+        // demo sequence only; no teleport or grid message is sent.
+        if self.demo
+            && self.frame_count == 420
+            && std::env::var("AURORA_DEMO_MAP").is_ok_and(|s| s.split(',').any(|w| w.trim() == "live-islands"))
+        {
+            self.world.agent.position = Vec3::new(896.0, 150.0, 25.0);
+            self.world.agent.reset_motion();
+            for event in crate::demo::live_island_blocks() {
+                self.world.apply(event);
+            }
+            self.show_on_map(256000.0 + 896.0, 256000.0 + 150.0, 25.0);
+            log::info!("demo live islands: resident at grid 1003, three new sims reported");
         }
         // AURORA_DEMO_MAP=…,switch: the map's layout flips at frame 700 with
         // the map open, as Preferences › Aurora › World map does (#2669)
@@ -24011,7 +24029,10 @@ impl ApplicationHandler for App {
                 // a place link, by region name: the map waits for the
                 // region's answer instead of centring on the previous track),
                 // minimized (the map minimized, then shown on a place at
-                // frame 700: it expands)
+                // frame 700: it expands), 3d / planet (the spherical globe),
+                // live-islands (new sim islands arrive as the resident moves),
+                // visit (Visit View with the local reconstruction; no photo
+                // is selected)
                 for word in scenario.split(',').map(str::trim) {
                     if let Some(text) = word.strip_prefix("search:") {
                         self.worldmap_ui.demo_search(&mut self.world, text);
@@ -24023,6 +24044,10 @@ impl ApplicationHandler for App {
                         self.world.map.track_avatar(crate::demo::DEMO_FRIEND, "Nova ♪");
                     } else if word == "legacy" {
                         self.worldmap_ui.demo_style = Some(crate::settings::WorldMapStyle::Legacy);
+                    } else if word == "3d" || word == "planet" || word == "live-islands" {
+                        self.worldmap_ui.demo_view(crate::settings::WorldMapProjection::Planet, false);
+                    } else if word == "visit" {
+                        self.worldmap_ui.demo_view(crate::settings::WorldMapProjection::Planet, true);
                     } else if word == "show-on-map" {
                         self.world.map.show_location(256000.0 + 128.0, 256256.0 + 128.0, 25.0);
                     } else if word == "minimized" {

@@ -460,7 +460,8 @@ fn same_callback(a: &egui::PaintCallback, b: &egui::PaintCallback) -> bool {
     if crate::look_thumbs::is(a) || crate::look_thumbs::is(b) {
         return false;
     }
-    crate::preview_mesh::same(a, b)
+    crate::planet::same(a, b)
+        .or_else(|| crate::preview_mesh::same(a, b))
         .or_else(|| crate::preview::same(a, b))
         .or_else(|| crate::panorama::same(a, b))
         .unwrap_or_else(|| {
