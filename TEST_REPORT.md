@@ -43,7 +43,7 @@ Both pass in the normal machine-locale run and fail in a focused filtered run wh
 
 ## Demo scenarios and captures
 
-Final integration captures are pending: planet full/overview/local, live islands, classic 2D fallback, planet legacy look, Visit View, detached windows, extension manager, Aurora group chat and the Tasia login screen. Each capture must be inspected before being attached to the release draft. Group-chat texture permission behavior is covered by unit tests in `ui/chat.rs`; the capture shows the group conversation shell rather than a synthetic texture message.
+Nine final captures were generated in demo mode under `.scratch/captures/integration/`: `classic-2d`, `planet`, `live-islands`, `visit`, `planet-legacy`, `outside`, `extensions`, `group-chat` and `login`. All are valid 958 × 1000 PNGs; every run logged its capture frame and no run logged an error or panic. The agent running this integration could not view image pixels, so visual acceptance remains with the human. Group-chat texture permission behavior is covered by unit tests in `ui/chat.rs`; the capture shows the group conversation shell rather than a synthetic texture message.
 
 ## Human validation
 

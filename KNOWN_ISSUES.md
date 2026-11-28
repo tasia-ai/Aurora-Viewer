@@ -5,7 +5,7 @@ This is a draft pre-release. It is not stable until the human completes grid, GP
 ## Validation gates still open
 
 - Human validation is pending after the earlier `its not good yet but i need go sleep we will test again tomorrow` verdict. No grid login or logout was performed by the agent.
-- English-forced `check.ps1` has two reproducible gesture-layout test failures; see the English-locale analysis in `TEST_REPORT.md`. Demo screenshots and artifact checksums are being finalized in `TEST_REPORT.md`.
+- English-forced `check.ps1` has two reproducible gesture-layout test failures; see the English-locale analysis in `TEST_REPORT.md`. Demo screenshots and checksums are generated; human visual acceptance of the screenshots is still pending.
 - Grid-only checks remain for the human: login/logout, Hypergrid travel, OpenSim bakes and inventory operations.
 - Rendering checks remain for the human on NVIDIA and AMD hardware after the world map and accepted render patches.
 - Multiscreen detach/reattach and monitor-disconnect recovery must be checked on the human's monitor layout.

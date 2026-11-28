@@ -18,7 +18,7 @@
 | 3 Integrate existing branches | Complete | 16 integration commits from baseline through `9946652d6`; accepted upstream `#5172` and `#5165` ported |
 | 4 Modular architecture / extension safety | Complete as POC | `SECURITY_REVIEW.md`; extension platform is gated, bounded and account-scoped, with named open items |
 | 5 Tasia-specific features | Complete / partial as listed | `TASIA_FEATURE_MATRIX.md`; every deferred item has a reason |
-| 6 Regression testing | In progress, not green | `TEST_REPORT.md`; English-forced suite has two gesture harness failures; final demo captures are being finalized |
+| 6 Regression testing | Documented, not green | `TEST_REPORT.md`; English-forced suite has two gesture harness failures; nine demo captures generated and structurally verified, visual acceptance pending |
 | 7 Packaging and draft pre-release | Pending human decision | `RELEASE_NOTES.md`; no tag, release or publication has been created |
 | 8 Future sync workflow | Ready | described below |
 
@@ -44,7 +44,7 @@
 
 ## Blockers and pending human actions
 
-1. The two English-forced gesture harness failures must be settled, and final demo screenshots and artifact checksums must be recorded in `TEST_REPORT.md`.
+1. The two English-forced gesture harness failures remain open; screenshots and checksums are generated in `TEST_REPORT.md` and `artifacts/`, with human visual acceptance still pending.
 2. The human must validate the viewer in demo/grid as listed in `KNOWN_ISSUES.md`; the agent never logs in or handles credentials.
 3. Draft pre-release creation waits for the human's decision after the agent says "ready".
 4. The public runner at `tasia-ai/tasia-playground` must be adapted to the new executable/package names before any public distribution.
