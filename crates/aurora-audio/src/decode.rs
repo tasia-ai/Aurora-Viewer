@@ -328,6 +328,51 @@ impl SoundClip {
         Self::decode_stream(stream, max_source, max_seconds)
     }
 
+    /// Decodes an MP3 import to the fixed mono 44.1 kHz source the upload
+    /// encoder expects. Conversion runs on an import worker, never on the
+    /// audio callback. Port of the Legacy Viewer's MP3 batch sound upload
+    /// preparation (`indra/newview/llmp3batchupload.cpp`).
+    pub fn decode_mono_44100(bytes: &[u8]) -> Result<Vec<f32>, AudioError> {
+        const RATE: u32 = 44_100;
+        // The viewer refuses uploads longer than ten minutes at the asset
+        // rate; refuse before the encoder can allocate an unbounded buffer.
+        const MAX_FRAMES: usize = 600 * RATE as usize;
+        let mut stream = DecodeStream::open(Box::new(Cursor::new(bytes.to_vec())), Some("mp3"))?;
+        let mut mono = Vec::new();
+        let mut input = Vec::new();
+        let mut resampler: Option<(u32, Resampler)> = None;
+        while let Some(chunk) = stream.next_chunk()? {
+            if chunk.channels == 0 {
+                continue;
+            }
+            input.clear();
+            input.extend(
+                chunk
+                    .samples
+                    .chunks_exact(chunk.channels)
+                    .map(|frame| frame.iter().copied().sum::<f32>() / chunk.channels as f32),
+            );
+            let start = mono.len();
+            if chunk.rate == RATE {
+                mono.extend_from_slice(&input);
+            } else {
+                if resampler.as_ref().is_none_or(|(rate, _)| *rate != chunk.rate) {
+                    resampler = Some((chunk.rate, Resampler::new(chunk.rate, RATE, 1)));
+                }
+                if let Some((_, converter)) = resampler.as_mut() {
+                    converter.process(&input, &mut mono);
+                }
+            }
+            if mono.len() > MAX_FRAMES || !mono[start..].iter().all(|sample| sample.is_finite()) {
+                return Err(AudioError::Decode("sound is too long or contains invalid samples".into()));
+            }
+        }
+        if mono.is_empty() {
+            return Err(AudioError::Decode("no audio decoded".into()));
+        }
+        Ok(mono)
+    }
+
     fn decode_stream(mut stream: DecodeStream, max_source: usize, max_seconds: usize) -> Result<SoundClip, AudioError> {
         let too_long = || AudioError::Decode("sound is too long".into());
         if stream.declared_samples().is_some_and(|n| n > max_source as u64) {
@@ -635,6 +680,13 @@ pub(crate) mod tests {
         }
         assert_eq!(rate, 44_100);
         assert!(frames >= 1152 * 25, "{frames}");
+    }
+
+    #[test]
+    fn decodes_mp3_for_sound_upload_at_mono_upload_rate() {
+        let mono = SoundClip::decode_mono_44100(&mp3_silence(30)).expect("decode MP3 upload source");
+        assert!(mono.len() >= 1152 * 25, "{}", mono.len());
+        assert!(mono.iter().all(|sample| sample.is_finite() && sample.abs() < 1e-6));
     }
 
     #[test]

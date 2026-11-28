@@ -283,13 +283,13 @@ pub(super) fn load(
         .unwrap_or_default();
     let matches_choice = match choice {
         Choice::Texture => matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2"),
-        Choice::Sound => extension == "wav",
+        Choice::Sound => matches!(extension.as_str(), "wav" | "mp3"),
         Choice::Animation => matches!(extension.as_str(), "bvh" | "anim"),
         Choice::Material => matches!(extension.as_str(), "gltf" | "glb"),
         Choice::Mesh => matches!(extension.as_str(), "dae" | "gltf" | "glb"),
         Choice::Bulk => matches!(
             extension.as_str(),
-            "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" | "wav" | "bvh" | "anim" | "dae" | "gltf" | "glb"
+            "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" | "wav" | "mp3" | "bvh" | "anim" | "dae" | "gltf" | "glb"
         ),
         Choice::Local => matches!(
             extension.as_str(),
@@ -363,6 +363,11 @@ pub(super) fn load(
         }
         "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" => Source::Texture(Arc::new(import_texture::decode(&data)?)),
         "wav" => Source::Sound(Arc::new(import_sound::decode_wav(&data, sound::SOURCE_LIMIT)?)),
+        "mp3" => Source::Sound(Arc::new(Sound {
+            source_channels: 2,
+            source_bits: 16,
+            mono: aurora_audio::SoundClip::decode_mono_44100(&data).map_err(|error| AssetError::invalid(format!("MP3 decode: {error}")))?,
+        })),
         "anim" => {
             let (animation, bytes) = aurora_assets::prepare_animation_upload(&data)?;
             Source::Animation {
@@ -531,7 +536,10 @@ pub(super) fn load(
     };
     let mut entry = Entry::new(path.to_owned(), Ok(source), options);
     if matches!(&entry.source, Some(Source::Sound(sound)) if sound.duration() > sound_limit as f32) {
-        entry.sound.options.segment = Some(sound_limit as f32);
+        // Keep the one-second margin of enumerate_and_confirm_parts in
+        // indra/newview/llmp3batchupload.cpp (Legacy Viewer): a 30-second
+        // upload limit uses 29-second pieces, as the reference does.
+        entry.sound.options.segment = Some(sound_limit.saturating_sub(1).max(1) as f32);
     }
     entry.local = choice == Choice::Local;
     if entry.local {
@@ -828,8 +836,71 @@ impl Imports {
                 self.choice,
                 self.choice == Choice::Local,
                 Selection::Files(Some(Choice::Bulk)),
+                false,
             );
         }
+    }
+
+    /// Legacy Viewer File › Upload › MP3 Batch Sound Upload: open the sound
+    /// inspector and restrict its picker to MP3 sources.
+    pub fn open_mp3_batch_picker(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
+        if self.busy() || self.pending_files.is_some() {
+            return;
+        }
+        self.open(Choice::Sound);
+        let options = self.load_preferences.texture();
+        self.load_files(
+            jobs,
+            ctx,
+            options,
+            Choice::Sound,
+            false,
+            Selection::Files(Some(Choice::Sound)),
+            true,
+        );
+    }
+
+    /// Legacy Viewer File › Upload › Upload Image (LLFloaterUploadClipboard):
+    /// stage the clipboard bitmap in the standard texture inspector.
+    pub fn load_clipboard_image(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
+        if self.busy() || self.pending_files.is_some() {
+            return;
+        }
+        let request = Uuid::new_v4();
+        self.pending_files = Some(request);
+        self.open(Choice::Texture);
+        let options = self.load_preferences.texture();
+        let tx = self.tx.clone();
+        let wake = ctx.clone();
+        jobs.execute(move || {
+            let source = (|| -> Result<Source, String> {
+                let mut clipboard = arboard::Clipboard::new().map_err(|_| aurora_i18n::tr!("import-clipboard-unavailable").to_owned())?;
+                let image = clipboard
+                    .get_image()
+                    .map_err(|_| aurora_i18n::tr!("import-clipboard-empty").to_owned())?;
+                let width = u32::try_from(image.width).map_err(|_| aurora_i18n::tr!("import-clipboard-too-large").to_owned())?;
+                let height = u32::try_from(image.height).map_err(|_| aurora_i18n::tr!("import-clipboard-too-large").to_owned())?;
+                let byte_count = image
+                    .width
+                    .checked_mul(image.height)
+                    .and_then(|pixels| pixels.checked_mul(4))
+                    .filter(|bytes| *bytes <= 256 * 1024 * 1024)
+                    .ok_or_else(|| aurora_i18n::tr!("import-clipboard-too-large").to_owned())?;
+                if image.bytes.len() != byte_count {
+                    return Err(aurora_i18n::tr!("import-clipboard-invalid").to_owned());
+                }
+                Ok(Source::Texture(Arc::new(DecodedImage {
+                    width,
+                    height,
+                    components: 4,
+                    data: image.bytes.into_owned(),
+                    discard: 0,
+                })))
+            })();
+            let path = PathBuf::from(aurora_i18n::tr!("import-clipboard-name"));
+            let _ = tx.send(Worker::Loaded(request, vec![Entry::new(path, source, options)]));
+            wake.request_repaint();
+        });
     }
 
     pub fn choose_type_files(
@@ -842,14 +913,22 @@ impl Imports {
         if self.busy() {
             return;
         }
-        self.load_files(jobs, ctx, options, choice, choice == Choice::Local, Selection::Files(Some(choice)));
+        self.load_files(
+            jobs,
+            ctx,
+            options,
+            choice,
+            choice == Choice::Local,
+            Selection::Files(Some(choice)),
+            false,
+        );
     }
     pub fn choose_folder(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, options: import_texture::Options) {
         if self.busy() || self.pending_files.is_some() {
             return;
         }
         self.select_type(Choice::Bulk);
-        self.load_files(jobs, ctx, options, Choice::Bulk, false, Selection::Folder);
+        self.load_files(jobs, ctx, options, Choice::Bulk, false, Selection::Folder, false);
     }
     /// The texture picker's Local tab "Add" (LLFloaterTexturePicker::onBtnAdd,
     /// indra/newview/lltexturectrl.cpp): images, or the materials of glTF
@@ -866,7 +945,7 @@ impl Imports {
             return;
         }
         let choice = if materials { Choice::Material } else { Choice::Texture };
-        self.load_files(jobs, ctx, options, choice, true, Selection::Files(None));
+        self.load_files(jobs, ctx, options, choice, true, Selection::Files(None), false);
         self.picker_files = true;
     }
     /// The Local tab's "Upload" (onBtnUpload): the importer opens on the
@@ -884,7 +963,7 @@ impl Imports {
         let path = entry.path.clone();
         self.open(choice);
         if !self.busy() {
-            self.load_files(jobs, ctx, options, choice, false, Selection::Paths(vec![path]));
+            self.load_files(jobs, ctx, options, choice, false, Selection::Paths(vec![path]), false);
         }
     }
     /// Loads `paths`, or the files chosen in a dialog filtered on `choice`.
@@ -896,6 +975,7 @@ impl Imports {
         choice: Choice,
         local: bool,
         selection: Selection,
+        mp3_only: bool,
     ) {
         if self.pending_files.is_some() {
             return;
@@ -927,12 +1007,13 @@ impl Imports {
                 Selection::Files(_) => {
                     let filter: &[&str] = match choice {
                         Choice::Texture => &["tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2"],
-                        Choice::Sound => &["wav"],
+                        Choice::Sound if mp3_only => &["mp3"],
+                        Choice::Sound => &["wav", "mp3"],
                         Choice::Animation => &["bvh", "anim"],
                         Choice::Material => &["gltf", "glb"],
                         Choice::Mesh => &["dae", "gltf", "glb"],
                         Choice::Bulk => &[
-                            "tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "wav", "bvh", "anim", "dae", "gltf", "glb",
+                            "tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "wav", "mp3", "bvh", "anim", "dae", "gltf", "glb",
                         ],
                         Choice::Local => &["tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "dae", "gltf", "glb"],
                     };
@@ -1518,7 +1599,7 @@ mod tests {
             panic!("sound")
         };
         assert_eq!(source.duration(), 70.0);
-        assert_eq!(entry.sound.options.segment, Some(30.0));
+        assert_eq!(entry.sound.options.segment, Some(29.0));
         assert_eq!(entry.sound.options.pieces(source).expect("pieces"), 3);
         assert!(entry.sound.options.importable(source, 30));
         assert!(!sound::Options::default().importable(source, 30));
@@ -1528,7 +1609,7 @@ mod tests {
                 ..entry.sound.options
             }
             .duration(source),
-            10.0
+            12.0
         );
     }
     #[test]

@@ -75,6 +75,10 @@ pub enum BarAction {
     MessageOfTheDay,
     /// Same import chooser toggle as the configurable Import shortcut.
     Import,
+    /// Build › Import › Upload Image: the clipboard image in the texture inspector.
+    ImportClipboardImage,
+    /// Build › Import › MP3 Batch Sound Upload.
+    ImportMp3Batch,
     ImportType(crate::imports::Choice),
     /// The toolbar's "Import bar": the quick import bar, shown or hidden,
     /// whatever the Import menu entry opens.
@@ -2101,6 +2105,13 @@ fn import_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction) {
         {
             *action = BarAction::ImportType(choice);
         }
+    }
+    menu::separator(ui, p);
+    if menu::command(ui, p, "import-clipboard-image").item("clipboard-filled", aurora_i18n::tr!("import-clipboard-image")) {
+        *action = BarAction::ImportClipboardImage;
+    }
+    if menu::command(ui, p, "import-mp3-batch-menu").item("file-music-filled", aurora_i18n::tr!("import-mp3-batch-menu")) {
+        *action = BarAction::ImportMp3Batch;
     }
     menu::separator(ui, p);
     if menu::command(ui, p, "toolbar-import-advanced").toolbar_command_keys_if(

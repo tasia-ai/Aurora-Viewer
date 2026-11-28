@@ -626,6 +626,11 @@ pub struct Imports {
     pub local_rez: Option<local::Rez>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
+    /// Name and asset id of each MP3 piece of the batch being uploaded.
+    /// They are written only to a notecard in the agent's own inventory.
+    mp3_report_assets: Vec<(String, Uuid)>,
+    mp3_report_active: bool,
+    mp3_report_created: bool,
 }
 impl Default for Imports {
     fn default() -> Self {
@@ -689,6 +694,9 @@ impl Default for Imports {
             local_rez: None,
             persistence: Default::default(),
             local_status: Default::default(),
+            mp3_report_assets: Vec::new(),
+            mp3_report_active: false,
+            mp3_report_created: false,
         }
     }
 }
@@ -978,6 +986,17 @@ impl Imports {
             self.message = aurora_i18n::tr!("import-invalid-request").into();
             return;
         }
+        self.mp3_report_active = self.entries.iter().any(|entry| {
+            self.choice.accepts(entry)
+                && entry.selected
+                && matches!(entry.status, Status::Ready | Status::Preparing)
+                && entry
+                    .path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("mp3"))
+        });
+        self.mp3_report_assets.clear();
+        self.mp3_report_created = false;
         let mut images = HashSet::new();
         for entry in self
             .entries
@@ -1109,6 +1128,13 @@ impl Imports {
             Ok(receipt) => {
                 self.spent = self.spent.saturating_add(receipt.cost);
                 let item = receipt.item.clone();
+                if step
+                    .entry
+                    .and_then(|id| self.entries.iter().find(|entry| entry.id == id))
+                    .is_some_and(|entry| entry.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp3")))
+                {
+                    self.mp3_report_assets.push((step.name.clone(), receipt.item.asset_id));
+                }
                 if let Some(entry) = step.entry.and_then(|id| self.entries.iter_mut().find(|e| e.id == id)) {
                     if let Some(index) = step.sound_options.piece {
                         entry.sound.completed.insert(index);
@@ -1663,6 +1689,35 @@ impl Imports {
                 wake.request_repaint();
             });
             self.current = Some((request, step));
+        }
+        if self.mp3_report_active && !self.mp3_report_created && self.current.is_none() && self.queue.is_empty() {
+            self.mp3_report_created = true;
+            if !self.mp3_report_assets.is_empty() {
+                let mut text = format!("{}\n\n", aurora_i18n::tr!("import-mp3-report-heading"));
+                for (name, asset) in &self.mp3_report_assets {
+                    text.push_str(&format!(
+                        "{}\n",
+                        aurora_i18n::tr!("import-mp3-report-part", name = name, uuid = asset.to_string())
+                    ));
+                }
+                match aurora_net::inventory::notecard::Notecard::default().encode(&text) {
+                    Ok(data) => {
+                        // system() is the shared inventory helper; the report
+                        // stays in the agent's own inventory, like the Legacy
+                        // Viewer's MP3 batch results notecard.
+                        let parent = crate::world::inventory::actions::system(&world.inventory, 7).unwrap_or(world.inventory.root);
+                        commands.push(aurora_net::NetCommand::CreateNotecardItem {
+                            request: Uuid::new_v4(),
+                            parent,
+                            name: aurora_i18n::tr!("import-mp3-report-name").to_owned(),
+                            data,
+                            permissions: None,
+                        });
+                    }
+                    Err(error) => log::warn!("Could not create MP3 upload results notecard: {error}"),
+                }
+            }
+            self.mp3_report_active = false;
         }
         commands
     }

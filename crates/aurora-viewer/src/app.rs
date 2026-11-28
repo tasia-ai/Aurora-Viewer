@@ -17411,6 +17411,14 @@ impl App {
                 self.imports.toggle_import(&self.egui_ctx);
                 self.egui_ctx.request_repaint();
             }
+            BarAction::ImportClipboardImage => {
+                self.imports.load_clipboard_image(&self.scene.jobs, &self.egui_ctx);
+                self.egui_ctx.request_repaint();
+            }
+            BarAction::ImportMp3Batch => {
+                self.imports.open_mp3_batch_picker(&self.scene.jobs, &self.egui_ctx);
+                self.egui_ctx.request_repaint();
+            }
             BarAction::ImportType(choice) => {
                 // the file chooser at once (human request, 2026-11-25)
                 self.imports

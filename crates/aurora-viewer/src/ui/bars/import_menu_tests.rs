@@ -107,6 +107,8 @@ fn import_menu_is_in_build_and_lists_the_imports_in_its_submenu() {
             aurora_i18n::tr!("import-menu-sounds"),
             aurora_i18n::tr!("import-menu-materials"),
             aurora_i18n::tr!("import-menu-meshes"),
+            aurora_i18n::tr!("import-clipboard-image"),
+            aurora_i18n::tr!("import-mp3-batch-menu"),
             aurora_i18n::tr!("toolbar-import-advanced"),
             aurora_i18n::tr!("toolbar-import-local"),
             aurora_i18n::tr!("import-menu-options"),
@@ -120,6 +122,57 @@ fn import_menu_is_in_build_and_lists_the_imports_in_its_submenu() {
         let (_, action) = frame(click_events(textures, false));
         assert!(matches!(action, BarAction::ImportType(crate::imports::Choice::Texture)));
         assert!(!has_text(&frame(Vec::new()).0, aurora_i18n::tr!("import-menu")));
+    }
+}
+
+#[test]
+fn clipboard_image_and_mp3_batch_entries_request_their_inspectors() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let p = theme.palette();
+    let mut time = 0.0;
+    let mut frame = |events| {
+        time += 0.2;
+        let mut action = BarAction::None;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
+                    ui.menu_button(aurora_i18n::tr!("import-menu"), |ui| import_menu(ui, &p, &mut action));
+                });
+            },
+        );
+        (output, action)
+    };
+    let cases: [(&str, fn(&BarAction) -> bool); 2] = [
+        (aurora_i18n::tr!("import-clipboard-image"), |action| {
+            matches!(action, BarAction::ImportClipboardImage)
+        }),
+        (aurora_i18n::tr!("import-mp3-batch-menu"), |action| {
+            matches!(action, BarAction::ImportMp3Batch)
+        }),
+    ];
+    for (label, matches_expected) in cases {
+        let output = frame(Vec::new()).0;
+        let import = text_position(&output, aurora_i18n::tr!("import-menu"));
+        for pressed in [true, false] {
+            frame(click_events(import, pressed));
+        }
+        for _ in 0..4 {
+            frame(Vec::new());
+        }
+        let output = frame(Vec::new()).0;
+        assert!(has_text(&output, label), "{label}");
+        let position = text_position(&output, label);
+        frame(click_events(position, true));
+        let (_, action) = frame(click_events(position, false));
+        assert!(matches_expected(&action), "unexpected action for {label}");
     }
 }
 

@@ -31,7 +31,7 @@ They pass under the normal machine locale. The cause is in the test harness: the
 
 ## Deferred Tasia work
 
-- Tasia's own deltas for optional QUIC transport, startup splash override, tip thank-you replies, clipboard image import, MP3-to-Vorbis import and host-side OpenSim bakes are not ported. Aurora's OpenSim parity and Admin Mode are already in the base and are preserved; only those Tasia-specific patches are deferred. Reasons and sources are recorded in `TASIA_FEATURE_MATRIX.md`.
+- Tasia's own deltas for optional QUIC transport, startup splash override and host-side OpenSim bakes are not ported. Aurora's OpenSim parity and Admin Mode are already in the base and are preserved; only those Tasia-specific patches are deferred. Tip thank-you replies, clipboard image import and MP3-to-Vorbis import are implemented locally and pending human validation. Sources and status are recorded in `TASIA_FEATURE_MATRIX.md`.
 - Snapshot social upload remains an unmerged local WIP snapshot and was not used as a source.
 - The isolated browser process for Tasia Chat handoff remains outside this release.
 

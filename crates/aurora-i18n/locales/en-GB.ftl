@@ -586,6 +586,8 @@ ui-options-plate-ctrl-click-help = Independent action with Ctrl held on someone'
 
 ui-options-chat-logs-legacy-append-only = Both First Last.txt and first_last.txt are recognised. Aurora adds new lines to the existing files and never rewrites or renames them.
 
+ui-options-tip-thanks-enabled-hint = Reply to recognised tip-jar messages in nearby chat. Replies are limited to one every ten seconds.
+
 ui-options-chat-logs-show-help = When a conversation opens, the end of its file is shown greyed above the new messages.
 
 search-land-sort-per-meter = Price per metre
