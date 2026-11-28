@@ -1067,6 +1067,14 @@ pub struct Settings {
     /// off by default; Preferences > Chat). "/n" before the text works
     /// without it.
     pub show_chat_channel: bool,
+    /// Reply to object-chat tip notices using the Legacy Viewer message
+    /// pattern. Off by default; Preferences > Chat.
+    pub tip_thanks_enabled: bool,
+    /// Nearby-chat channel used for automatic tip acknowledgements.
+    pub tip_thanks_channel: i32,
+    /// Empty selects the localized default; otherwise supports {NAME} and
+    /// {AMOUNT}.
+    pub tip_thanks_message: String,
     /// The emojis used last as a row above the chat fields (Preferences >
     /// Chat; off, the human's choice of 2026-11-10; no room before a first
     /// emoji is sent).
@@ -2752,6 +2760,9 @@ impl Default for Settings {
             chat_timestamps_im: true,
             former_chat_timestamps: None,
             show_chat_channel: false,
+            tip_thanks_enabled: false,
+            tip_thanks_channel: 0,
+            tip_thanks_message: String::new(),
             show_recent_emojis: false,
             show_recent_emojis_legacy: false,
             script_errors_in_chat: true,
@@ -5754,6 +5765,28 @@ mod tests {
             let loaded: Settings = serde_json::from_slice(&saved).expect("reload synthetic channel preference");
             assert_eq!(loaded.sanitized().show_chat_channel, show_chat_channel);
         }
+    }
+
+    #[test]
+    fn tip_thanks_defaults_off_and_survives_reload() {
+        let default = Settings::default();
+        assert!(!default.tip_thanks_enabled);
+        assert_eq!(default.tip_thanks_channel, 0);
+        assert!(default.tip_thanks_message.is_empty());
+        let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
+        assert!(!old.tip_thanks_enabled);
+        let original = Settings {
+            tip_thanks_enabled: true,
+            tip_thanks_channel: -7,
+            tip_thanks_message: "Thanks {NAME} for {AMOUNT}".into(),
+            ..default
+        };
+        let saved = serde_json::to_vec(&original).expect("serialize tip thanks preference");
+        let loaded: Settings = serde_json::from_slice(&saved).expect("reload tip thanks preference");
+        let loaded = loaded.sanitized();
+        assert!(loaded.tip_thanks_enabled);
+        assert_eq!(loaded.tip_thanks_channel, -7);
+        assert_eq!(loaded.tip_thanks_message, "Thanks {NAME} for {AMOUNT}");
     }
 
     /// The chat bar keeps the keyboard by default, earlier files get it once

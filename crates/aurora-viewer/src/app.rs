@@ -1282,6 +1282,8 @@ pub struct App {
     /// The sun and moon beacons when the first environment editor opened.
     env_beacons_saved: Option<[bool; 2]>,
     demo: bool,
+    /// Per-session rate limit for automatic tip acknowledgements.
+    tip_thanks: crate::world::tip_thanks::Throttle,
     inventory_ui: ui::inventory::InventoryUi,
     /// Independent browsing and selection state for the dual-panel inventory.
     dual_inventory_ui: ui::inventory::InventoryUi,
@@ -2489,6 +2491,7 @@ impl App {
             env_applying: None,
             env_beacons_saved: None,
             demo: false,
+            tip_thanks: Default::default(),
             inventory_ui: Default::default(),
             dual_inventory_ui: ui::inventory::InventoryUi::dual_pane(),
             inventory_mutation_editor: None,
@@ -4017,6 +4020,36 @@ impl App {
                 self.world_edits.remove(&request);
             }
             return;
+        }
+        // Legacy Viewer `TasiaTipThank*` acknowledgements: only recognized
+        // object chat, at most one every ten seconds, and never on a path
+        // RLVa has already consumed.
+        if self.settings.tip_thanks_enabled
+            && let Some(tip) = crate::world::tip_thanks::parse(&ev)
+            && self.tip_thanks.allow(Instant::now())
+        {
+            let template = aurora_i18n::tr!("ui-options-tip-thanks-default-message");
+            let message = crate::world::tip_thanks::format_message(&self.settings.tip_thanks_message, &tip, template);
+            let channel = self.settings.tip_thanks_channel;
+            self.send(NetCommand::Chat {
+                message: message.clone(),
+                channel,
+                chat_type: aurora_net::ChatType::Normal,
+            });
+            // A private-channel echo is local only: the grid does not send
+            // it back to us, while a public one is echoed normally.
+            if channel != 0 {
+                self.world.apply(NetEvent::Chat(aurora_net::ChatMessage {
+                    from_name: "Tasia".into(),
+                    source_id: uuid::Uuid::nil(),
+                    owner_id: self.world.agent_id,
+                    source_type: aurora_net::ChatSourceType::System,
+                    chat_type: aurora_net::ChatType::Debug,
+                    region: None,
+                    position: glam::Vec3::ZERO,
+                    message,
+                }));
+            }
         }
         // llOpenFloater (LLUrlFloaterDispatchHandler): the Legacy Viewer
         // opens its web_content window at once. Aurora takes the way of any

@@ -222,6 +222,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 });
             });
             script_errors(cx);
+            tip_thanks(cx);
             cx.group(tr!("ui-options-conversations"), |cx| {
                 // FSShowTimestampsIM (on): private and group conversations
                 cx.toggle(tr!("ui-options-show-time"), "", &field!(chat_timestamps_im));
@@ -538,6 +539,44 @@ fn script_errors(cx: &mut Cx) {
                             .range(i32::MIN..=i32::MAX - 1),
                     )
                     .changed()
+                },
+            );
+        });
+    });
+}
+
+/// Legacy Viewer tip-jar acknowledgements, off by default: the reply goes
+/// through the ordinary chat command, with a ten-second per-session throttle.
+fn tip_thanks(cx: &mut Cx) {
+    use aurora_i18n::tr;
+    cx.group(tr!("ui-options-tip-thanks-title"), |cx| {
+        cx.toggle(
+            tr!("ui-options-tip-thanks-enabled"),
+            tr!("ui-options-tip-thanks-enabled-hint"),
+            &field!(tip_thanks_enabled),
+        );
+        let off = !cx.s.tip_thanks_enabled;
+        cx.subs(off, |cx| {
+            cx.row(
+                tr!("ui-options-tip-thanks-channel"),
+                tr!("ui-options-tip-thanks-channel-hint"),
+                &field!(tip_thanks_channel),
+                |ui, s| {
+                    ui.add(
+                        egui::DragValue::new(&mut s.tip_thanks_channel)
+                            .custom_parser(aurora_i18n::parse_number)
+                            .range(i32::MIN..=i32::MAX),
+                    )
+                    .changed()
+                },
+            );
+            cx.row(
+                tr!("ui-options-tip-thanks-message"),
+                tr!("ui-options-tip-thanks-message-hint"),
+                &field!(tip_thanks_message),
+                |ui, s| {
+                    ui.add(egui::TextEdit::singleline(&mut s.tip_thanks_message).char_limit(512))
+                        .changed()
                 },
             );
         });

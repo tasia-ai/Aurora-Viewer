@@ -123,6 +123,7 @@ pub mod teleport_failure;
 pub mod teleport_invites;
 pub mod temp_attachments;
 pub mod terrain;
+pub mod tip_thanks;
 pub mod tphistory;
 pub mod transcripts;
 pub mod user_info;
