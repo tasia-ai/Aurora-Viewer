@@ -18,6 +18,7 @@ Target locale: **English only**. French, Japanese and Polish catalogues are kept
 | Final integrated suite, English forced | `./scripts/check.ps1` with `system_language()` temporarily forced to `en`, then reverted | **Red in tests only**: scripts, formatting and strict Clippy passed; `10929 passed; 2 failed; 22 ignored`; `CHECK_EN_EXIT=1` | `.scratch/integration/check-en.log` |
 | Focused gesture suite, machine locale | `cargo test --workspace --locked ui::layout::gesture` | Passed: 17 tests | `.scratch/integration/gesture-en-*.log` runs |
 | Focused gesture suite, English forced | same command with `system_language()` temporarily forced to `en` | Two synthetic layout tests fail; under machine locale they pass | `.scratch/integration/gesture-en-*.log` |
+| Focused gesture harness attempt, English forced | test-helper change registering shown windows from egui area rects | Rejected: `14 passed; 3 failed`; `GESTURE_EN_HARNESS_EXIT=101`; no code retained | `.scratch/integration/gesture-en-harness.log` |
 | Cinematic world map, earlier feature validation | `cargo test --workspace worldmap`, `catalogue`, `theme_guard`, `planet_shader_is_valid` | Passed: 92 + 34 + 5 + 1 tests | previous world-map scratch logs |
 | Proxy-rule regression | strict workspace/all-target Clippy after commit `9946652d6` | Passed | shell output after the proxy fix |
 
@@ -38,11 +39,11 @@ The English-forced full suite leaves two failures:
 - `ui::layout::gesture::tests::a_block_stays_whole_at_the_edge_of_the_screen`
 - `ui::layout::gesture::tests::a_group_follows_the_edges_as_a_block`
 
-Both pass in the normal machine-locale run and fail in a focused filtered run when English is forced, so this is reproducible and not full-suite parallel flakiness. The failures are in the synthetic gesture test harness: changing the English window title/hint text changes egui's frame timing, and `Window::show` stops returning a response for a group member while its area rect still exists. The tracker then treats that frame as a closed window and loses the group anchor. Product layout behavior was not changed during the diagnostic; the temporary English override and all debug output were reverted. This remains a release gate until the harness handling is settled, and is tracked in `KNOWN_ISSUES.md`.
+Both pass in the normal machine-locale run and fail in a focused filtered run when English is forced, so this is reproducible and not full-suite parallel flakiness. The failures are in the synthetic gesture test harness: changing the English window title/hint text changes egui's frame timing, and `Window::show` stops returning a response for a group member while its area rect still exists. The tracker then treats that frame as a closed window and loses the group anchor. A test-helper attempt to register shows from egui area rects fixed the two layout assertions but broke `closing_or_minimizing_a_window_frees_it`, so it was rejected and reverted. No product layout code or diagnostic instrumentation is retained. This remains an open automated release gate, tracked in `KNOWN_ISSUES.md`.
 
 ## Demo scenarios and captures
 
-Final integration captures are pending: planet full/overview/local, live islands, classic 2D fallback, planet legacy look, group-chat texture sharing, detached windows, extension manager and Tasia identity/login. Each capture must be inspected before being attached to the release draft.
+Final integration captures are pending: planet full/overview/local, live islands, classic 2D fallback, planet legacy look, Visit View, detached windows, extension manager, Aurora group chat and the Tasia login screen. Each capture must be inspected before being attached to the release draft. Group-chat texture permission behavior is covered by unit tests in `ui/chat.rs`; the capture shows the group conversation shell rather than a synthetic texture message.
 
 ## Human validation
 

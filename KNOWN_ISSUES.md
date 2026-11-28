@@ -21,7 +21,7 @@ Two synthetic gesture-layout tests fail only when English is forced:
 - `ui::layout::gesture::tests::a_block_stays_whole_at_the_edge_of_the_screen`
 - `ui::layout::gesture::tests::a_group_follows_the_edges_as_a_block`
 
-They pass under the normal machine locale. The cause is in the test harness: the English hint text changes egui frame timing, `Window::show` briefly returns no response for a group member even though its area rect remains, and the tracker then treats that frame as a closed window. The temporary English override and debug instrumentation were reverted. No viewer-facing group-drag regression has been observed or reported; the automated release gate is still not green until this harness case is settled.
+They pass under the normal machine locale. The cause is in the test harness: the English hint text changes egui frame timing, `Window::show` briefly returns no response for a group member even though its area rect remains, and the tracker then treats that frame as a closed window. A test-helper fix made the two layout assertions pass but broke the close/minimize assertion, so it was rejected and reverted. The temporary English override and debug instrumentation were also reverted. No viewer-facing group-drag regression has been observed or reported; the automated release gate is still not green and this is an open issue for a later focused harness fix.
 
 ## Deferred upstream work
 
