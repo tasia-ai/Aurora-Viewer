@@ -162,12 +162,13 @@ pub(crate) async fn fetch_profile_image(url: &str) -> Option<ColorImage> {
     if !trusted_image_url(url) {
         return None;
     }
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .ok()?;
+    let client = aurora_proxy::http_client(|builder| {
+        builder
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+    })
+    .ok()?;
     thumbnail(&client, url.to_owned()).await
 }
 
@@ -182,13 +183,14 @@ pub async fn fetch_full_image(url: &str) -> Result<ColorImage, Error> {
     if !safe_https_url(url, None) {
         return Err(Error::Response);
     }
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .user_agent(aurora_version::user_agent())
-        .build()
-        .map_err(|_| Error::Network)?;
+    let client = aurora_proxy::http_client(|builder| {
+        builder
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .user_agent(aurora_version::user_agent())
+    })
+    .map_err(|_| Error::Network)?;
     let bytes = get_bounded(&client, url, MAX_FULL_IMAGE).await?;
     tokio::task::spawn_blocking(move || {
         // Read dimensions first: an untrusted compressed image can expand
@@ -208,13 +210,14 @@ pub async fn fetch_full_image(url: &str) -> Result<ColorImage, Error> {
 }
 
 pub async fn fetch_page(page: u32) -> Result<Page, Error> {
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .user_agent(aurora_version::user_agent())
-        .build()
-        .map_err(|_| Error::Network)?;
+    let client = aurora_proxy::http_client(|builder| {
+        builder
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(20))
+            .user_agent(aurora_version::user_agent())
+    })
+    .map_err(|_| Error::Network)?;
     let url = reqwest::Url::parse_with_params(ENDPOINT, [("page", page.to_string()), ("limit", PAGE_LIMIT.to_string())])
         .map_err(|_| Error::Response)?;
     let bytes = get_bounded(&client, url.as_str(), MAX_RESPONSE).await?;

@@ -50,14 +50,15 @@ pub async fn submit(base_url: &str, token: &str, submission: Submission) -> Resu
         return Err(Error::Configuration);
     }
     let url = request_url(base_url)?;
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(15))
-        .user_agent(aurora_version::user_agent())
-        .build()
-        .map_err(|_| Error::Network)?;
+    let client = aurora_proxy::http_client(|builder| {
+        builder
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .user_agent(aurora_version::user_agent())
+    })
+    .map_err(|_| Error::Network)?;
     let body = serde_json::to_vec(&submission).map_err(|_| Error::InvalidSubmission)?;
     let response = client
         .post(url)

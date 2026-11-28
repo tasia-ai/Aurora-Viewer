@@ -78,11 +78,12 @@ fn public_url(value: &str) -> Result<reqwest::Url> {
 }
 
 async fn fetch_public(url: reqwest::Url) -> Result<Vec<u8>> {
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .timeout(Duration::from_secs(8))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = aurora_proxy::http_client(|builder| {
+        builder
+            .https_only(true)
+            .timeout(Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none())
+    })?;
     let mut response = client.get(url).send().await?.error_for_status()?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
