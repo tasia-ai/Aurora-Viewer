@@ -125,6 +125,7 @@ mod spelling;
 mod splash;
 mod stream_title;
 mod sys_probe;
+mod tasia_public_config;
 mod system_info;
 mod system_notify;
 mod text_validation;
@@ -374,6 +375,7 @@ fn run_viewer() -> anyhow::Result<()> {
             .name("aurora-web-misplaced".into())
             .spawn(move || media::remove_misplaced_cache(&cache));
     }
+    crate::tasia_public_config::load();
     let mut app = app::App::new()?;
     let result = event_loop.run_app(app.as_mut());
     // a graphics card box still shown would outlive the viewer on macOS and

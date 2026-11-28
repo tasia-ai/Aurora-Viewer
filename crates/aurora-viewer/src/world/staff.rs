@@ -41,6 +41,8 @@ const TEAM: &[Uuid] = &[
 pub enum Mark {
     /// The Aurora team.
     Aurora,
+    /// An explicitly configured Tasia profile mark, never a simulator role.
+    Tasia(Uuid),
     /// A Linden Lab employee: the last name "Linden" (LLMuteList::isLinden),
     /// on the Second Life grids only (OpenSim names are anyone's).
     Linden,
@@ -54,6 +56,9 @@ pub fn is_staff(id: &Uuid) -> bool {
 /// The mark of `id`, if any: the Aurora team by key; Linden Lab by the
 /// legacy name of the cached avatar name (a display name can say anything).
 pub fn mark(world: &World, id: &Uuid) -> Option<Mark> {
+    if crate::tasia_public_config::profile_mark(id).is_some() {
+        return Some(Mark::Tasia(*id));
+    }
     if is_staff(id) {
         return Some(Mark::Aurora);
     }
@@ -73,7 +78,9 @@ pub fn mark_named(id: &Uuid, legacy: &str) -> Option<Mark> {
 
 /// `mark_named` on a grid that is Second Life's (`second_life`) or not.
 fn mark_on(second_life: bool, id: &Uuid, legacy: &str) -> Option<Mark> {
-    if is_staff(id) {
+    if crate::tasia_public_config::profile_mark(id).is_some() {
+        Some(Mark::Tasia(*id))
+    } else if is_staff(id) {
         Some(Mark::Aurora)
     } else if (second_life && super::mutes::is_linden(legacy)) || crate::demo::staff::is_linden(id) {
         Some(Mark::Linden)
@@ -114,5 +121,259 @@ mod tests {
         // an OpenSim or other grid: anyone may be named "Linden"
         assert_eq!(mark_on(false, &id, "Philip Linden"), None);
         assert_eq!(mark_on(false, &id, "philip.linden"), None);
+    }
+}
+
+/// Token-free profile metadata from a caller-supplied Tasia configuration.
+///
+/// Configuration is supplied by the explicit Tasia public-config loader.
+/// The parser and snapshot replacement behavior are independently testable.
+#[allow(dead_code)] // Snapshot refresh helpers are reserved for later periodic refresh.
+pub mod profile_marks {
+    use serde::Deserialize;
+    use std::collections::HashMap;
+    use uuid::Uuid;
+
+    pub const MAX_RECORDS: usize = 512;
+    pub const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
+
+    #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+    #[serde(default)]
+    pub struct ProfileMark {
+        pub uuid: String,
+        pub display_name: String,
+        pub username: String,
+        pub account_type: String,
+        pub custom_title: String,
+        pub badge_name: String,
+        pub badge_icon: String,
+        pub profile_text: String,
+        pub tag_color: String,
+        pub banner_url: String,
+    }
+
+    impl ProfileMark {
+        /// Prefer the configured title, then the account type or badge name.
+        pub fn label(&self) -> Option<&str> {
+            [&self.custom_title, &self.account_type, &self.badge_name, &self.display_name, &self.username]
+                .into_iter()
+                .map(String::as_str)
+                .find(|value| !value.is_empty())
+        }
+
+        pub fn id(&self) -> Option<Uuid> {
+            Uuid::parse_str(&self.uuid).ok().filter(|id| !id.is_nil())
+        }
+
+        fn bounded(mut self) -> Self {
+            fn clean(value: &mut String, max: usize) {
+                *value = value
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .take(max)
+                    .collect::<String>()
+                    .trim()
+                    .to_owned();
+            }
+
+            clean(&mut self.account_type, 100);
+            clean(&mut self.display_name, 100);
+            clean(&mut self.username, 100);
+            clean(&mut self.custom_title, 100);
+            clean(&mut self.profile_text, 300);
+            clean(&mut self.badge_name, 80);
+            clean(&mut self.tag_color, 16);
+            self.banner_url = https_url(&self.banner_url);
+            self.badge_icon = https_url(&self.badge_icon);
+            self
+        }
+    }
+
+    fn https_url(value: &str) -> String {
+        let value = value.trim();
+        if value.len() > 2048 || value.chars().any(char::is_control) {
+            return String::new();
+        }
+        reqwest::Url::parse(value)
+            .ok()
+            .filter(|url| {
+                url.scheme() == "https"
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.as_str().len() <= 2048
+            })
+            .map_or_else(String::new, |url| url.to_string())
+    }
+
+    #[derive(Debug)]
+    pub enum ParseError {
+        TooLarge,
+        InvalidDocument(serde_json::Error),
+    }
+
+    impl std::fmt::Display for ParseError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::TooLarge => f.write_str("profile mark document exceeds size limit"),
+                Self::InvalidDocument(error) => write!(f, "invalid profile mark document: {error}"),
+            }
+        }
+    }
+
+    impl std::error::Error for ParseError {}
+
+    #[derive(Deserialize)]
+    struct Document {
+        users: Vec<serde_json::Value>,
+    }
+
+    /// A complete, bounded snapshot. No global state and no network I/O.
+    #[derive(Debug, Clone, Default)]
+    pub struct ProfileMarks {
+        marks: HashMap<Uuid, ProfileMark>,
+    }
+
+    impl ProfileMarks {
+        /// Invalid or nil UUIDs and malformed individual rows are ignored.
+        /// At most the first 512 rows are examined; the last valid duplicate
+        /// wins, matching the legacy map publication behavior.
+        pub fn from_json(bytes: &[u8]) -> Result<Self, ParseError> {
+            if bytes.len() > MAX_DOCUMENT_BYTES {
+                return Err(ParseError::TooLarge);
+            }
+            let document: Document =
+                serde_json::from_slice(bytes).map_err(ParseError::InvalidDocument)?;
+            let marks = document
+                .users
+                .into_iter()
+                .take(MAX_RECORDS)
+                .filter_map(|value| {
+                    let mark: ProfileMark = serde_json::from_value(value).ok()?;
+                    let id = mark.id()?;
+                    Some((id, mark.bounded()))
+                })
+                .collect();
+            Ok(Self { marks })
+        }
+
+        pub fn get(&self, id: &Uuid) -> Option<&ProfileMark> {
+            self.marks.get(id)
+        }
+
+        pub fn len(&self) -> usize {
+            self.marks.len()
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.marks.is_empty()
+        }
+
+        /// Failed refreshes leave the last good snapshot intact. An explicit
+        /// successful empty users list clears it.
+        pub fn replace_from_json(&mut self, bytes: &[u8]) -> Result<(), ParseError> {
+            let next = Self::from_json(bytes)?;
+            *self = next;
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::json;
+
+        fn parse(value: serde_json::Value) -> ProfileMarks {
+            ProfileMarks::from_json(&serde_json::to_vec(&value).unwrap()).unwrap()
+        }
+
+        #[test]
+        fn profile_mark_preserves_account_title_badge_and_banner() {
+            let id = Uuid::from_u128(1);
+            let marks = parse(json!({"users": [{
+                "uuid": id.to_string(),
+                "display_name": "Example Resident",
+                "username": "example.resident",
+                "account_type": "I-Grid",
+                "custom_title": "Builder",
+                "badge_name": "Member",
+                "badge_icon": "https://example.invalid/badge.png",
+                "profile_text": "Hello",
+                "tag_color": "#ff00ff",
+                "banner_url": "https://example.invalid/banner.png"
+            }]}));
+            let mark = marks.get(&id).unwrap();
+            assert_eq!(mark.display_name, "Example Resident");
+            assert_eq!(mark.username, "example.resident");
+            assert_eq!(mark.account_type, "I-Grid");
+            assert_eq!(mark.custom_title, "Builder");
+            assert_eq!(mark.badge_name, "Member");
+            assert_eq!(mark.badge_icon, "https://example.invalid/badge.png");
+            assert_eq!(mark.profile_text, "Hello");
+            assert_eq!(mark.tag_color, "#ff00ff");
+            assert_eq!(mark.banner_url, "https://example.invalid/banner.png");
+        }
+
+        #[test]
+        fn invalid_rows_are_ignored_and_last_valid_duplicate_wins() {
+            let id = Uuid::from_u128(2);
+            let marks = parse(json!({"users": [
+                {"uuid": "not-a-uuid"},
+                {"uuid": Uuid::nil().to_string()},
+                {"uuid": id.to_string(), "custom_title": "First"},
+                {"uuid": id.to_string(), "custom_title": 42},
+                {"uuid": id.to_string(), "custom_title": "Last"},
+                null
+            ]}));
+            assert_eq!(marks.len(), 1);
+            assert_eq!(marks.get(&id).unwrap().custom_title, "Last");
+            assert!(marks.get(&Uuid::nil()).is_none());
+        }
+
+        #[test]
+        fn text_is_bounded_by_characters_and_unsafe_image_urls_are_rejected() {
+            let id = Uuid::from_u128(3);
+            let marks = parse(json!({"users": [{
+                "uuid": id.to_string(),
+                "account_type": " I-\nGrid\u{0000} ",
+                "display_name": "é".repeat(150),
+                "profile_text": "x".repeat(400),
+                "tag_color": "#ff00ff\n",
+                "banner_url": "http://example.invalid/banner.png",
+                "badge_icon": "https://user:pass@example.invalid/badge.png"
+            }]}));
+            let mark = marks.get(&id).unwrap();
+            assert_eq!(mark.account_type, "I-Grid");
+            assert_eq!(mark.display_name.chars().count(), 100);
+            assert_eq!(mark.profile_text.len(), 300);
+            assert_eq!(mark.tag_color, "#ff00ff");
+            assert!(mark.banner_url.is_empty());
+            assert!(mark.badge_icon.is_empty());
+        }
+
+        #[test]
+        fn profile_marks_enforce_document_and_record_limits() {
+            let users: Vec<_> = (1..=MAX_RECORDS + 1)
+                .map(|i| json!({"uuid": Uuid::from_u128(i as u128).to_string()}))
+                .collect();
+            let marks = parse(json!({"users": users}));
+            assert_eq!(marks.len(), MAX_RECORDS);
+            assert!(marks.get(&Uuid::from_u128((MAX_RECORDS + 1) as u128)).is_none());
+            assert!(matches!(
+                ProfileMarks::from_json(&vec![b' '; MAX_DOCUMENT_BYTES + 1]),
+                Err(ParseError::TooLarge)
+            ));
+        }
+
+        #[test]
+        fn invalid_refresh_keeps_last_good_and_empty_refresh_clears() {
+            let id = Uuid::from_u128(4);
+            let mut marks = parse(json!({"users": [{"uuid": id.to_string()}]}));
+            assert!(marks.replace_from_json(b"not json").is_err());
+            assert!(marks.replace_from_json(b"{}").is_err());
+            assert!(marks.get(&id).is_some());
+            marks.replace_from_json(br#"{"users":[]}"#).unwrap();
+            assert!(marks.is_empty());
+        }
     }
 }

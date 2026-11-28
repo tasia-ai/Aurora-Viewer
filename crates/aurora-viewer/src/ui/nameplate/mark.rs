@@ -14,6 +14,7 @@ pub struct Look {
     pub mark: Mark,
     /// The Linden colour (Preferences › Colors), for Linden Lab's.
     linden: Color32,
+    tasia: Option<&'static crate::world::staff::profile_marks::ProfileMark>,
 }
 
 impl Look {
@@ -25,6 +26,10 @@ impl Look {
             } else {
                 Color32::TRANSPARENT
             },
+            tasia: match mark {
+                Mark::Tasia(id) => crate::tasia_public_config::profile_mark(&id),
+                _ => None,
+            },
         }
     }
 
@@ -32,6 +37,7 @@ impl Look {
     pub fn label(&self) -> &'static str {
         match self.mark {
             Mark::Aurora => aurora_i18n::tr!("nameplate-aurora-staff"),
+            Mark::Tasia(_) => self.tasia.and_then(|mark| mark.label()).unwrap_or_default(),
             Mark::Linden => aurora_i18n::tr!("nameplate-linden-lab"),
         }
     }
@@ -40,6 +46,7 @@ impl Look {
     pub fn tooltip(&self) -> &'static str {
         match self.mark {
             Mark::Aurora => aurora_i18n::tr!("nameplate-aurora-staff-tooltip"),
+            Mark::Tasia(_) => self.tasia.filter(|mark| !mark.profile_text.is_empty()).map_or_else(|| self.label(), |mark| mark.profile_text.as_str()),
             Mark::Linden => aurora_i18n::tr!("nameplate-linden-lab-tooltip"),
         }
     }
@@ -49,6 +56,12 @@ impl Look {
     pub fn icon(&self) -> &'static str {
         match self.mark {
             Mark::Aurora => "sparkles-filled",
+            Mark::Tasia(_) => match self.tasia.map(|mark| mark.badge_name.as_str()) {
+                Some("Profile_Badge_Lifetime") => "medal-2-filled",
+                Some("Profile_Badge_Pplus_Lifetime" | "Profile_Badge_Premium_Lifetime") => "crown-filled",
+                Some("Profile_Badge_Beta_Lifetime") => "rosette-discount-check-filled",
+                _ => "badge-filled",
+            },
             Mark::Linden => "rosette-discount-check-filled",
         }
     }
@@ -57,19 +70,25 @@ impl Look {
     pub fn letter(&self, p: &Palette, i: usize, n: usize, t: f32) -> Color32 {
         match self.mark {
             Mark::Aurora => aurora::letter_color(p, i, n, t),
+            Mark::Tasia(_) => p.ink,
             Mark::Linden => linden::letter_color(p, self.linden, i, n, t),
         }
     }
 
     /// The icon's color at `t`.
     pub fn icon_color(&self, p: &Palette, t: f32) -> Color32 {
-        self.letter(p, 0, 2, t)
+        if matches!(self.mark, Mark::Tasia(_)) {
+            self.tasia_color().unwrap_or(p.ink)
+        } else {
+            self.letter(p, 0, 2, t)
+        }
     }
 
     /// The border's color `s` of the way around (0..1) at `t`.
     pub fn edge(&self, p: &Palette, s: f32, t: f32) -> Color32 {
         match self.mark {
             Mark::Aurora => aurora::border_color(p, s, t),
+            Mark::Tasia(_) => self.tasia_color().unwrap_or_else(|| aurora::border_color(p, s, t)),
             Mark::Linden => linden::edge(p, self.linden, s, t),
         }
     }
@@ -77,7 +96,7 @@ impl Look {
     /// The light over a plate's top edge: curtains or rising stars.
     pub fn above(&self, mesh: &mut Mesh, p: &Palette, rect: Rect, ppp: f32, t: f32, alpha: f32) {
         match self.mark {
-            Mark::Aurora => aurora::curtains(mesh, p, rect, ppp, t, alpha),
+            Mark::Aurora | Mark::Tasia(_) => aurora::curtains(mesh, p, rect, ppp, t, alpha),
             Mark::Linden => linden::stars(mesh, p, self.linden, rect, t, alpha),
         }
     }
@@ -98,11 +117,20 @@ impl Look {
     /// bottom edge, or stars twinkling all over it.
     pub fn banner(&self, mesh: &mut Mesh, p: &Palette, banner: Rect, ppp: f32, t: f32) {
         match self.mark {
-            Mark::Aurora => {
+            Mark::Aurora | Mark::Tasia(_) => {
                 let foot = Rect::from_min_size(egui::pos2(banner.left(), banner.bottom() - 1.0), banner.size());
                 aurora::curtains(mesh, p, foot, ppp, t, 1.0);
             }
             Mark::Linden => linden::starfield(mesh, p, self.linden, banner, t, 26.0),
         }
+    }
+
+    fn tasia_color(&self) -> Option<Color32> {
+        let text = self.tasia?.tag_color.trim().strip_prefix('#')?;
+        if text.len() != 6 {
+            return None;
+        }
+        let value = u32::from_str_radix(text, 16).ok()?;
+        Some(Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8))
     }
 }

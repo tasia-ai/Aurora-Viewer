@@ -180,7 +180,10 @@ impl Updater {
         let enabled = checks_enabled();
         let rollback = std::env::var_os(aurora_updater::install::ROLLBACK_ENV).is_some();
         let rollback_reason = if rollback { aurora_updater::install::failed_update() } else { None };
-        let source = test.map(|t| t.source.clone()).unwrap_or_default();
+        let source = test
+            .map(|t| t.source.clone())
+            .or_else(crate::tasia_public_config::viewer_update_source)
+            .unwrap_or_default();
         let mut this = Self {
             state: if rollback { State::Rollback } else { State::Idle },
             release: None,
