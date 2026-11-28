@@ -146,4 +146,4 @@ These were found in the final 157-PR catalogue and are worth tracking for the do
 2. Take only the four **Accepted** PRs when upstream lands them: #5133, #2297, #5172, #5165. Re-run the matching demo scenarios against the downstream target before merging downstream.
 3. For **Adapted** PRs, port hunks after their named blockers are fixed; most conflicts are docs/TASKS/i18n, but permissions, theme and shader changes still need human validation.
 4. Treat #3352 as the duplicate to drop unless maintainers choose it over #3207. Treat #4583 as rejected. Keep #3778/#4065 deferred despite their answered review points.
-5. No build, no demo capture and no grid validation were performed here. Human validation remains required for any viewer-visible downstream integration.
+5. No build, demo capture or grid validation was performed in the upstream research phase. The downstream integration has its own automated runs and pending human validation in `TEST_REPORT.md`; human validation remains required for any viewer-visible downstream integration.
