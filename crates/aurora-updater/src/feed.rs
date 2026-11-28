@@ -130,7 +130,10 @@ impl Source {
             url.username().is_empty() && url.password().is_none(),
             "credentials in update manifest URL"
         );
-        ensure!(trusted_tasia_host(url.host_str()), "untrusted update manifest host");
+        ensure!(
+            trusted_tasia_host(url.host_str()) && url.port_or_known_default() == Some(443),
+            "untrusted update manifest host"
+        );
         Ok(Self {
             url: url.into(),
             loopback: false,
@@ -150,7 +153,14 @@ impl Source {
         Ok(self)
     }
 
+    /// Whether this source can check anything: an empty manifest source is
+    /// deliberately inert and must never fall back to a public feed.
+    pub fn configured(&self) -> bool {
+        !self.url.is_empty()
+    }
+
     pub fn validate_url(&self, value: &str) -> Result<()> {
+        ensure!(self.configured(), "update feed is disabled");
         let url = Url::parse(value)?;
         ensure!(url.username().is_empty() && url.password().is_none(), "credentials in update URL");
         if self.loopback {
@@ -158,7 +168,9 @@ impl Source {
             ensure!(url.origin() == base.origin(), "test asset outside loopback feed");
         } else if self.manifest {
             ensure!(
-                url.scheme() == "https" && (trusted_tasia_host(url.host_str()) || url.host_str() == Some("storage.to")),
+                url.scheme() == "https"
+                    && url.port_or_known_default() == Some(443)
+                    && (trusted_tasia_host(url.host_str()) || url.host_str() == Some("storage.to")),
                 "untrusted update URL"
             );
         } else {
@@ -646,6 +658,8 @@ mod tests {
     #[test]
     fn tasia_manifest_only_allows_approved_https_hosts() {
         let source = Source::manifest("https://api.tasiaviewer.work/update.json").expect("manifest");
+        assert!(source.configured());
+        assert!(!Source::disabled().configured());
         assert!(source.validate_url("https://tasiaviewer.work/download").is_ok());
         assert!(source.validate_url("https://storage.to/example").is_ok());
         for url in [
@@ -654,10 +668,13 @@ mod tests {
             "https://user@example.invalid/download",
             "https://github.com/Aurora-Viewer/Aurora-Viewer/releases",
             "https://sub.storage.to/example",
+            "https://tasiaviewer.work:8443/download",
+            "https://storage.to:8080/example",
         ] {
             assert!(source.validate_url(url).is_err(), "{url}");
         }
         assert!(Source::manifest("https://example.invalid/update.json").is_err());
+        assert!(Source::manifest("https://api.tasiaviewer.work:8443/update.json").is_err());
         assert!(source.asset_url("v1.0.0", "viewer.zip").is_err());
     }
 

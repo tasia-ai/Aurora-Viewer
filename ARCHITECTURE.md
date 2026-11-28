@@ -1218,6 +1218,10 @@ it watches the Current Outfit folder, asks the region for the bakes it keeps
 (AgentCachedTexture), composes and encodes the others on the scene's workers,
 uploads them and sends AgentSetAppearance; `aurora-net/src/local_bakes.rs`
 holds the protocol (cache keys, the message, the two-step upload).
+At region arrival, local baking refreshes the destination circuit's appearance
+even when the COF is unchanged, and waits until the COF and its links are fully
+resolved before composing so a partially loaded outfit cannot omit system
+wearables.
 Closing a wearable's texture picker retains the applied choice in its draft;
 explicit Cancel restores the slot. Closing the editor retains the unsaved
 Save/Discard/Cancel confirmation, including when its picker was still open.

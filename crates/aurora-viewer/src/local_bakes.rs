@@ -138,6 +138,19 @@ impl LocalBakes {
         self.dirty = Some(Instant::now() - SETTLE);
     }
 
+    /// A destination region needs the locally baked appearance announced on
+    /// its circuit even when the outfit itself has not changed. The Legacy
+    /// Viewer requests an appearance update when entering a region with a
+    /// different baking service (LLAgent::handleServerBakeRegionTransition,
+    /// llagent.cpp).
+    pub fn refresh_for_region(&mut self) {
+        self.cancel();
+        self.sent = None;
+        self.sent_inputs = None;
+        self.restart();
+        self.dirty = Some(Instant::now() - SETTLE);
+    }
+
     /// A new round: ask the region again.
     fn restart(&mut self) {
         self.tries = 0;
@@ -243,10 +256,11 @@ impl LocalBakes {
             self.wanted.clear();
             return commands;
         }
-        let Some(cof) = crate::world::appearance::cof(&world.inventory) else {
+        // Do not turn an incompletely fetched COF into a partial appearance:
+        // system wearables may still be resolving through their inventory links.
+        let Some(mut links) = current_cof_links(world) else {
             return commands;
         };
-        let mut links = crate::world::appearance::folder_links(&world.inventory, cof);
         // the folder's layer order (LLAppearanceMgr's "@n" descriptions)
         links.sort_by_key(|link| {
             link.desc
@@ -479,6 +493,11 @@ impl LocalBakes {
     }
 }
 
+fn current_cof_links(world: &World) -> Option<Vec<aurora_net::outfits::OutfitLink>> {
+    let cof = crate::world::appearance::cof(&world.inventory)?;
+    crate::world::appearance::complete(&world.inventory, cof).then(|| crate::world::appearance::folder_links(&world.inventory, cof))
+}
+
 /// The job: every bake the region lacks composed and encoded, then the
 /// visual parameters and the body's height from the same wearables.
 fn compose_all(
@@ -697,6 +716,55 @@ mod tests {
         bakes.inputs.push((Uuid::from_u128(3), Uuid::from_u128(4)));
         bakes.refresh();
         assert!(bakes.dirty.is_some() && !bakes.queried);
+    }
+
+    #[test]
+    fn local_baking_waits_until_the_current_outfit_is_fetched() {
+        use crate::world::inventory::{FetchState, Folder};
+
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let cof = Uuid::from_u128(100);
+        world.inventory.folders.insert(
+            cof,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: cof,
+                    type_default: crate::world::outfit::FT_CURRENT_OUTFIT,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetching,
+                library: false,
+            },
+        );
+
+        assert!(current_cof_links(&world).is_none(), "a partial COF cannot be baked");
+
+        world.inventory.folders.get_mut(&cof).expect("COF inserted").state = FetchState::Fetched;
+        assert_eq!(current_cof_links(&world), Some(Vec::new()), "a fetched empty COF is complete");
+    }
+
+    #[test]
+    fn a_region_arrival_reannounces_the_same_locally_baked_outfit() {
+        let outfit = vec![(Uuid::from_u128(1), Uuid::from_u128(2))];
+        let mut bakes = LocalBakes {
+            inputs: outfit.clone(),
+            sent_inputs: Some(outfit),
+            baked: HashMap::from([(8, Uuid::from_u128(80))]),
+            queried: true,
+            ..Default::default()
+        };
+
+        bakes.refresh_for_region();
+
+        assert!(bakes.dirty.is_some(), "arrival schedules a fresh destination bake");
+        assert!(!bakes.queried && bakes.cached.is_empty(), "destination cache keys are queried");
+        assert!(bakes.sent_inputs.is_none(), "the outfit can be announced again");
+        assert!(
+            bakes.baked.is_empty(),
+            "source-region bake IDs are not reused as destination cache data"
+        );
     }
 
     #[test]

@@ -4949,6 +4949,9 @@ impl App {
                     // own", which tells World › My Linden Home its page
                     self.world.group_money.request_owned_land();
                 }
+                if self.world.bakes_locally() {
+                    self.local_bakes.refresh_for_region();
+                }
                 if let Some(journey) = &mut self.portal_journey {
                     journey.arrived = true;
                 }

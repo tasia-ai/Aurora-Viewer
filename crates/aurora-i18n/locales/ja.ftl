@@ -1818,7 +1818,7 @@ notecard-markdown-demo =
 
     > 埋め込まれたアイテムはノートカードの一部のままです。
 
-    { "[" }Auroraビューア](https://aurora-viewer.org)
+    { "[" }Auroraビューア](https://tasiaviewer.work)
 
     ```text
     プレーンなコードブロック
@@ -3486,7 +3486,7 @@ ui-options-flash-conversations-nearby-hint = 会話ウィンドウを閉じて�
 ui-options-announce-incoming-im = 相手が入力を始めたらIMの着信を知らせる
 ui-options-announce-incoming-im-hint = 住人があなたへのIMを入力し始めると、メッセージが届く前にその会話が開き、「着信メッセージ：」と名前が表示されます。
 ui-options-unread-ims-in-window-title = ウィンドウのタイトルに未読IMの数を表示する
-ui-options-unread-ims-in-window-title-hint = 未読のIM、グループチャット、会議があるあいだ、その数がウィンドウのタイトルの先頭に「(3) Aurora Viewer」のように表示されます。タスクバーにも表示されます。
+ui-options-unread-ims-in-window-title-hint = 未読のIM、グループチャット、会議があるあいだ、その数がウィンドウのタイトルの先頭に「(3) Tasia Viewer」のように表示されます。タスクバーにも表示されます。
 ui-options-im-tab-order = 会話タブを種類ごとに並べる
 ui-options-im-tab-order-hint = 新しい会話タブを末尾ではなく、下で選んだ順序で同じ種類の最後のタブの後ろに置きます。手で動かしたタブはその位置のままです。
 ui-options-im-tab-order-kinds = 順序
@@ -8035,7 +8035,7 @@ ui-options-crash-github-hint = クラッシュレポート用にこのコンピ�
 ui-options-crash-github-forget = 忘れる
 ui-options-your-data = あなたのデータ
 ui-options-privacy-policy = プライバシーポリシー
-ui-options-privacy-policy-hint = Auroraビューアが何を誰に送信し、このコンピュータに何を保存するか（aurora-viewer.org）。
+ui-options-privacy-policy-hint = Auroraビューアが何を誰に送信し、このコンピュータに何を保存するか（tasiaviewer.work）。
 ui-options-privacy-policy-open = 読む
 ui-options-bars = バー
 ui-options-at-startup = 起動時
@@ -10571,7 +10571,7 @@ update-error-package = パッケージが不完全または無効です。現在
 update-error-unsupported = このリリースはこのフォルダから自動的にインストールできません。リリースページからダウンロードし、専用のフォルダに展開してください。
 update-error-protected = ここではAuroraを置き換えられません。このフォルダはサンドボックス化されたパッケージ（Flatpak、Snap、AppImage）に属しているか、あなたのアカウントでは書き込めません。インストールした方法で更新するか、リリースページから新しいバージョンをダウンロードしてください。
 update-error-drive-root = E:\Aurora Viewer のようにドライブ直下にあるフォルダーでは、Auroraは自動更新できません。E:\Games\Aurora Viewer など一つ下の階層にフォルダーを移動し、そこからAuroraを起動してから更新してください。
-update-error-unsupported-macos = macOSでは、新しいバージョンは手動でインストールします。リリースページからダウンロードし、アプリケーションフォルダのAurora Viewerを新しいものに置き換えてください。
+update-error-unsupported-macos = macOSでは、新しいバージョンは手動でインストールします。リリースページからダウンロードし、アプリケーションフォルダのTasia Viewerを新しいものに置き換えてください。
 update-error-startup = アップデートのヘルパーを起動できませんでした。現在のインストールは保持されています。
 update-rollback = 新しいバージョンが正しく起動しませんでした。以前のインストールを復元しました。
 update-rollback-install = 新しいバージョンをインストールできませんでした。以前のインストールはそのままです。
@@ -15682,7 +15682,7 @@ scene-nav-character-detail = ＣＰＵ：{ $cpu }㎲ · 長さ：{ $length }ｍ 
 scene-nav-horizontal = 水平のキャラクター
 scene-nav-vertical = 垂直のキャラクター
 
-# About Aurora Viewer (#1126)
+# About Tasia Viewer (#1126)
 about-tab-info = 情報
 about-tab-licences = ライセンス
 about-tab-libraries = ライブラリ
@@ -15691,7 +15691,7 @@ about-copied = コピーしました
 about-copy-hint = サポートへの問い合わせやバグレポート用に、上記のすべてを英語でコピーします。
 about-click-to-copy = クリックしてこの値をコピー
 about-build-pill = { $profile }ビルド
-about-third-party-viewer = Aurora Viewerはサードパーティ製のビューアです。Second Lifeの開発元であるLinden Labが提供またはサポートするものではありません。
+about-third-party-viewer = Tasia Viewerはサードパーティ製のビューアです。Second Lifeの開発元であるLinden Labが提供またはサポートするものではありません。
 about-release-notes = リリースノート
 about-licence-title = Auroraビューアのライセンス
 about-licence-gpl = GNU GPL v3

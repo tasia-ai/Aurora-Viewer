@@ -127,7 +127,12 @@ impl Locks {
 
 /// Whether the setting is kept out of the list, whatever its value.
 fn hidden(key: &str) -> bool {
-    HIDDEN.contains(&key) || super::backup::is_this_pc(key)
+    HIDDEN.contains(&key)
+        || super::backup::is_this_pc(key)
+        || key
+            .rsplit('.')
+            .next()
+            .is_some_and(|leaf| ["_key", "_secret", "_token"].iter().any(|suffix| leaf.ends_with(suffix)))
 }
 
 /// A UUID anywhere in `text`: 8-4-4-4-12 hexadecimal digits.
@@ -322,6 +327,7 @@ mod tests {
             "settings_version",
             "gifs.giphy_key",
             "gifs.klipy_key",
+            "social_uploads.flickr_api_key",
             "gifs.customer_id",
             "audio.output_device",
             "audio.input_device",
