@@ -198,8 +198,7 @@ pub fn show_preview(ctx: &egui::Context, palette: &Palette, preview: &mut state:
             let size = image.size_vec2();
             ((available.x - 20.0).max(1.0) / size.x)
                 .min((available.y - 60.0).max(1.0) / size.y)
-                .min(1.0)
-                .max(0.01)
+                .clamp(0.01, 1.0)
         });
         ui.horizontal(|ui| {
             ui.add_sized(

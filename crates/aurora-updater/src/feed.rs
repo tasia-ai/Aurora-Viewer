@@ -1,6 +1,6 @@
-//! A bounded GitHub release list, filtered by SemVer rather than GitHub's
-//! creation date (the assets-only release is not a viewer): stable versions,
-//! plus the `-beta.…` pre-releases for the Beta channel.
+//! Tasia update manifests, plus the loopback release-list fixtures used by
+//! the tests. A Tasia build never cross-updates to the upstream Aurora feed:
+//! the production source is inert unless a public Tasia manifest is supplied.
 
 use crate::signature;
 use anyhow::{Context, Result, ensure};
@@ -11,7 +11,6 @@ use std::time::Duration;
 
 pub const RELEASES: &str = "https://api.github.com/repos/Aurora-Viewer/Aurora-Viewer/releases?per_page=100";
 pub const RELEASE_PAGE: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/releases";
-const DOWNLOADS: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/releases/download";
 pub const POLICY: &str = "aurora-update-policy.json";
 pub const MAX_ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
 /// How long an installation below a new minimum may still sign in, when
@@ -52,12 +51,10 @@ pub fn is_beta(v: &Version) -> bool {
 pub struct Source {
     url: String,
     loopback: bool,
-    /// The release list last read and its ETag, shared by the clones: the
-    /// next check asks GitHub whether it changed (`If-None-Match`). A "304
-    /// Not Modified" answer is a few bytes and does not count against the 60
-    /// requests an hour GitHub allows an address without an account, so a
-    /// viewer can check every few minutes, even with others behind the same
-    /// address (a household, a mobile network, a VPN).
+    /// A public Tasia manifest: a web download link, not an installable
+    /// package. It never uses the upstream release feed or its signatures.
+    manifest: bool,
+    /// The release list or manifest last read and its ETag, shared by clones.
     list: std::sync::Arc<std::sync::Mutex<Option<(String, Vec<u8>)>>>,
     /// The keys a release's files must be signed with ([`signature`]): the
     /// release keys for GitHub, none for a loopback feed unless a test names
@@ -85,17 +82,27 @@ const CANDIDATES: usize = 3;
 
 impl Default for Source {
     fn default() -> Self {
+        let configured = std::env::var("TASIA_UPDATE_MANIFEST_URL")
+            .ok()
+            .or_else(|| option_env!("TASIA_UPDATE_MANIFEST_URL").map(str::to_owned));
+        configured.and_then(|url| Self::manifest(&url).ok()).unwrap_or_else(Self::disabled)
+    }
+}
+
+impl Source {
+    /// A Tasia build with no public manifest does not check for updates at
+    /// all: it must never cross-update to the upstream Aurora release feed.
+    fn disabled() -> Self {
         Self {
-            url: RELEASES.into(),
+            url: String::new(),
             loopback: false,
+            manifest: false,
             list: Default::default(),
             keys: signature::release_keys().into(),
             signed: Default::default(),
         }
     }
-}
 
-impl Source {
     /// Test feeds are explicit loopback HTTP only; no arbitrary remote override.
     pub fn local(url: &str) -> Result<Self> {
         let url = Url::parse(url)?;
@@ -107,8 +114,29 @@ impl Source {
         Ok(Self {
             url: url.into(),
             loopback: true,
+            manifest: false,
             list: Default::default(),
             keys: std::sync::Arc::new([]),
+            signed: Default::default(),
+        })
+    }
+
+    /// A public Tasia JSON version manifest. It advertises a web download
+    /// page; the viewer never installs a package from it automatically.
+    pub fn manifest(url: &str) -> Result<Self> {
+        let url = Url::parse(url)?;
+        ensure!(url.scheme() == "https", "update manifest must use HTTPS");
+        ensure!(
+            url.username().is_empty() && url.password().is_none(),
+            "credentials in update manifest URL"
+        );
+        ensure!(trusted_tasia_host(url.host_str()), "untrusted update manifest host");
+        Ok(Self {
+            url: url.into(),
+            loopback: false,
+            manifest: true,
+            list: Default::default(),
+            keys: signature::release_keys().into(),
             signed: Default::default(),
         })
     }
@@ -128,15 +156,13 @@ impl Source {
         if self.loopback {
             let base = Url::parse(&self.url)?;
             ensure!(url.origin() == base.origin(), "test asset outside loopback feed");
-        } else {
+        } else if self.manifest {
             ensure!(
-                url.scheme() == "https"
-                    && matches!(
-                        url.host_str(),
-                        Some("api.github.com" | "github.com" | "release-assets.githubusercontent.com" | "objects.githubusercontent.com")
-                    ),
+                url.scheme() == "https" && (trusted_tasia_host(url.host_str()) || url.host_str() == Some("storage.to")),
                 "untrusted update URL"
             );
+        } else {
+            anyhow::bail!("Tasia update feed is not configured");
         }
         Ok(())
     }
@@ -148,7 +174,7 @@ impl Source {
         if self.loopback {
             Ok(Url::parse(&self.url)?.join(&format!("/download/{path}"))?.into())
         } else {
-            Ok(format!("{DOWNLOADS}/{path}"))
+            anyhow::bail!("Tasia manifest updates use explicit web download links")
         }
     }
 
@@ -192,13 +218,17 @@ impl Source {
         Ok(bytes)
     }
 
-    /// The release list: the one kept when GitHub says it has not changed
-    /// since (`list`), else the new one, kept with its ETag.
+    /// The release list or public manifest, with its ETag for the next check.
     async fn releases(&self, client: &Client) -> Result<Vec<u8>> {
-        const LIMIT: usize = 4 * 1024 * 1024;
+        let limit = if self.manifest { 64 * 1024 } else { 4 * 1024 * 1024 };
         self.validate_url(&self.url)?;
         let kept = self.list.lock().map_err(|_| anyhow::anyhow!("release list lock"))?.clone();
-        let mut request = client.get(&self.url).header("Accept", "application/vnd.github+json");
+        let accept = if self.manifest {
+            "application/json"
+        } else {
+            "application/vnd.github+json"
+        };
+        let mut request = client.get(&self.url).header("Accept", accept);
         if let Some((etag, _)) = &kept {
             request = request.header(reqwest::header::IF_NONE_MATCH, etag);
         }
@@ -216,7 +246,7 @@ impl Source {
             .map(str::to_owned);
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
-            ensure!(bytes.len().saturating_add(chunk.len()) <= LIMIT, "update metadata too large");
+            ensure!(bytes.len().saturating_add(chunk.len()) <= limit, "update metadata too large");
             bytes.extend_from_slice(&chunk);
         }
         if let Ok(mut list) = self.list.lock() {
@@ -230,8 +260,15 @@ impl Source {
     /// signature does not match, is skipped and logged: anyone with write
     /// access can make a release by hand.
     pub async fn check(&self, current: &str, channel: Channel) -> Result<Option<Release>> {
+        if self.url.is_empty() {
+            return Ok(None);
+        }
         let client = self.client()?;
-        let releases: Vec<GithubRelease> = serde_json::from_slice(&self.releases(&client).await?)?;
+        let bytes = self.releases(&client).await?;
+        if self.manifest {
+            return parse_manifest(&bytes, current, channel, self);
+        }
+        let releases: Vec<GithubRelease> = serde_json::from_slice(&bytes)?;
         let mut newer: Vec<(Version, GithubRelease)> = releases
             .into_iter()
             .filter_map(|r| {
@@ -348,6 +385,91 @@ impl Source {
             maintenance,
         })
     }
+}
+
+fn trusted_tasia_host(host: Option<&str>) -> bool {
+    host.is_some_and(|host| host == "tasiaviewer.work" || host.ends_with(".tasiaviewer.work"))
+}
+
+/// A public Tasia manifest only points at a web page: there is no package to
+/// verify or install. Stable and beta are isolated, and a mandatory rollback
+/// is honoured; an ordinary older version is not offered.
+fn parse_manifest(bytes: &[u8], current: &str, channel: Channel, source: &Source) -> Result<Option<Release>> {
+    let manifest: ViewerManifest = serde_json::from_slice(bytes)?;
+    ensure!(
+        manifest.version.len() <= 80 && manifest.notes.len() <= 16 * 1024 && manifest.channel.len() <= 16,
+        "update manifest field too large"
+    );
+    let target_version = version(&manifest.version).context("invalid update manifest version")?;
+    ensure!(
+        (manifest.channel == "beta" && channel == Channel::Beta && is_beta(&target_version) && channel.accepts(&target_version))
+            || (manifest.channel == "stable" && target_version.pre.is_empty() && channel.accepts(&target_version)),
+        "update manifest channel does not match its version"
+    );
+    let installed = version(current).context("invalid installed viewer version")?;
+    if !super::is_newer(&manifest.version, current) && !(manifest.mandatory && target_version != installed) {
+        return Ok(None);
+    }
+    let platform = if cfg!(target_os = "windows") && cfg!(target_arch = "x86_64") {
+        "windows-x64"
+    } else if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
+        "linux-x64"
+    } else if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
+        "macos-arm64"
+    } else if cfg!(target_os = "macos") && cfg!(target_arch = "x86_64") {
+        "macos-x64"
+    } else {
+        "unsupported"
+    };
+    let url = platform_download_url(&manifest.downloads, platform, cfg!(target_os = "macos"))
+        .context("update manifest has no download page for this platform")?;
+    ensure!(url.len() <= 2048, "update landing page URL too large");
+    source.validate_url(url)?;
+    Ok(Some(Release {
+        tag: format!("tasia-{}", manifest.version),
+        version: manifest.version,
+        notes: manifest.notes,
+        url: url.to_owned(),
+        archive: None,
+        sha256: None,
+        required: manifest.mandatory,
+        minimum: None,
+        grace: DEFAULT_GRACE,
+        maintenance: super::Maintenance::default(),
+    }))
+}
+
+fn platform_download_url<'a>(
+    downloads: &'a std::collections::HashMap<String, ManifestDownload>,
+    platform: &str,
+    macos: bool,
+) -> Option<&'a str> {
+    downloads
+        .get(platform)
+        .map(|entry| entry.url.as_str())
+        .filter(|url| !url.is_empty())
+        .or_else(|| {
+            downloads
+                .get("maxosx")
+                .map(|entry| entry.url.as_str())
+                .filter(|url| macos && !url.is_empty())
+        })
+}
+
+#[derive(Deserialize)]
+struct ViewerManifest {
+    version: String,
+    channel: String,
+    #[serde(default)]
+    mandatory: bool,
+    #[serde(default)]
+    notes: String,
+    downloads: std::collections::HashMap<String, ManifestDownload>,
+}
+
+#[derive(Deserialize)]
+struct ManifestDownload {
+    url: String,
 }
 
 pub fn version(value: &str) -> Option<Version> {
@@ -500,12 +622,13 @@ mod tests {
 
     #[test]
     fn reject_external_or_credentialled_assets() {
-        let production = Source::default();
+        let production = Source::disabled();
         assert!(
             production
                 .validate_url("https://github.com/Aurora-Viewer/Aurora-Viewer/releases")
-                .is_ok()
+                .is_err()
         );
+        assert!(production.asset_url("v1.0.0", "viewer.zip").is_err());
         for url in [
             "http://github.com/a",
             "https://example.org/a",
@@ -518,5 +641,67 @@ mod tests {
         assert!(local.validate_url("http://127.0.0.1:8099/package.zip").is_ok());
         assert!(local.validate_url("http://127.0.0.1:8100/package.zip").is_err());
         assert!(Source::local("https://example.org/feed").is_err());
+    }
+
+    #[test]
+    fn tasia_manifest_only_allows_approved_https_hosts() {
+        let source = Source::manifest("https://api.tasiaviewer.work/update.json").expect("manifest");
+        assert!(source.validate_url("https://tasiaviewer.work/download").is_ok());
+        assert!(source.validate_url("https://storage.to/example").is_ok());
+        for url in [
+            "http://tasiaviewer.work/download",
+            "https://tasiaviewer.work.evil.example/download",
+            "https://user@example.invalid/download",
+            "https://github.com/Aurora-Viewer/Aurora-Viewer/releases",
+            "https://sub.storage.to/example",
+        ] {
+            assert!(source.validate_url(url).is_err(), "{url}");
+        }
+        assert!(Source::manifest("https://example.invalid/update.json").is_err());
+        assert!(source.asset_url("v1.0.0", "viewer.zip").is_err());
+    }
+
+    #[test]
+    fn manifest_supports_required_rollback_without_cross_channel_updates() {
+        let source = Source::manifest("https://api.tasiaviewer.work/update.json").expect("manifest");
+        let manifest = |version: &str, channel: &str, mandatory: bool| {
+            serde_json::to_vec(&serde_json::json!({
+                "version": version,
+                "channel": channel,
+                "mandatory": mandatory,
+                "downloads": {
+                    "windows-x64": {"url": "https://tasiaviewer.work/download"},
+                    "linux-x64": {"url": "https://tasiaviewer.work/download"},
+                    "macos-arm64": {"url": "https://tasiaviewer.work/download"},
+                    "macos-x64": {"url": "https://tasiaviewer.work/download"},
+                    "unsupported": {"url": "https://tasiaviewer.work/download"}
+                }
+            }))
+            .expect("fixture")
+        };
+        let required = manifest("0.9.9", "stable", true);
+        let update = parse_manifest(&required, "0.9.11", Channel::Stable, &source)
+            .expect("manifest")
+            .expect("release");
+        assert!(update.required);
+        assert_eq!(update.version, "0.9.9");
+        assert!(update.archive.is_none() && update.sha256.is_none());
+        assert!(
+            parse_manifest(&manifest("0.9.9", "stable", false), "0.9.11", Channel::Stable, &source)
+                .expect("manifest")
+                .is_none()
+        );
+        assert!(
+            parse_manifest(&manifest("0.9.9", "stable", true), "0.9.9", Channel::Stable, &source)
+                .expect("manifest")
+                .is_none()
+        );
+        assert!(parse_manifest(&manifest("1.0.0-beta.1", "beta", false), "0.9.11", Channel::Stable, &source).is_err());
+        assert!(parse_manifest(&manifest("1.0.0", "beta", false), "0.9.11", Channel::Beta, &source).is_err());
+    }
+
+    #[tokio::test]
+    async fn disabled_feed_returns_no_update_without_a_network_request() {
+        assert!(Source::disabled().check("0.9.11", Channel::Stable).await.expect("check").is_none());
     }
 }
