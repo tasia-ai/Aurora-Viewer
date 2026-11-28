@@ -21,8 +21,9 @@ Headset movement and resolution checks are listed in [VR.md](VR.md#movement-and-
 
 For localisation, launch the same scenario with `--language en`, then
 `--language fr`. `AURORA_DEMO_OPTIONS=1` opens the interface preferences,
-with the language selector. Remove the argument to check the immediate
-change and the choice saved at the next launch. The details of the
+with the language selector; `AURORA_DEMO_OPTIONS=extensions` opens
+Preferences › Extensions directly in the offline demo. Remove the argument to
+check the immediate change and the choice saved at the next launch. The details of the
 catalogues, dates and plurals are in [TRANSLATING.md](TRANSLATING.md).
 
 **Unit tests**: always on the whole workspace, filtered by name if needed:
@@ -10102,6 +10103,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   under the chat field, from its left, or ending on its right at the right
   of the screen; in a short window (`AURORA_WINDOW_SIZE=1100,520`) the
   oldest are cut under the top bar instead of leaving the screen.
+
 
 - **`AURORA_DEMO_MUTED_CHAT=aurora|compact|bubbles|legacy|lines[:hidden|collapsed|greyed]`**:
   the demo's blocked resident, Violet Wolf (on the demo block list), talks
