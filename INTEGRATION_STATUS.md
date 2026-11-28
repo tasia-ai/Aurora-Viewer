@@ -6,7 +6,7 @@
 - Integration branch: `integration/tasia-viewer-20261128`, not pushed.
 - Code validation commit: `9946652d6` (`Use the shared proxy rule for Tasia HTTP clients`); documentation artifacts are added on the same branch afterwards.
 - Backup refs: `refs/backup/pre-integration-20261128/...` in both clones; WIP snapshots under `.../wip/`.
-- Patch backups: `E:\TasiaViewerBackups\pre-integration-20261128\`.
+- Patch backups: a separate pre-integration backup folder outside the repository, not committed.
 - Target locale: **English only**. Other catalogues remain for upstream catalogue completeness, but no non-English locale is a release gate.
 
 ## Phases

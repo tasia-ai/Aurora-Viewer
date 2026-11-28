@@ -12,7 +12,7 @@ This is a **draft pre-release**, not a stable release. It integrates the current
 - Extensions: sandboxed WASM SDK, runtime, manager and bounded storage with account-scoped commands. Still a POC with the limits in `SECURITY_REVIEW.md`.
 - Communication: Tasia Chat handoff, Feed gallery, feedback form and group-chat texture sharing with inline thumbnails under the Legacy Viewer permission helpers.
 - Multiscreen: native detachable floaters, drag-to-detach and detached-window recovery across monitor changes.
-- Inventory/BOM/OpenSim: upstream bake-on-mesh parity preserved, Tasia protected-folder link rule and local appearance arrival refresh added.
+- Inventory/BOM/OpenSim: upstream bake-on-mesh parity, OpenSim support and Admin Mode preserved; Tasia protected-folder link rule and local appearance arrival refresh added.
 - Upstream accepted PRs `#5172` (Build window parity) and `#5165` (ray-traced GI foliage sparkle) ported.
 
 ## Upstream review
