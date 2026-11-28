@@ -45,6 +45,10 @@ Both pass in the normal machine-locale run and fail in a focused filtered run wh
 
 Nine final captures were generated in demo mode under `.scratch/captures/integration/`: `classic-2d`, `planet`, `live-islands`, `visit`, `planet-legacy`, `outside`, `extensions`, `group-chat` and `login`. All are valid 958 × 1000 PNGs; every run logged its capture frame and no run logged an error or panic. The agent running this integration could not view image pixels, so visual acceptance remains with the human. Group-chat texture permission behavior is covered by unit tests in `ui/chat.rs`; the capture shows the group conversation shell rather than a synthetic texture message.
 
+## Artifacts
+
+`artifacts/` contains the source archive `tasia-viewer-0.9.14.1-source-<short-commit>.zip`, copies of the nine captures under `captures/`, and `SHA256SUMS.txt`. The archive was made from the committed branch HEAD; `.cargo/` is untracked and excluded. Every checksum in `SHA256SUMS.txt` was re-verified after generation.
+
 ## Human validation
 
 Pending. The human must perform login/logout, Hypergrid travel, OpenSim bakes, NVIDIA/AMD rendering checks, final cinematic world-map acceptance and multiscreen monitor-change recovery. The agent never logs in or handles grid credentials.
