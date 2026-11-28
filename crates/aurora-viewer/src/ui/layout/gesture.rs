@@ -406,6 +406,9 @@ mod tests {
                 let floater = |id, pos, open: bool| {
                     crate::ui::widgets::Floater::new(id, "Window", pos, Vec2::new(300.0, 200.0))
                         .silent()
+                        // The harness drags past the viewport to test edge
+                        // clamping; a real floater would tear out there.
+                        .stays_inside()
                         .show(ctx, &palette, &mut { open }, |ui| {
                             ui.label("content");
                         });

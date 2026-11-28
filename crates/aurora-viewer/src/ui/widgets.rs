@@ -826,6 +826,7 @@ pub struct Floater<'a> {
     pub closable: bool,
     cascade: Option<CascadeGroup>,
     partial_outside: bool,
+    allow_outside: bool,
     /// A chat window: it stays in immersive mode (`hide_windows`).
     chat: bool,
 }
@@ -869,6 +870,7 @@ impl<'a> Floater<'a> {
             closable: true,
             cascade: None,
             partial_outside: false,
+            allow_outside: true,
             chat: false,
         }
     }
@@ -889,6 +891,14 @@ impl<'a> Floater<'a> {
     /// reachable, as LLFloaterView::adjustToFitScreen(allow_partial_outside).
     pub(crate) fn allow_partial_outside(mut self) -> Self {
         self.partial_outside = true;
+        self
+    }
+
+    /// Keep the window inside the viewer even when its title is dragged past
+    /// the viewport: the layout tests use that drag to check edge clamping.
+    #[cfg(test)]
+    pub(crate) fn stays_inside(mut self) -> Self {
+        self.allow_outside = false;
         self
     }
 
@@ -948,7 +958,7 @@ impl<'a> Floater<'a> {
     /// window drawn over an overlay of the viewer's (`order`) is a window
     /// of its own outside, over nothing.
     fn goes_outside(&self) -> bool {
-        !STAYS_INSIDE.contains(&self.id) && !self.height_only && !self.width_only
+        self.allow_outside && !STAYS_INSIDE.contains(&self.id) && !self.height_only && !self.width_only
     }
 
     /// Whether the floater's move drag has crossed the viewer viewport edge.
