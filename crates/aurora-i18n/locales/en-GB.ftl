@@ -165,9 +165,9 @@ ui-context-attach-cancelled = Attach cancelled.
 
 ui-options-above-this-limit-the-avatar-appears-as-a-gray = Above this limit, the avatar appears as a grey silhouette without attachments (as in the Legacy Viewer; far right: unlimited)
 
-app-aurora-viewer-unable-to-initialize-vulkan = { "Aurora Viewer: unable to initialise Vulkan: " }{ $e }
+app-aurora-viewer-unable-to-initialize-vulkan = { "Tasia Viewer: unable to initialise Vulkan: " }{ $e }
 
-app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: unable to initialise Metal: " }{ $e }
+app-aurora-viewer-unable-to-initialize-metal = { "Tasia Viewer: unable to initialise Metal: " }{ $e }
 
 demo-region-notecard-rules-text = Rules of the Aurora demo estate: build tidily, keep your scripts light, be kind to your neighbours.
 
@@ -754,7 +754,7 @@ wearable-param-715 = Nail Polish Colour
 
 about-tab-licences = Licences
 
-about-licence-title = Aurora Viewer's licence
+about-licence-title = Tasia Viewer's licence
 
 particle-editor-start-color = Start colour
 
@@ -853,3 +853,10 @@ notecard-lsl-demo =
     { "    }" }
     { "}" }
     ```
+
+
+ui-options-aurora-intro = Choose Tasia's modern interface and behaviour, or switch individual windows and world controls back to the Legacy Viewer style. These choices affect how the viewer looks and behaves; they do not change your grid, account, or saved content.
+ui-profile-aurora-help = A resident's profile: who they are, what you can do with them, then their favourite places, classifieds, first life, web profile and your notes. Preferences › Tasia › Profiles brings back the Legacy Viewer's window.
+ui-profile-aurora-tab-picks = Favourite places
+ui-profile-aurora-picks-empty = No favourite place yet
+ui-profile-aurora-picks-empty-own = Share your favourite places

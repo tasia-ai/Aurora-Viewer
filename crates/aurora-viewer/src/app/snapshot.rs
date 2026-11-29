@@ -6,14 +6,15 @@
 //! texture encoded on a worker and uploaded to the Photo Album
 //! (LLPanelSnapshotInventory::onSend, LLSnapshotLivePreview::saveTexture),
 //! or a PNG posted to the profile feed (LLPanelSnapshotProfile::onSend,
-//! LLWebProfile::uploadImage).
+//! LLWebProfile::uploadImage). TasiaFeed's snapshot destination follows the
+//! Tasia Viewer 2026 source's `TasiaFeedUpload::uploadSnapshot`.
 
 use super::App;
 use crate::snapshot::looks::{self, Placement, Resolved};
 use crate::snapshot::luts::{Imported, LutLibrary};
 use crate::snapshot::reel::Place;
-use crate::snapshot::{self, ContextPass, PausedPart, TilePass, flickr_proxy, gallery, inventory, profile, save};
-use crate::ui::snapshot::{Action, Destination, EmailView, FlickrView, InventoryView, ProfileView};
+use crate::snapshot::{self, ContextPass, PausedPart, TilePass, flickr_proxy, gallery, inventory, profile, save, tasia_feed};
+use crate::ui::snapshot::{Action, Destination, EmailView, FlickrView, InventoryView, ProfileView, TasiaFeedView};
 use crate::ui_sound::UiSound;
 use aurora_net::NetCommand;
 use aurora_net::inventory::upload::{self as upload, Kind, Prices, Receipt};
@@ -49,6 +50,8 @@ pub(super) enum Purpose {
     Profile,
     /// By e-mail.
     Postcard,
+    /// To the TasiaFeed snapshot gallery.
+    TasiaFeed,
     /// To Flickr through the trusted proxy.
     Flickr,
     /// An outfit's picture, for the image request (#2716).
@@ -101,6 +104,11 @@ enum Upload {
         rx: crossbeam_channel::Receiver<PostcardStep>,
         encoded: bool,
     },
+    /// Encoded as JPEG, then posted to TasiaFeed.
+    TasiaFeed {
+        rx: crossbeam_channel::Receiver<TasiaFeedStep>,
+        encoded: bool,
+    },
     /// Encoded, then posted to Flickr through the trusted proxy.
     Flickr {
         rx: crossbeam_channel::Receiver<FlickrStep>,
@@ -113,6 +121,12 @@ enum Upload {
 enum PostcardStep {
     Encoded,
     Done(Result<(), aurora_net::postcard::Error>),
+}
+
+/// How a TasiaFeed post goes.
+enum TasiaFeedStep {
+    Encoded,
+    Done(Result<String, tasia_feed::Error>),
 }
 
 /// How a profile post goes.
@@ -262,6 +276,8 @@ pub(super) struct Snapshots {
     pub(super) message_item: Option<Uuid>,
     /// The message tells of a post to the profile feed ("View").
     pub(super) message_profile: bool,
+    /// The validated URL of a successful TasiaFeed post ("Open").
+    pub(super) message_tasia_feed_url: Option<String>,
     /// The message tells of a Flickr post ("Open"). Its text is `FLICKR_URL:…`.
     pub(super) message_flickr: bool,
     /// Flickr account name known for this session (no secret kept).
@@ -394,6 +410,9 @@ struct DemoPhoto {
     /// AURORA_DEMO_SNAPSHOT=postcard | postcard-fail: sent by e-mail, the
     /// demo answering itself (too big with -fail).
     postcard: bool,
+    /// AURORA_DEMO_SNAPSHOT=tasia-feed | tasia-feed-fail: posted to the
+    /// offline TasiaFeed mock (no network); -fail returns an upload error.
+    tasia_feed: bool,
     /// AURORA_DEMO_SNAPSHOT=flickr | flickr-fail: posted through the Flickr
     /// proxy mock (no network); -fail returns an upload error.
     flickr: bool,
@@ -519,6 +538,7 @@ impl Default for Snapshots {
             upload: None,
             message_item: None,
             message_profile: false,
+            message_tasia_feed_url: None,
             message_flickr: false,
             flickr_account: None,
             flickr_request_id: None,
@@ -892,6 +912,7 @@ impl App {
             Purpose::Inventory(cost) => self.photo_encode(job.size, job.pixels, cost, job.cutout),
             Purpose::Profile => self.photo_post(job.size, job.pixels, job.cutout),
             Purpose::Postcard => self.photo_postcard(job.size, job.pixels, job.cutout),
+            Purpose::TasiaFeed => self.photo_post_tasia_feed(job.size, job.pixels, job.cutout),
             Purpose::Flickr => self.photo_flickr_post(job.size, job.pixels, job.cutout),
             Purpose::Outfit(request) => {
                 self.inventory_images.photo = None;
@@ -947,8 +968,8 @@ impl App {
             Destination::Inventory => inventory::capture_size(s.aspect, s.inventory_size, window),
             Destination::Profile => profile::capture_size(s.aspect, s.profile_size, window),
             Destination::Email => profile::capture_size(s.aspect, s.postcard_size, window),
-            // Flickr: a web-sized JPEG, bounded like a profile post.
-            Destination::Flickr => profile::capture_size(s.aspect, s.profile_size, window),
+            // TasiaFeed and Flickr: a web-sized JPEG, bounded like a profile post.
+            Destination::TasiaFeed | Destination::Flickr => profile::capture_size(s.aspect, s.profile_size, window),
         }
     }
 
@@ -1049,6 +1070,136 @@ impl App {
         });
         self.snapshots.upload = Some(Upload::Profile { rx, bytes: None });
         self.photo_shutter();
+    }
+
+    /// What the window shows of a TasiaFeed post: no OpenID flow is needed,
+    /// only the user's login session.
+    pub(super) fn photo_tasia_feed_view(&self, window: (u32, u32)) -> TasiaFeedView {
+        TasiaFeedView {
+            connected: self.demo || self.world.login.is_some(),
+            size: self.photo_size(window),
+        }
+    }
+
+    /// "Upload to TasiaFeed": the held photo or a new one. The service
+    /// accepts a public snapshot; it never receives a credential from us.
+    fn photo_to_tasia_feed(&mut self, renderer: &Renderer) {
+        if self.photo_busy() || (!self.demo && self.world.login.is_none()) {
+            return;
+        }
+        if let Some(held) = &self.snapshots.held {
+            let (size, rgba) = ((held.width, held.height), held.rgba.clone());
+            self.photo_post_tasia_feed(size, rgba, held.cutout);
+            return;
+        }
+        self.photo_job(Purpose::TasiaFeed, renderer);
+    }
+
+    /// Encode a bounded JPEG and publish it with the photo's world metadata.
+    /// `photo_post_tasia_feed` is also used when a photo of the reel is sent
+    /// again.
+    pub(super) fn photo_post_tasia_feed(&mut self, size: (u32, u32), rgba: Vec<u8>, cutout: bool) {
+        if self.photo_busy() {
+            return;
+        }
+        let form = &self.snapshots.ui;
+        let visibility = if form.tasia_feed_visibility == 1 { "unlisted" } else { "public" };
+        let maturity = ["general", "moderate", "restricted"]
+            .get(form.tasia_feed_maturity)
+            .copied()
+            .unwrap_or("general");
+        let region = self.world.main();
+        let pos = self.world.agent.position;
+        let metadata = tasia_feed::Metadata {
+            title: form.tasia_feed_title.trim().chars().take(255).collect(),
+            description: form.tasia_feed_description.trim().chars().take(1000).collect(),
+            visibility: visibility.to_owned(),
+            maturity: maturity.to_owned(),
+            avatar_name: self.world.own_name(),
+            grid_name: match self.settings.grid {
+                crate::settings::GridChoice::SecondLife => "Second Life".to_owned(),
+                crate::settings::GridChoice::SecondLifeBeta => "Second Life Beta".to_owned(),
+                crate::settings::GridChoice::Custom => "Custom Grid".to_owned(),
+            },
+            region_name: region.map_or_else(String::new, |region| region.name.clone()),
+            position: format!("{:.1},{:.1},{:.1}", pos.x, pos.y, pos.z),
+            viewer_ver: aurora_version::version().to_owned(),
+            commit_sha: String::new(),
+            build_num: String::new(),
+            user_uuid: self.world.agent_id.to_string(),
+        };
+        self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
+        self.snapshots.message_item = None;
+        self.snapshots.message_profile = false;
+        self.snapshots.message_tasia_feed_url = None;
+        self.snapshots.message_flickr = false;
+        let demo = self.demo;
+        let endpoint = crate::tasia_public_config::snapshot_upload_url();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        self.net.runtime().spawn(async move {
+            let encoded = tokio::task::spawn_blocking(move || save::encode_jpeg(size.0, size.1, &rgba, 85)).await;
+            let jpeg = match encoded {
+                Ok(Ok(jpeg)) => jpeg,
+                Ok(Err(e)) => {
+                    log::warn!("photo: TasiaFeed JPEG encode failed: {e}");
+                    let _ = tx.send(TasiaFeedStep::Done(Err(tasia_feed::Error::Response)));
+                    return;
+                }
+                Err(_) => return,
+            };
+            let _ = tx.send(TasiaFeedStep::Encoded);
+            let result = if demo {
+                // The offline demo never calls the public service.
+                if std::env::var("AURORA_DEMO_SNAPSHOT").is_ok_and(|mode| mode == "tasia-feed-fail") {
+                    Err(tasia_feed::Error::Rejected("demo upload refused".into()))
+                } else {
+                    crate::snapshot::tasia_feed::validate_post_url("https://tasiaviewer.work/feed/demo-post")
+                }
+            } else {
+                tasia_feed::upload(&endpoint, jpeg, metadata).await
+            };
+            let _ = tx.send(TasiaFeedStep::Done(result));
+        });
+        self.snapshots.upload = Some(Upload::TasiaFeed { rx, encoded: false });
+        self.photo_shutter();
+    }
+
+    fn photo_tasia_feed_poll(&mut self) {
+        let Some(Upload::TasiaFeed { rx, encoded }) = &mut self.snapshots.upload else {
+            return;
+        };
+        let mut done = None;
+        while let Ok(step) = rx.try_recv() {
+            match step {
+                TasiaFeedStep::Encoded => *encoded = true,
+                TasiaFeedStep::Done(result) => done = Some(result),
+            }
+        }
+        let Some(result) = done else {
+            return;
+        };
+        self.snapshots.upload = None;
+        self.snapshots.message_item = None;
+        self.snapshots.message_profile = false;
+        self.snapshots.message_tasia_feed_url = None;
+        self.snapshots.message_flickr = false;
+        match result {
+            Ok(url) => {
+                log::info!("photo: successfully posted to TasiaFeed");
+                self.snapshots.reel.done(Some(Place::TasiaFeed(url.clone())), None);
+                self.snapshots.message_tasia_feed_url = Some(url);
+                self.snapshots.message = Some((aurora_i18n::tr!("photo-tasia-feed-posted").to_owned(), false));
+                self.photo_review_show();
+            }
+            Err(e) => {
+                log::warn!("photo: TasiaFeed upload failed: {e}");
+                self.snapshots.message_tasia_feed_url = None;
+                self.snapshots.reel.done(None, None);
+                let text = aurora_i18n::tr!("photo-tasia-feed-failed", error = e.to_string()).to_owned();
+                self.snapshots.message = Some((text.clone(), true));
+                self.photo_vf_error(&text);
+            }
+        }
     }
 
     /// What the window shows of a postcard: the region takes them
@@ -1193,6 +1344,7 @@ impl App {
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
         self.snapshots.message_item = None;
         self.snapshots.message_profile = false;
+        self.snapshots.message_tasia_feed_url = None;
         self.snapshots.message_flickr = false;
         let quality = self.settings.snapshot.jpeg_quality;
         let headers = self.photo_flickr_headers();
@@ -1295,6 +1447,7 @@ impl App {
             let s = &mut self.snapshots;
             s.message_item = None;
             s.message_profile = false;
+            s.message_tasia_feed_url = None;
             s.message_flickr = false;
             match result {
                 Ok(flickr_proxy::ConnectOutcome::Connected { account }) => {
@@ -1338,6 +1491,7 @@ impl App {
             let s = &mut self.snapshots;
             s.message_item = None;
             s.message_profile = false;
+            s.message_tasia_feed_url = None;
             s.message_flickr = false;
             match result {
                 Ok(()) => {
@@ -1472,6 +1626,7 @@ impl App {
         let s = &mut self.snapshots;
         s.message_item = None;
         s.message_profile = false;
+        s.message_tasia_feed_url = None;
         s.message_flickr = false;
         match result {
             Ok(()) => {
@@ -1820,6 +1975,7 @@ impl App {
         };
         self.snapshots.message_item = None;
         self.snapshots.message_profile = false;
+        self.snapshots.message_tasia_feed_url = None;
         self.snapshots.message_flickr = false;
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
         self.snapshots.saving = Some(save::Saving::start(save::Job {
@@ -2017,6 +2173,7 @@ impl App {
                 self.snapshots.message_item = Some(id);
                 self.snapshots.reel.done(Some(Place::Inventory(id)), None);
                 self.snapshots.message_profile = false;
+                self.snapshots.message_tasia_feed_url = None;
                 self.photo_review_show();
             }
             Err(e) => {
@@ -2076,6 +2233,7 @@ impl App {
                 };
                 s.message = Some((text.to_owned(), true));
                 s.message_profile = false;
+                s.message_tasia_feed_url = None;
                 self.photo_vf_error(text);
             }
         }
@@ -2169,6 +2327,7 @@ impl App {
         }
         self.photo_profile_poll();
         self.photo_postcard_poll();
+        self.photo_tasia_feed_poll();
         self.photo_flickr_poll();
         self.photo_flickr_status_poll();
         self.photo_reel_update();
@@ -2356,6 +2515,7 @@ impl App {
                     Destination::Inventory => self.photo_to_inventory(renderer),
                     Destination::Profile => self.photo_to_profile(renderer),
                     Destination::Email => self.photo_to_postcard(renderer),
+                    Destination::TasiaFeed => self.photo_to_tasia_feed(renderer),
                     Destination::Flickr => self.photo_to_flickr(renderer),
                 }
             }
@@ -2401,6 +2561,13 @@ impl App {
             Action::ShowProfile => {
                 let me = self.world.agent_id;
                 self.profile_ui.open(&mut self.world, me);
+            }
+            Action::OpenTasiaFeed(url) => {
+                if let Err(e) = tasia_feed::validate_post_url(&url) {
+                    log::warn!("photo: refused to open TasiaFeed URL: {e}");
+                } else {
+                    self.egui_ctx.open_url(egui::OpenUrl::new_tab(&url));
+                }
             }
             Action::OpenFlickr(url) => {
                 if let Err(e) = flickr_proxy::validated_photo_url(&url) {
@@ -2734,6 +2901,8 @@ LUT_3D_SIZE {n}
                 Upload::Profile { bytes: Some(_), .. } => (0.85, aurora_i18n::tr!("photo-profile-posting").to_owned()),
                 Upload::Postcard { encoded: false, .. } => (0.6, aurora_i18n::tr!("photo-profile-encoding").to_owned()),
                 Upload::Postcard { encoded: true, .. } => (0.85, aurora_i18n::tr!("photo-email-sending").to_owned()),
+                Upload::TasiaFeed { encoded: false, .. } => (0.6, aurora_i18n::tr!("photo-tasia-feed-encoding").to_owned()),
+                Upload::TasiaFeed { encoded: true, .. } => (0.85, aurora_i18n::tr!("photo-tasia-feed-uploading").to_owned()),
                 Upload::Flickr { bytes: None, .. } => (0.6, aurora_i18n::tr!("photo-flickr-encoding").to_owned()),
                 Upload::Flickr { bytes: Some(_), .. } => (0.85, aurora_i18n::tr!("photo-flickr-uploading").to_owned()),
             })
@@ -2845,6 +3014,7 @@ LUT_3D_SIZE {n}
             let inventory = (self.snapshots.ui.destination == Destination::Inventory).then(|| self.photo_inventory_view(window));
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
+            let tasia_feed = (self.snapshots.ui.destination == Destination::TasiaFeed).then(|| self.photo_tasia_feed_view(window));
             let flickr = (self.snapshots.ui.destination == Destination::Flickr).then(|| self.photo_flickr_view(window));
             let tiles = self.photo_tiles(renderer, photo).len();
             let busy = self.photo_busy_line();
@@ -2859,6 +3029,7 @@ LUT_3D_SIZE {n}
             }
             let message = self.snapshots.message.clone();
             let last_saved = self.snapshots.last_saved.clone();
+            let tasia_feed_url = self.snapshots.message_tasia_feed_url.clone();
             let gallery = self.snapshots.gallery.clone();
             // (lent to the light panel while the viewfinder draws)
             self.photo_env_lists(ctx);
@@ -2880,6 +3051,8 @@ LUT_3D_SIZE {n}
                 profile,
                 profile_posted: self.snapshots.message_profile,
                 email,
+                tasia_feed,
+                tasia_feed_url: tasia_feed_url.as_deref(),
                 flickr,
                 flickr_posted: self.snapshots.message_flickr,
                 exposure: self.settings.exposure,
@@ -2919,6 +3092,7 @@ LUT_3D_SIZE {n}
             let inventory = (self.snapshots.ui.destination == Destination::Inventory).then(|| self.photo_inventory_view(window));
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
+            let tasia_feed = (self.snapshots.ui.destination == Destination::TasiaFeed).then(|| self.photo_tasia_feed_view(window));
             let flickr = (self.snapshots.ui.destination == Destination::Flickr).then(|| self.photo_flickr_view(window));
             let mut state = std::mem::take(&mut self.snapshots.ui);
             let tiles = self.photo_tiles(renderer, photo).len();
@@ -2941,6 +3115,8 @@ LUT_3D_SIZE {n}
                     Upload::Profile { bytes: Some(_), .. } => (0.85, aurora_i18n::tr!("photo-profile-posting").to_owned()),
                     Upload::Postcard { encoded: false, .. } => (0.6, aurora_i18n::tr!("photo-profile-encoding").to_owned()),
                     Upload::Postcard { encoded: true, .. } => (0.85, aurora_i18n::tr!("photo-email-sending").to_owned()),
+                    Upload::TasiaFeed { encoded: false, .. } => (0.6, aurora_i18n::tr!("photo-tasia-feed-encoding").to_owned()),
+                    Upload::TasiaFeed { encoded: true, .. } => (0.85, aurora_i18n::tr!("photo-tasia-feed-uploading").to_owned()),
                     Upload::Flickr { bytes: None, .. } => (0.6, aurora_i18n::tr!("photo-flickr-encoding").to_owned()),
                     Upload::Flickr { bytes: Some(_), .. } => (0.85, aurora_i18n::tr!("photo-flickr-uploading").to_owned()),
                 })
@@ -2974,6 +3150,8 @@ LUT_3D_SIZE {n}
                 profile,
                 profile_posted: s.message_profile,
                 email,
+                tasia_feed,
+                tasia_feed_url: s.message_tasia_feed_url.as_deref(),
                 flickr,
                 flickr_posted: s.message_flickr,
                 exposure: self.settings.exposure,
@@ -3586,7 +3764,8 @@ LUT_3D_SIZE {n}
 
     /// AURORA_DEMO_SNAPSHOT=open | full[-<W>x<H> proportions, e.g. full-4x5] |
     /// save:<W>x<H>[:png|jpg|bmp][:<folder>] | inventory… | profile[-fail] |
-    /// dof | full-dof | prefs-dof | classic | viewfinder[-<words>]
+    /// tasia-feed[-fail] | flickr[-fail] | dof | full-dof | prefs-dof |
+    /// classic | viewfinder[-<words>]
     /// (AURORA_DEMO_SNAPSHOT_FRAME, 700 by default): the window at frame
     /// 600, the photo saved, sent or posted at that frame.
     fn photo_demo(&mut self, renderer: &Renderer) {
@@ -3719,6 +3898,7 @@ LUT_3D_SIZE {n}
                 inventory,
                 profile: kind.starts_with("profile"),
                 postcard: kind.starts_with("postcard"),
+                tasia_feed: kind.starts_with("tasia-feed"),
                 flickr: kind.starts_with("flickr"),
                 dof: kind.ends_with("dof") && kind != "prefs-dof",
                 prefs_dof: kind == "prefs-dof" || words.contains(&"prefsdof"),
@@ -3800,6 +3980,11 @@ LUT_3D_SIZE {n}
                 self.snapshots.ui.postcard.to = "friend@example.com".into();
                 self.snapshots.ui.postcard.message = aurora_i18n::tr!("demo-photo-caption").to_owned();
             }
+            if demo.tasia_feed {
+                self.snapshots.ui.destination = Destination::TasiaFeed;
+                self.snapshots.ui.tasia_feed_title = aurora_i18n::tr!("demo-photo-caption").to_owned();
+                self.snapshots.ui.tasia_feed_description = "Demo TasiaFeed post".to_owned();
+            }
             if demo.flickr {
                 self.snapshots.ui.destination = Destination::Flickr;
                 self.snapshots.flickr_account = Some("demo-flickr".to_owned());
@@ -3866,6 +4051,13 @@ LUT_3D_SIZE {n}
             if self.frame_count == demo.frame {
                 self.snapshots.quiet = false;
                 self.photo_to_flickr(renderer);
+            }
+            return;
+        }
+        if demo.tasia_feed {
+            if self.frame_count == demo.frame {
+                self.snapshots.quiet = false;
+                self.photo_to_tasia_feed(renderer);
             }
             return;
         }

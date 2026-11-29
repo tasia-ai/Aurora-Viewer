@@ -1,5 +1,5 @@
 //! Build script: tells the viewer which cargo profile built it, for the
-//! window title ("Aurora Viewer <version> (Dev)"): cargo only exposes `debug` /
+//! window title ("Tasia Viewer <version> (Dev)"): cargo only exposes `debug` /
 //! `release` (PROFILE), while the profile's target directory names the
 //! custom ones (`debugging`, `ci`). On Windows it also embeds the resources
 //! of aurora-viewer.exe: its icon and its version block.
@@ -88,8 +88,8 @@ fn windows_resources() {
 
     let mut res = winresource::WindowsResource::new();
     res.set_icon(&icon.to_string_lossy())
-        .set("ProductName", "Aurora Viewer")
-        .set("FileDescription", "Aurora Viewer")
+        .set("ProductName", "Tasia Viewer")
+        .set("FileDescription", "Tasia Viewer")
         .set("OriginalFilename", "aurora-viewer.exe")
         .set("ProductVersion", &display)
         .set("FileVersion", &display)

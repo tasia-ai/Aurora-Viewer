@@ -615,7 +615,7 @@ pub fn init() {
         drain(DRAIN_WAIT);
     }));
     log::info!(
-        "Aurora Viewer {} starting ({} {}, {} allocator), log: {}",
+        "Tasia Viewer {} starting ({} {}, {} allocator), log: {}",
         aurora_version::version(),
         std::env::consts::OS,
         std::env::consts::ARCH,

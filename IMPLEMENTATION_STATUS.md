@@ -1,5 +1,7 @@
 # Implementation status — Aurora Extension Platform v1
 
+This document tracks only the extension platform. The Tasia 0.9.14.1 integration state, including public autoconfiguration, TasiaFeed and branding, is in `INTEGRATION_STATUS.md` and `TASIA_FEATURE_MATRIX.md`.
+
 Current milestone: bounded extension-owned key/value storage plus account-scoped worker command dispatch. `extension.storage` remains explicitly granted, scoped to the extension and active account/grid, and excluded from the fixed `extension.full_access` bundle. Stale queued chat, panel and manager commands are rejected worker-side after scope changes. Draft POC, not production-ready.
 
 Verified on the current `feat/extension-sdk-manager-poc` worktree:

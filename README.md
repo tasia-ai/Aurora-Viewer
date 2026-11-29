@@ -1,17 +1,21 @@
 <div align="center">
 
-<img src="assets/branding/aurora-logo.svg" alt="Aurora Viewer" width="180">
+<img src="assets/branding/tasia-logo.png" alt="Tasia Viewer" width="180">
 
-# Aurora Viewer
+# Tasia Viewer
 
 **A modern Second Life viewer, written in Rust.**<br>
 A Vulkan renderer, a clean interface, and the Second Life you already know.
+
+This repository is the Tasia Viewer fork. References to Aurora below describe
+inherited upstream architecture and shared code; the shipped viewer is branded
+Tasia.
 
 [![Download](docs/readme/button-download.svg)](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/latest)&nbsp;
 [![Download for Linux](docs/readme/button-download-linux.svg)](docs/LINUX.md)&nbsp;
 [![Download for macOS (experimental)](docs/readme/button-download-macos.svg)](docs/MACOS.md)&nbsp;
 [![Discord](docs/readme/button-discord.svg)](https://discord.gg/TK4nbMGmKt)&nbsp;
-[![Website](docs/readme/button-website.svg)](https://aurora-viewer.org)
+[![Website](docs/readme/button-website.svg)](https://tasiaviewer.work)
 
 [![CI](https://github.com/Aurora-Viewer/Aurora-Viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/Aurora-Viewer/Aurora-Viewer/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Aurora-Viewer/Aurora-Viewer?include_prereleases&color=8B5CF6)](https://github.com/Aurora-Viewer/Aurora-Viewer/releases)
@@ -21,23 +25,23 @@ A Vulkan renderer, a clean interface, and the Second Life you already know.
 
 <sub>This software is not provided or supported by Linden Lab, the makers of Second Life.</sub>
 
-[Why Aurora](#why-aurora) · [Creator tools](#creator-tools) · [Performance](#performance) · [Features](#what-works-today) · [Roadmap](#roadmap) · [Using Aurora](#using-aurora) · [Build](#build) · [Contributing](#contributing) · [Code signing policy](https://aurora-viewer.org/code-signing/)
+[Why Tasia](#why-tasia) · [Creator tools](#creator-tools) · [Performance](#performance) · [Features](#what-works-today) · [Roadmap](#roadmap) · [Using Tasia](#using-tasia) · [Build](#build) · [Contributing](#contributing) · [Code signing policy](https://aurora-viewer.org/code-signing/)
 
 </div>
 
 **Multi-threaded from the ground up: parallel loading, ultra fast teleports, built for today's hardware with Vulkan and Rust.**  
-<img width="1920" height="1032" alt="Aurora Viewer in a Japanese garden, with the People, Controls, Places, Inventory, Performance and Conversations windows open" src="docs/screenshots/world.webp" />  
+<img width="1920" height="1032" alt="Tasia Viewer in a Japanese garden, with the People, Controls, Places, Inventory, Performance and Conversations windows open" src="docs/screenshots/world.webp" />
 
 
 **All the tools you need to experience SecondLife the way it's meant to be experienced, Photo tools, Auto Hover Height, tons of QoL !**  
-<img width="1920" height="1029" alt="Building in Aurora: the Transform panel next to a selected box, with the About Land, Region / Estate, profile and voice windows" src="docs/screenshots/build-land.webp" />  
+<img width="1920" height="1029" alt="Building in Tasia Viewer: the Transform panel next to a selected box, with the About Land, Region / Estate, profile and voice windows" src="docs/screenshots/build-land.webp" />
 
 
 **Modern UI and Legacy toggles to get the Legacy UI back on the modules you want! (if you prefer).**  
-<img width="1116" height="717" alt="The Aurora page of Preferences, with an Aurora or Legacy choice for each redesigned window" src="docs/screenshots/preferences.webp" />  
+<img width="1116" height="717" alt="The Tasia page of Preferences, with a Tasia or Legacy choice for each redesigned window" src="docs/screenshots/preferences.webp" />
 
 **New login experience with multi-avatar support.**  
-<img width="1920" height="1032" alt="The Aurora login screen under an aurora, with two avatar accounts side by side and the news" src="docs/screenshots/login.webp" />  
+<img width="1920" height="1032" alt="The Tasia Viewer login screen, with two avatar accounts side by side and the news" src="docs/screenshots/login.webp" />
 
 <details>
 <summary><b>More screenshots</b>: conversations, notifications, inventory, places, search and the resource monitor</summary>
@@ -77,7 +81,7 @@ A Vulkan renderer, a clean interface, and the Second Life you already know.
 </details>
 
 
-Aurora Viewer is a Second Life client written in Rust, with a modern GPU
+Tasia Viewer is a Second Life client written in Rust, with a modern GPU
 renderer (wgpu on Vulkan) and a clean, flat interface. It is a new codebase,
 not a fork: many of its parts are Rust ports of code from the Second Life
 viewer and the Legacy Viewer, credited file by file ([NOTICE.md](NOTICE.md)). It follows the
@@ -88,7 +92,7 @@ while rethinking the user interface.
 > testing. Some implemented features still await live-grid validation — see
 > [TASKS.md](TASKS.md).
 
-## Why Aurora
+## Why Tasia
 
 <table>
   <tr>
@@ -470,7 +474,7 @@ are planned or in progress: they are not in the viewer yet.
   like `:heart:`, and Windows Alt codes in every text field. Ctrl+Up brings
   back what you sent, per conversation.
 - **Your choice, window by window**: every redesigned window keeps its
-  Legacy layout one click away in Preferences › Aurora (bars, people,
+  Legacy layout one click away in Preferences › Tasia (bars, people,
   chat lines, inventory, places, search, About Land, Region / Estate, photos,
   controls and more).
 - **Arrange it your way**: customizable top, bottom, left and right toolbars,
@@ -565,7 +569,7 @@ are planned or in progress: they are not in the viewer yet.
   kept. On macOS it shows the new release instead
   ([details](docs/UPDATES.md)).
 
-### Only in Aurora
+### Only in Tasia
 
 - <img src="docs/readme/pill-experimental.svg" alt="Experimental" height="18" align="absmiddle"> **Immersive sound**: world sounds muffled behind walls, hills
   and inside closed boxes, heard in front, behind, above or below with
@@ -772,7 +776,7 @@ Voice is WebRTC only; Vivox is not supported.
 The detailed list of what is done, in progress and to do is in
 [TASKS.md](TASKS.md).
 
-## Using Aurora
+## Using Tasia
 
 ### Accounts and login
 
@@ -866,7 +870,7 @@ scenario is described in
 
 ### Water effects
 
-**Preferences › Aurora › Water** turns on the experimental enhanced water
+**Preferences › Tasia › Water** turns on the experimental enhanced water
 (off by default): waves, foam, wet shores, caustics, reflections, wakes,
 spray and an underwater view, each with its own switch, at the quality you
 choose. They are local visual effects: objects and avatars keep the
@@ -927,7 +931,7 @@ area are choices at the start of the bar, and the dock's joystick button
 shows a camera pad (turn, slide, a spring-loaded zoom rocker, the tilt, and
 orbit, free or first person). **L** or the AE-L button holds the automatic
 exposure, and the quick menu has a 2 s or 10 s self-timer. The photo panel anchored on the right and the
-Legacy Viewer's floater remain in Preferences › Aurora › Photo window.
+Legacy Viewer's floater remain in Preferences › Tasia › Photo window.
 
 In the panel, choose a
 destination (disk, inventory or profile feed), an aspect ratio and a
@@ -968,7 +972,7 @@ avatar stays put. Hold the right mouse button to look, use Shift to move
 faster or Ctrl to move slower, and press Escape to return. The **Controls**
 window provides camera and movement pads, saved camera positions and free
 camera controls. A classic Legacy photo layout is available in
-Preferences › Aurora.
+Preferences › Tasia.
 
 ### Gestures
 
@@ -1136,7 +1140,7 @@ Buttons, menu order, presentation and lock are shared by all accounts in the sam
 local profile. Lock prevents moving or removing commands and changing individual
 button overrides. The catalogue restores
 defaults or clears the bars. Existing per-account layouts are adopted from the
-first account used after the update. Preferences › Aurora offers glass islands
+first account used after the update. Preferences › Tasia offers glass islands
 and the classic bar layout, including where favourites appear.
 
 ### Inventory
@@ -1145,7 +1149,7 @@ Aurora's inventory opens as the usual tree. Drag its edge, or use the widen
 button in its title bar, to get the explorer: the folders move to a column,
 then a details pane, filter chips and a status bar appear. The **CMT** button
 chooses which rights each row shows: yours, the next owner's, both or none.
-Preferences › Aurora › Inventory brings back the Legacy window.
+Preferences › Tasia › Inventory brings back the Legacy window.
 
 The inventory's right-click menu offers "Move to…" for a folder, an item or a
 multiple selection. Type a name in the window's filter, choose the
@@ -1313,7 +1317,7 @@ exe before publishing; the local build also writes it to `version.txt`.
 
 | Argument | Effect |
 |---|---|
-| `--title <text>` | Names the window "Aurora Viewer <version> - <text> (Dev)" and its log file |
+| `--title <text>` | Names the window "Tasia Viewer <version> - <text> (Dev)" and its log file |
 | `--fps-limit <fps>` | Caps this instance at 1–500 fps without changing saved preferences |
 | `--vr-mode=first-person\|avatar\|flycam` | Starting camera mode when used with `--vr` |
 | `--vr` | Enters VR once the world shows, with a headset connected (Windows and Linux) |
@@ -1468,7 +1472,7 @@ Privacy. Questions about it: [contact@aurora-viewer.org](mailto:contact@aurora-v
 
 Copyright © 2026 the Aurora Viewer contributors.
 
-Aurora Viewer is free software under the
+Tasia Viewer is free software under the
 [GNU General Public License v3](LICENSE). Parts of it are ported
 from the Second Life viewer and Firestorm (originally LGPL 2.1); see
 [NOTICE.md](NOTICE.md) for details and third-party licenses.
@@ -1478,7 +1482,7 @@ takes its own name and icon, see [TRADEMARKS.md](TRADEMARKS.md). The only
 official downloads are on [aurora-viewer.org](https://aurora-viewer.org) and in
 this repository's [releases](https://github.com/Aurora-Viewer/Aurora-Viewer/releases).
 
-Aurora Viewer is not affiliated with Linden Lab or the Firestorm project.
+Tasia Viewer is not affiliated with Linden Lab or the Legacy Viewer project.
 Second Life® is a trademark of Linden Research, Inc.
 
 Experimental headset viewing: [cross-platform VR setup and limitations](docs/VR.md).

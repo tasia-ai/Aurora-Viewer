@@ -119,7 +119,10 @@ fn the_store_entries_are_the_ones_the_viewer_writes() {
     assert_eq!(mfa.0, "Aurora Viewer MFA");
     assert_eq!(password.1, format!("{AGNI}|jane resident"));
     assert_eq!(Secret::CacheKey.entry(), ("Aurora Viewer cache", "disk cache key v1".to_owned()));
-    assert_eq!(Secret::CrashReports.entry(), ("Aurora Viewer GitHub", "crash-reports".to_owned()));
+    assert_eq!(
+        Secret::CrashReports.entry(),
+        ("Tasia Viewer crash feedback", "crash-reports".to_owned())
+    );
     assert_eq!(Secret::Proxy.entry(), ("Aurora Viewer Proxy", "SOCKS5".to_owned()));
 }
 

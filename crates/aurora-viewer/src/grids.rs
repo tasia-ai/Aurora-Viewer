@@ -195,6 +195,115 @@ pub fn parse_info(address: &str, bytes: &[u8]) -> Result<Grid, Error> {
     Ok(grid)
 }
 
+/// Parse the public Tasia grid catalogue (`viewer/config/grid.xml`), an LLSD
+/// map keyed by grid authority. This is the same shape as Firestorm's
+/// `llsdhelper::parseGridList`; system grids and Linden endpoints are refused
+/// because the viewer already owns them and a remote service must not change
+/// them. Tasia defaults are never persisted: they are merged for this session
+/// only (`catalogue`).
+pub fn parse_catalog(bytes: &[u8]) -> Result<Vec<Grid>, Error> {
+    const MAX_ENTRIES: usize = 128;
+    let root = aurora_llsd::from_xml(bytes).map_err(|_| Error::Metadata)?;
+    let aurora_llsd::Llsd::Map(entries) = root else {
+        return Err(Error::Metadata);
+    };
+    let mut grids = Vec::new();
+    for (authority, info) in entries.into_iter().take(MAX_ENTRIES) {
+        let aurora_llsd::Llsd::Map(info) = info else {
+            continue;
+        };
+        let login = match info.get("loginuri") {
+            Some(aurora_llsd::Llsd::Array(values)) => values.first().and_then(llsd_text),
+            Some(value) => llsd_text(value),
+            None => None,
+        };
+        let Some(login) = login else {
+            continue;
+        };
+        let Ok(mut grid) = Grid::manual(login) else {
+            continue;
+        };
+        for (field, key) in [
+            ("gridname", "gridname"),
+            ("gridnick", "gridnick"),
+            ("gatekeeper", "gatekeeper"),
+            ("welcome", "loginpage"),
+            ("register", "register"),
+            ("password", "password"),
+            ("help", "help"),
+            ("about", "about"),
+            ("search", "search"),
+            ("profile", "web_profile_url"),
+        ] {
+            if let Some(value) = info.get(key).and_then(llsd_text) {
+                match field {
+                    "gridname" => grid.name = value.trim().to_owned(),
+                    "gridnick" => grid.nickname = value.trim().to_owned(),
+                    "gatekeeper" => grid.gatekeeper = value.to_owned(),
+                    "welcome" => grid.welcome = value.to_owned(),
+                    "register" => grid.register = value.to_owned(),
+                    "password" => grid.password = value.to_owned(),
+                    "help" => grid.help = value.to_owned(),
+                    "about" => grid.about = value.to_owned(),
+                    "search" => grid.search = value.to_owned(),
+                    "profile" => grid.profile = value.to_owned(),
+                    _ => {}
+                }
+            }
+        }
+        if grid.profile.is_empty()
+            && let Some(value) = info.get("profileuri")
+            && !value.is_undef()
+        {
+            grid.profile = llsd_text(value).unwrap_or_default().to_owned();
+        }
+        // helperuri and economy are two names for the same helper base.
+        if grid.helper.is_empty() {
+            for key in ["helperuri", "economy"] {
+                if let Some(value) = info.get(key)
+                    && !value.is_undef()
+                    && let Some(text) = llsd_text(value)
+                {
+                    grid.helper = text.to_owned();
+                    break;
+                }
+            }
+        }
+        if info.get("system_grid").is_some_and(|value| !value.is_undef()) || protected(&grid.login) {
+            continue;
+        }
+        if !authority.trim().is_empty() && grid.name.is_empty() {
+            grid.name = authority;
+        }
+        if grid.validate().is_ok() {
+            grids.push(grid);
+        }
+    }
+    grids.sort_by_key(|grid| crate::natural_order::key(&grid.name));
+    grids.dedup_by(|a, b| service(&a.login).ok() == service(&b.login).ok());
+    Ok(grids)
+}
+
+fn llsd_text(value: &aurora_llsd::Llsd) -> Option<&str> {
+    match value {
+        aurora_llsd::Llsd::String(value) | aurora_llsd::Llsd::Uri(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// Session-only defaults: saved grids of the same login endpoint win, so a
+/// user's edited copy is not replaced on every start.
+pub fn catalogue(defaults: &[Grid], saved: &[Grid]) -> Vec<Grid> {
+    let mut grids = defaults.to_vec();
+    for grid in saved {
+        let login = service(&grid.login).ok();
+        grids.retain(|candidate| service(&candidate.login).ok() != login);
+        grids.push(grid.clone());
+    }
+    grids.sort_by_key(|grid| crate::natural_order::key(&grid.name));
+    grids
+}
+
 pub async fn discover(address: &str) -> Result<Grid, Error> {
     let grid = Grid::manual(address)?;
     let client = aurora_proxy::http_client(|b| {
@@ -405,6 +514,18 @@ pub fn target(grid: &str, region: &str) -> String {
 /// visited one: the login grid's own links then go back through its
 /// gatekeeper.
 pub fn resolve(settings: &Settings, extras: Option<&OpenSimExtras>, destination: &str) -> Result<String, Error> {
+    resolve_with_catalogue(settings, crate::tasia_public_config::grids(), extras, destination)
+}
+
+/// The catalogue is a parameter so the pure Hypergrid rule can be tested
+/// without the process-wide runtime snapshot. Tasia defaults are not saved in
+/// settings, but their gatekeepers still apply to links that target them.
+pub fn resolve_with_catalogue(
+    settings: &Settings,
+    defaults: &[Grid],
+    extras: Option<&OpenSimExtras>,
+    destination: &str,
+) -> Result<String, Error> {
     let Some(location) = crate::slurl::parse_hypergrid(destination) else {
         if destination.to_ascii_lowercase().starts_with("hop://") || destination.to_ascii_lowercase().starts_with("x-grid-location-info://")
         {
@@ -416,11 +537,28 @@ pub fn resolve(settings: &Settings, extras: Option<&OpenSimExtras>, destination:
     if settings.grid != GridChoice::Custom {
         return Err(Error::CrossGrid);
     }
-    let same_grid = current(settings, extras).is_some_and(|here| same_grid(settings, &here, target_authority));
+    let grids = catalogue(defaults, &settings.grids);
+    let current_login = service(&settings.custom_login_uri).ok();
+    let selected = grids.iter().find(|grid| service(&grid.login).ok() == current_login);
+    let here = current(settings, extras);
+    let grid_address = |grid: &Grid, address: &str| {
+        [&grid.service, &grid.login, &grid.gatekeeper]
+            .into_iter()
+            .any(|candidate| authority(candidate).as_deref() == Some(address))
+    };
+    // A public default is "this grid" only while the agent is actually on it:
+    // while visiting another grid, a link back to the login grid's login URI
+    // or discovery service must go through its gatekeeper, not be treated as
+    // a local region.
+    let same_grid = here.as_deref().is_some_and(|here| same_grid(settings, here, target_authority))
+        || here
+            .as_deref()
+            .zip(selected)
+            .is_some_and(|(here, grid)| grid_address(grid, here) && grid_address(grid, target_authority));
     if same_grid {
         return Ok(location.region);
     }
-    let other = settings.grids.iter().find(|grid| {
+    let other = grids.iter().find(|grid| {
         authority(&grid.service).as_deref() == Some(target_authority)
             || authority(&grid.login).as_deref() == Some(target_authority)
             || authority(&grid.gatekeeper).as_deref() == Some(target_authority)
@@ -804,5 +942,72 @@ mod tests {
             assert_eq!(runtime.block_on(discover(&address)).map(|grid| grid.name), result);
             thread.join().expect("server");
         }
+    }
+
+    #[test]
+    fn public_catalog_accepts_only_non_system_grids() {
+        let xml = br#"<?xml version="1.0"?><llsd><map>
+        <key>grid.example:8002</key><map>
+          <key>gridname</key><string>Example Grid</string>
+          <key>gridnick</key><string>example</string>
+          <key>loginuri</key><array><string>https://grid.example:8002/</string></array>
+          <key>gatekeeper</key><string>grid.example:8002</string>
+          <key>loginpage</key><string>https://grid.example/welcome</string>
+          <key>helperuri</key><string>https://grid.example/helpers/</string>
+          <key>web_profile_url</key><string>https://grid.example/profile/[AGENT_NAME]</string>
+        </map>
+        <key>system.example</key><map>
+          <key>gridname</key><string>System</string>
+          <key>system_grid</key><integer>1</integer>
+          <key>loginuri</key><string>https://system.example/</string>
+        </map>
+        <key>util.agni.lindenlab.com</key><map>
+          <key>gridname</key><string>Second Life</string>
+          <key>loginuri</key><string>https://login.agni.lindenlab.com/cgi-bin/login.cgi</string>
+        </map>
+        </map></llsd>"#;
+        let grids = parse_catalog(xml).expect("catalogue");
+        assert_eq!(grids.len(), 1, "system and Linden grids are owned by the viewer");
+        let grid = &grids[0];
+        assert_eq!(grid.name, "Example Grid");
+        assert_eq!(grid.nickname, "example");
+        assert_eq!(grid.login, "https://grid.example:8002/");
+        assert_eq!(grid.gatekeeper, "http://grid.example:8002");
+        assert_eq!(grid.welcome, "https://grid.example/welcome");
+        assert_eq!(grid.helper_page().as_deref(), Some("https://grid.example/helpers/"));
+        assert_eq!(grid.profile, "https://grid.example/profile/[AGENT_NAME]");
+        assert!(parse_catalog(b"<llsd><array/></llsd>").is_err());
+    }
+
+    #[test]
+    fn catalogue_defaults_keep_the_saved_copy_of_one_login_endpoint() {
+        let mut default = Grid::manual("https://grid.example:8002").expect("default");
+        default.name = "Default".into();
+        let mut saved = default.clone();
+        saved.name = "Mine".into();
+        let merged = catalogue(&[default], &[saved]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].name, "Mine");
+    }
+
+    #[test]
+    fn hypergrid_resolution_uses_unsaved_default_grid_gatekeepers() {
+        let mut settings = Settings {
+            grid: GridChoice::Custom,
+            custom_login_uri: "https://home.example:8002/".into(),
+            ..Default::default()
+        };
+        let mut default = Grid::manual("http://remote.example:8002").expect("default grid");
+        default.gatekeeper = "http://gate.example:8003".into();
+        assert_eq!(
+            resolve_with_catalogue(&settings, &[default.clone()], None, "hop://remote.example:8002/My%20Region"),
+            Ok("gate.example:8003:My Region".into())
+        );
+        // On that unsaved grid its own gatekeeper link stays local.
+        settings.custom_login_uri = default.login.clone();
+        assert_eq!(
+            resolve_with_catalogue(&settings, &[default], None, "hop://gate.example:8003/My%20Region"),
+            Ok("My Region".into())
+        );
     }
 }

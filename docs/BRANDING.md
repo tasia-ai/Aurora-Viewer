@@ -1,8 +1,8 @@
-# Aurora Viewer branding and interface
+# Tasia Viewer branding and interface
 
-The Aurora interface is **clean, modern and slightly glassy**: dark, calm
-surfaces, a single strong accent colour (violet), readable text, crisp and
-consistent icons. Every screen must look polished and finished.
+Tasia Viewer uses the Aurora theme: clean, modern and slightly glassy, with
+dark calm surfaces, a single strong accent colour (violet), readable text,
+crisp and consistent icons. Every screen must look polished and finished.
 
 ## Palette
 
@@ -90,14 +90,14 @@ dragging a handle switch to `violet_light`, like any selection.
   world): a new menu has nothing to do to get it.
   Gradients are reserved for brand elements (login background, auroras,
   fill of the progress bar).
-- **Preferences › Aurora.** The page of what Aurora does differently from
+- **Preferences › Tasia.** The page of what Aurora does differently from
   the Legacy Viewer carries the brand in two places only: its entry in the
   category list (edge mark and name in the aurora gradient, from `success`
   through `teal`, `indigo_light` and `violet_light` to `rose`) and the head
   of the page (the aurora over the `navy` sky, a hairline of the same
   gradient along its bottom edge). The settings below keep the cards and
   controls of the other pages; the choices between Aurora's look and
-  the Legacy Viewer's are a `widgets::segmented` track, Aurora's segment lit in the
+  the Legacy Viewer's are a `widgets::segmented` track, Tasia's segment lit in the
   accent and the Legacy Viewer's in `raised`. It is not a precedent for the other
   pages (human's choice, 2026-10-14).
 - **Login screen.** It is the viewer's showcase. The window blur only
@@ -299,7 +299,8 @@ Files in [`assets/branding/`](../assets/branding/):
 
 | File | Use |
 |---|---|
-| `aurora-logo.svg` / `.png` (720 px) | full logo in colour, transparent background: README, window icon, login and loading screens, About, system notifications (`LOGO_PNG` of `app.rs`), the Linux desktop icon (`aurora-viewer.svg` of the archive) |
+| `tasia-logo.png` | Tasia wordmark used by the login and loading screens, About, system notifications (`LOGO_PNG` of `app.rs`) and the Linux desktop icon |
+| `aurora-logo.svg` / `.png` (720 px) | upstream full logo in colour, transparent background: kept for the repository's Aurora assets and the other icon variants |
 | `aurora-logo-white.svg` / `.png` (4096 px) | white silhouette: the Aurora menu button of the toolbars (tinted with the palette), monochrome uses on a dark background |
 | `aurora-logo-black.svg` / `.png` (4096 px) | black silhouette: monochrome uses on a light background |
 | `aurora-logo-purple.png` / `aurora-logo-teal.png` (4096 px) | silhouette in violet or in turquoise |

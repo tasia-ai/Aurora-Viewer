@@ -23,6 +23,8 @@ pub enum Place {
     Inventory(Uuid),
     Profile,
     Email,
+    /// A TasiaFeed post, with its validated public URL.
+    TasiaFeed(String),
     Flickr(String),
 }
 
@@ -225,7 +227,7 @@ pub fn deletion(photo: &Photo) -> Deletion {
                     d.trash.push(*id);
                 }
             }
-            Place::Profile | Place::Email | Place::Flickr(_) => d.sent = true,
+            Place::Profile | Place::Email | Place::TasiaFeed(_) | Place::Flickr(_) => d.sent = true,
         }
     }
     d

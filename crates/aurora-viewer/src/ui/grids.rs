@@ -25,7 +25,11 @@ pub fn request_open(ctx: &Context) {
 }
 
 /// Shared by the old login form and the account cards, retaining a manually typed URI.
-pub fn selector(ui: &mut egui::Ui, catalogue: &[Grid], uri: &mut String) {
+pub fn selector(ui: &mut egui::Ui, saved: &[Grid], uri: &mut String) {
+    // Tasia's public catalogue is a session default, not a settings write:
+    // saved grids of the same endpoint override it.
+    let catalogue = grids::catalogue(crate::tasia_public_config::grids(), saved);
+    let catalogue = catalogue.as_slice();
     let selected_uri = grids::service(uri).ok();
     let selected = match crate::login_accounts::grid(uri) {
         crate::settings::GridChoice::SecondLife => "Second Life",

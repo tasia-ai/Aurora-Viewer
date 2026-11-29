@@ -131,17 +131,17 @@ pub struct Settings {
 /// A key that is no key: empty, or not made of URL-safe characters.
 fn usable(key: &str) -> Option<String> {
     let key = key.trim();
-    (!key.is_empty() && key.len() <= 128 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-        .then(|| key.to_owned())
+    (!key.is_empty() && key.len() <= 256 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.~_".contains(&b))).then(|| key.to_owned())
 }
 
 impl Settings {
-    /// The user's key of `provider`.
+    /// The user's key of `provider`, then the public runtime config's key.
     pub fn key(&self, provider: Provider) -> Option<String> {
         usable(match provider {
             Provider::Giphy => &self.giphy_key,
             Provider::Klipy => &self.klipy_key,
         })
+        .or_else(|| crate::tasia_public_config::remote_gif_key(provider).and_then(|key| usable(&key)))
     }
 
     /// The services with a key, in the tabs' order.
@@ -149,9 +149,17 @@ impl Settings {
         Provider::ALL.into_iter().filter(|p| self.key(*p).is_some()).collect()
     }
 
-    /// The GIF button shows: turned on, and a service has a key.
+    /// The GIF button shows when the user turned it on, or when a public
+    /// runtime key exists and the user did not hide it.
     pub fn usable(&self) -> bool {
-        self.show_button && !self.providers().is_empty()
+        let remote_default = !self.hidden_by_user
+            && Provider::ALL.iter().any(|provider| {
+                crate::tasia_public_config::remote_gif_key(*provider)
+                    .as_deref()
+                    .and_then(usable)
+                    .is_some()
+            });
+        (self.show_button || remote_default) && !self.providers().is_empty()
     }
 
     /// A key was typed: a usable one shows the button, unless the user hid

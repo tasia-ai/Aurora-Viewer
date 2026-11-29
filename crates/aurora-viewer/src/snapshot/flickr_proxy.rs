@@ -114,13 +114,14 @@ fn endpoint(path: &str) -> Result<reqwest::Url, Error> {
     if !matches!(path, "connect" | "status" | "account" | "disconnect" | "upload") {
         return Err(Error::NotConfigured);
     }
-    let url = reqwest::Url::parse(&format!("{BASE}/{path}")).map_err(|_| Error::NotConfigured)?;
-    ensure_trusted_base(&url)?;
+    let base = crate::tasia_public_config::flickr_proxy_base();
+    let url = reqwest::Url::parse(&format!("{base}/{path}")).map_err(|_| Error::NotConfigured)?;
+    ensure_trusted_base(&url, &base)?;
     Ok(url)
 }
 
-fn ensure_trusted_base(url: &reqwest::Url) -> Result<(), Error> {
-    let trusted = reqwest::Url::parse(BASE).map_err(|_| Error::NotConfigured)?;
+fn ensure_trusted_base(url: &reqwest::Url, base: &str) -> Result<(), Error> {
+    let trusted = reqwest::Url::parse(base).map_err(|_| Error::NotConfigured)?;
     let ok = url.scheme() == "https"
         && url.host_str() == trusted.host_str()
         && url.port_or_known_default() == Some(443)
@@ -347,8 +348,9 @@ pub async fn upload(http: &reqwest::Client, avatar: &str, token: &str, jpeg: Vec
     let _ = http;
     let avatar = Uuid::parse_str(avatar.trim()).map_err(|_| Error::NotConfigured)?;
     let token = parse_public_token(token).ok_or(Error::MissingToken)?;
+    let base = crate::tasia_public_config::flickr_proxy_base();
     let url = upload_with_base(
-        BASE,
+        &base,
         &token,
         avatar,
         jpeg,
@@ -361,7 +363,7 @@ pub async fn upload(http: &reqwest::Client, avatar: &str, token: &str, jpeg: Vec
         },
     )
     .await?;
-    let account = account_at_base(BASE, &token, avatar).await.ok().flatten().map(|a| a.username);
+    let account = account_at_base(&base, &token, avatar).await.ok().flatten().map(|a| a.username);
     Ok(UploadResult { photo_url: url, account })
 }
 
@@ -369,10 +371,11 @@ pub async fn connect(http: &reqwest::Client, avatar: &str, token: &str) -> Resul
     let _ = http;
     let avatar = Uuid::parse_str(avatar.trim()).map_err(|_| Error::NotConfigured)?;
     let token = parse_public_token(token).ok_or(Error::MissingToken)?;
-    if let Some(account) = account_at_base(BASE, &token, avatar).await? {
+    let base = crate::tasia_public_config::flickr_proxy_base();
+    if let Some(account) = account_at_base(&base, &token, avatar).await? {
         return Ok(ConnectOutcome::Connected { account: account.username });
     }
-    let (request_id, url) = connect_url(BASE, &token, avatar).await?;
+    let (request_id, url) = connect_url(&base, &token, avatar).await?;
     let url = validated_photo_url(&url)?;
     Ok(ConnectOutcome::Authorization { request_id, url })
 }
@@ -381,19 +384,26 @@ pub async fn status(http: &reqwest::Client, avatar: &str, token: &str) -> Result
     let _ = http;
     let avatar = Uuid::parse_str(avatar.trim()).map_err(|_| Error::NotConfigured)?;
     let token = parse_public_token(token).ok_or(Error::MissingToken)?;
-    Ok(account_at_base(BASE, &token, avatar).await?.map(|a| a.username))
+    let base = crate::tasia_public_config::flickr_proxy_base();
+    Ok(account_at_base(&base, &token, avatar).await?.map(|a| a.username))
 }
 
 pub async fn disconnect(http: &reqwest::Client, avatar: &str, token: &str) -> Result<(), Error> {
     let _ = http;
     let avatar = Uuid::parse_str(avatar.trim()).map_err(|_| Error::NotConfigured)?;
     let token = parse_public_token(token).ok_or(Error::MissingToken)?;
-    disconnect_base(BASE, &token, avatar).await
+    let base = crate::tasia_public_config::flickr_proxy_base();
+    disconnect_base(&base, &token, avatar).await
 }
 
 fn ensure_base(base: &str) -> Result<(), Error> {
     let base = base.trim().trim_end_matches('/');
-    if base == BASE { Ok(()) } else { Err(Error::NotConfigured) }
+    let configured = crate::tasia_public_config::flickr_proxy_base();
+    if base == configured.trim_end_matches('/') {
+        Ok(())
+    } else {
+        Err(Error::NotConfigured)
+    }
 }
 
 fn clean_metadata_field(value: &str, max: usize) -> String {

@@ -196,6 +196,11 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
+| `TASIA_PUBLIC_CONFIG_DISABLE=1` | Skips the public Tasia autoconfiguration fetches for this launch |
+| `TASIA_PUBLIC_CONFIG_PATH=<file>` | Reads a local public configuration JSON instead of fetching it |
+| `TASIA_PUBLIC_CONFIG_URL=<url>` | Overrides the public configuration URL (trusted host only) |
+| `TASIA_VIEWER_API_TOKEN=<token>` | Runtime Bearer token for the public `apikeys.php` document; never stored |
+| `TASIA_FEEDBACK_URL=<url>`, `TASIA_FEEDBACK_TOKEN=<token>` | Runtime overrides for the feedback form |
 
 `AURORA_DEMO_AVATAR_RENDER_SETTINGS=1` opens World > Avatar render settings
 with one nearby Always entry and two distant Never / Always entries.
@@ -466,6 +471,16 @@ not remembered for the next launch. The actual size is at the start of the
 values are brought back into 10–500 fps, an invalid value is ignored). The lower cap in
 the background still applies outside screenshots.
 
+**Tasia public autoconfiguration.** At normal startup the viewer fetches the
+bounded public documents from `api.tasiaviewer.work` once: profile marks, grid
+catalogue, welcome, news and, when `TASIA_VIEWER_API_TOKEN` is supplied, the
+rotatable client keys in `apikeys.php`. Every document is optional; an
+unavailable or oversized document only logs a warning. `TASIA_PUBLIC_CONFIG_DISABLE=1`
+keeps the launch entirely offline, and `TASIA_PUBLIC_CONFIG_PATH` reads a local
+public JSON instead. Demo mode never fetches: use `AURORA_DEMO_TASIA_WELCOME`
+and `AURORA_DEMO_TASIA_NEWS` below for the login news panel. No token is
+written to settings, logs or sources.
+
 ## Screenshots
 
 | Variable | Effect |
@@ -481,12 +496,13 @@ the background still applies outside screenshots.
 | `AURORA_DEMO_XR_WORLD=1` | Sends the native demo world to OpenXR for a short stereo test |
 | `AURORA_DEMO_VR_CLOSED=<frame>` | As if the VR software (SteamVR) closed at that frame: the renderer is made again without it |
 | `AURORA_CAPTURE_LAYOUT=1` | The screenshot reloads the saved layout (`ui_layout.ron`) |
-| `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile, sent by e-mail, or uploaded to Flickr through the demo/proxy mock; the photo quality on a card short of video memory |
+| `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile or TasiaFeed, sent by e-mail, or uploaded to Flickr through the demo/proxy mock; the photo quality on a card short of video memory |
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `TASIA_FLICKR_PUBLIC_TOKEN=<token>` | Enables the Flickr snapshot destination through the trusted Tasia proxy; never stored in settings |
 | `AURORA_DEMO_TASIA_WELCOME=<text>` | In demo mode only, injects bounded public-config welcome text into the login news panel |
+| `AURORA_DEMO_TASIA_NEWS=<text>` | In demo mode only, injects bounded public-config news text into the login news panel |
 | `AURORA_DEMO_FREEZE_WORLD=1` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
 | `AURORA_DEMO_PHOTO_ROLL=<n>[:quick][:delete][:send][:upload][:item][:mail][:apply][:applied][:moved][:toolbar][:apart]` | The photo reel filled with `n` photos, then its quick view, a deletion asked, a photo sent again (inventory, e-mail), applied to the profile, the tray moved or the toolbar's Photo roll |
@@ -840,15 +856,22 @@ message filled in, and sends the photo at `AURORA_DEMO_SNAPSHOT_FRAME`: the
 JPEG is encoded (log `photo: postcard of <n> bytes`), nothing leaves the PC
 and the window says "E-mail sent!"; `postcard-fail` answers as a server
 refusing a photo too big.
+`tasia-feed` opens the window on the TasiaFeed destination with a title and
+description, and posts the photo at `AURORA_DEMO_SNAPSHOT_FRAME` through the
+offline mock: the window offers "Open TasiaFeed post" with the validated
+`tasiaviewer.work` demo URL, and no request leaves the PC. `tasia-feed-fail`
+exercises the same path but returns a service refusal, leaving the
+destination available with an error message.
 `flickr` opens the window on the Flickr destination and posts the photo at
 `AURORA_DEMO_SNAPSHOT_FRAME` through the local demo mock (no network): the
 window shows the connected demo account, then "Open on Flickr" with a
 validated `flickr.com` photo URL. `flickr-fail` exercises the same mock path
 but returns a failure, leaving the destination available with an error
 message.
-`AURORA_DEMO_TASIA_WELCOME` uses the public manifest's own bounded parser and
-shows the text beside the login news without replacing the news or touching
-the network; a blank or control-character-only value is ignored.
+`AURORA_DEMO_TASIA_WELCOME` and `AURORA_DEMO_TASIA_NEWS` use the public
+manifest's own bounded parser and show the text beside the login news without
+replacing the news or touching the network; a blank or control-character-only
+value is ignored.
 `dof` opens the window with its depth of field on (f/1.4, focused by hand
 at 3.3 m, the own avatar), `full-dof` the full-frame view with the aperture
 in its strip: the view, the preview and the photos are blurred, while

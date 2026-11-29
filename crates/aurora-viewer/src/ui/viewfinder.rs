@@ -405,8 +405,9 @@ fn next_destination(d: Destination, pano: bool) -> Destination {
         Destination::Inventory if pano => Destination::Disk,
         Destination::Inventory => Destination::Profile,
         Destination::Profile => Destination::Email,
-        // a postcard/Flickr needs details in the panel
-        Destination::Email | Destination::Flickr => Destination::Disk,
+        Destination::Email => Destination::TasiaFeed,
+        // a postcard/TasiaFeed/Flickr needs details in the panel
+        Destination::TasiaFeed | Destination::Flickr => Destination::Disk,
     }
 }
 
@@ -451,6 +452,11 @@ fn next_size(s: &mut Settings, destination: Destination, pano: bool) {
             let i = all.iter().position(|r| *r == s.postcard_size).unwrap_or(0);
             s.postcard_size = all[(i + 1) % all.len()];
         }
+        Destination::TasiaFeed => {
+            let all = crate::snapshot::profile::ProfileSize::ALL;
+            let i = all.iter().position(|r| *r == s.profile_size).unwrap_or(0);
+            s.profile_size = all[(i + 1) % all.len()];
+        }
         Destination::Flickr => {
             let all = crate::snapshot::profile::ProfileSize::ALL;
             let i = all.iter().position(|r| *r == s.profile_size).unwrap_or(0);
@@ -479,6 +485,7 @@ fn destination_label(d: Destination) -> &'static str {
         Destination::Inventory => aurora_i18n::tr!("photo-destination-inventory"),
         Destination::Profile => aurora_i18n::tr!("photo-destination-profile"),
         Destination::Email => aurora_i18n::tr!("photo-destination-email"),
+        Destination::TasiaFeed => aurora_i18n::tr!("photo-destination-tasia-feed"),
         Destination::Flickr => aurora_i18n::tr!("photo-destination-flickr"),
     }
 }
@@ -841,6 +848,10 @@ impl Viewfinder {
                             dot(ui, p);
                         }
                         Destination::Email => {
+                            text_button(ui, p, FileFormat::Jpeg.label(), font.clone(), p.ink, "");
+                            dot(ui, p);
+                        }
+                        Destination::TasiaFeed => {
                             text_button(ui, p, FileFormat::Jpeg.label(), font.clone(), p.ink, "");
                             dot(ui, p);
                         }
@@ -2391,7 +2402,7 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
             .inventory_size
             .side()
             .map_or_else(|| aurora_i18n::tr!("photo-resolution-window").to_owned(), |v| v.to_string()),
-        Destination::Profile | Destination::Email | Destination::Flickr => {
+        Destination::Profile | Destination::Email | Destination::TasiaFeed | Destination::Flickr => {
             let (w, h) = f.photo;
             format!("{w} × {h}")
         }

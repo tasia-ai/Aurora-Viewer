@@ -5,9 +5,9 @@ This is a draft pre-release. It is not stable until the human completes grid, GP
 ## Validation gates still open
 
 - Human validation is pending after the earlier `its not good yet but i need go sleep we will test again tomorrow` verdict. No grid login or logout was performed by the agent.
-- English-forced `check.ps1` is green after the gesture-harness fix and all later wiring (`10953 passed; 0 failed; 22 ignored`). Twelve demo captures and checksums are current; human visual acceptance is pending.
+- English-forced `check.ps1` is green after the gesture-harness fix and all later wiring (`10962 passed; 0 failed; 22 ignored`). The demo capture set and checksums are current; human visual acceptance is pending.
 - Grid-only checks remain for the human: login/logout, Hypergrid travel, OpenSim bakes, inventory operations, tip replies and real QUIC advertisement/fallback with the user's disable switch.
-- Proxy-only checks remain for the human: Flickr connect/status/disconnect/upload with the approved public token, strict URL opening, and bounded login welcome text beside the news.
+- Proxy-only checks remain for the human: Flickr connect/status/disconnect/upload with the approved public token, strict URL opening, TasiaFeed upload, GIF fallback with a live runtime key, and bounded welcome/news text on the login panel.
 - Rendering checks remain for the human on NVIDIA and AMD hardware after the world map and accepted render patches.
 - Multiscreen detach/reattach and monitor-disconnect recovery must be checked on the human's monitor layout.
 
@@ -32,8 +32,8 @@ They passed under the normal machine locale. The cause was in the test harness: 
 
 ## Deferred Tasia work
 
-- Tasia's startup splash override and host-side OpenSim bakes are not ported. Aurora's OpenSim parity and Admin Mode are already in the base and are preserved; only those Tasia-specific patches are deferred. Optional QUIC, tip thank-you replies, clipboard image import and MP3-to-Vorbis import are implemented locally and pending human validation. Sources and status are recorded in `TASIA_FEATURE_MATRIX.md`.
-- Snapshot social upload is implemented as a proxy-only Flickr path with a public runtime token; the unmerged WIP's direct OAuth, Primfeed and custom-endpoint paths were not used.
+- Tasia's startup splash override and host-side OpenSim bakes are not ported. Aurora's OpenSim parity and Admin Mode are already in the base and are preserved; only those Tasia-specific patches are deferred. Optional QUIC, tip thank-you replies, clipboard image import, MP3-to-Vorbis import, public autoconfiguration and the grid catalogue are implemented locally and pending human validation. Sources and status are recorded in `TASIA_FEATURE_MATRIX.md`.
+- Snapshot social upload is implemented as a TasiaFeed destination plus a proxy-only Flickr path with a public runtime token; the unmerged WIP's direct OAuth, Primfeed and custom-endpoint paths were not used. `apikeys.php` is fetched only with `TASIA_VIEWER_API_TOKEN` and no compiled token was restored.
 - The isolated browser process for Tasia Chat handoff remains outside this release.
 
 ## Extension platform POC

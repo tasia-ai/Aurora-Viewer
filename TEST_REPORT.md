@@ -15,7 +15,7 @@ Target locale: **English only**. French, Japanese and Polish catalogues are kept
 | Run | Command | Result | Evidence |
 |---|---|---|---|
 | Final integrated suite, machine locale | `./scripts/check.ps1` | **Red in tests only**: scripts parse, shell hook, task cleanup, `cargo fmt --check` and strict workspace/all-target Clippy passed; `10903 passed; 28 failed; 22 ignored`; `CHECK_EXIT=1`; `FAILED: Tests` | `.scratch/integration/check-final.log` |
-| Final integrated suite, English forced | `./scripts/check.ps1` with `system_language()` temporarily forced to `en`, then reverted | **Green**: scripts, shell hook, task cleanup, formatting and strict workspace/all-target Clippy passed; `10953 passed; 0 failed; 22 ignored`; `CHECK_EN_EXIT=0` | `.scratch/integration/check-final-en6.log` |
+| Final integrated suite, English forced | `./scripts/check.ps1` with `system_language()` temporarily forced to `en`, then reverted | **Green**: scripts, shell hook, task cleanup, formatting and strict workspace/all-target Clippy passed; `10962 passed; 0 failed; 22 ignored`; `CHECK_EN_EXIT=0` | `.scratch/integration/check-final-en9.log` |
 | Focused gesture suite after harness fix | `cargo test --workspace --locked ui::layout::gesture -- --nocapture` | Passed: `17 passed; 0 failed; 0 ignored; 10936 filtered out` | shell output after commit `ec4b10940` |
 | Earlier English-forced gesture failure | old harness without `.stays_inside()` | Two synthetic layout tests failed; fixed by keeping the dragged floater inside the viewport | `.scratch/integration/gesture-en-*.log` |
 | Tip thank-you replies | focused workspace test after commit `c922b6c39` | Passed | shell output after the tip commit |
@@ -24,6 +24,8 @@ Target locale: **English only**. French, Japanese and Polish catalogues are kept
 | Extension trust core | `cargo test -p aurora-extension-runtime --lib --locked` | Passed: `54 passed; 0 failed` | shell output after trust wiring |
 | Workspace compile after extension fixes | `cargo check --workspace --all-targets --offline` | Passed | `.scratch/integration/integration-check.log` |
 | Welcome and proxy-only Flickr wiring | focused `snapshot::flickr_proxy`, `flickr_demo_modes_are_bounded_and_off_by_default` and workspace `flickr` filters | Passed after the strict bounded-input fix: `12 passed; 0 failed`; demo success and failure captures added | `.scratch/integration/flickr-test-rerun.log` |
+| Tasia public autoconfiguration | `cargo test --workspace --locked public_config`, `profile_mark`, `grids::tests` | Passed: bounded `config.json`, `grid.xml`, welcome/news and runtime-token `apikeys.php` parsing; grid catalogue rejects system grids, protected endpoints and credentials; Hypergrid links use unsaved gatekeepers | shell output during the integration |
+| TasiaFeed snapshot upload | focused workspace `tasia_feed` and snapshot destination tests | Passed: bounded upload, endpoint/post URL validation, destination wiring and stale-state clears | shell output during the integration |
 | Strict workspace compile/lint after all wiring | `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` | Passed; `CLIPPY_EXIT=0` | `.scratch/integration/final-clippy.log` |
 | Cinematic world map, earlier feature validation | `cargo test --workspace worldmap`, `catalogue`, `theme_guard`, `planet_shader_is_valid` | Passed: 92 + 34 + 5 + 1 tests | previous world-map scratch logs |
 | Proxy-rule regression | strict workspace/all-target Clippy after commit `9946652d6` | Passed | shell output after the proxy fix |
@@ -44,12 +46,12 @@ The two earlier English-forced gesture failures were harness defects, not layout
 
 ## Demo scenarios and captures
 
-Twelve final captures were regenerated in demo mode under `.scratch/captures/integration/`: `classic-2d`, `planet`, `live-islands`, `visit`, `planet-legacy`, `outside`, `extensions`, `group-chat`, `login`, `login-welcome`, `snapshot-flickr` and `snapshot-flickr-fail`. All are valid 958 × 1000 PNGs; every run logged its capture frame and no run logged an error or panic. The agent running this integration could not view image pixels, so visual acceptance remains with the human. Group-chat texture permission behavior is covered by unit tests in `ui/chat.rs`; the capture shows the group conversation shell rather than a synthetic texture message.
+The capture list was regenerated in demo mode under `.scratch/captures/integration/`: `classic-2d`, `planet`, `live-islands`, `visit`, `planet-legacy`, `outside`, `extensions`, `group-chat`, `login`, `login-news`, `grids`, `snapshot-tasia-feed`, `snapshot-tasia-feed-fail`, `snapshot-flickr` and `snapshot-flickr-fail`. Every run logged its capture frame and no run logged an error or panic. The new scenarios cover the login welcome/news panel, the public grid manager and both TasiaFeed outcomes without contacting the live service. Visual acceptance remains with the human. Group-chat texture permission behavior is covered by unit tests in `ui/chat.rs`; the capture shows the group conversation shell rather than a synthetic texture message.
 
 ## Artifacts
 
-`artifacts/` is regenerated from the final committed HEAD: one source archive `tasia-viewer-0.9.14.1-source-<short-commit>.zip`, twelve captures under `captures/`, and `SHA256SUMS.txt`. The archive is built with `git archive`, and every checksum is verified after generation. `.cargo/` is untracked and excluded.
+`artifacts/` is regenerated from the final committed HEAD: one source archive `tasia-viewer-0.9.14.1-source-<short-commit>.zip`, the capture set under `captures/`, and `SHA256SUMS.txt`. The archive is built with `git archive`, and every checksum is verified after generation. `.cargo/` is untracked and excluded.
 
 ## Human validation
 
-Pending. The human must perform login/logout, Hypergrid travel, OpenSim bakes, NVIDIA/AMD rendering checks, final cinematic world-map acceptance and multiscreen monitor-change recovery. The agent never logs in or handles grid credentials.
+Pending. The human must perform login/logout, Hypergrid travel, OpenSim bakes, NVIDIA/AMD rendering checks, final cinematic world-map acceptance, multiscreen monitor-change recovery, public autoconfiguration with the approved runtime token, TasiaFeed upload, Flickr proxy-token exchange and the GIF fallback against the live provider. The agent never logs in or handles grid credentials.

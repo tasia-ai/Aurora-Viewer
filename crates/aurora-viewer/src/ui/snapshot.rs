@@ -43,6 +43,11 @@ pub struct SnapshotUi {
     pub destination: Destination,
     /// The caption of a profile post (not kept, like Firestorm's editor).
     pub caption: String,
+    /// TasiaFeed post details (not persisted).
+    pub tasia_feed_title: String,
+    pub tasia_feed_description: String,
+    pub tasia_feed_visibility: usize,
+    pub tasia_feed_maturity: usize,
     /// The e-mail of a postcard (not kept either).
     pub postcard: PostcardForm,
     /// The quick light, for the photo only (never saved), set in the
@@ -91,7 +96,10 @@ impl SnapshotUi {
         let mut released = false;
         if on {
             released = std::mem::take(&mut self.freeze);
-            if matches!(self.destination, Destination::Profile | Destination::Email | Destination::Flickr) {
+            if matches!(
+                self.destination,
+                Destination::Profile | Destination::Email | Destination::TasiaFeed | Destination::Flickr
+            ) {
                 self.pano_restore = Some(self.destination);
                 self.destination = Destination::Disk;
             }
@@ -112,6 +120,8 @@ pub enum Destination {
     Profile,
     /// A postcard (LLPanelSnapshotPostcard).
     Email,
+    /// TasiaFeed (Tasia Viewer 2026's snapshot feed).
+    TasiaFeed,
     /// Flickr through the viewer's trusted proxy (no direct Flickr credentials).
     Flickr,
 }
@@ -147,6 +157,13 @@ pub struct ProfileView {
     pub connected: bool,
     /// The web profile knows who we are (the login's OpenID cookie came).
     pub ready: bool,
+    pub size: (u32, u32),
+}
+
+/// A photo for TasiaFeed.
+pub struct TasiaFeedView {
+    /// Logged in (or in demo).
+    pub connected: bool,
     pub size: (u32, u32),
 }
 
@@ -211,6 +228,10 @@ pub struct View<'a> {
     pub profile_posted: bool,
     /// The destination is a postcard.
     pub email: Option<EmailView>,
+    /// The destination is TasiaFeed.
+    pub tasia_feed: Option<TasiaFeedView>,
+    /// The validated URL of a successful TasiaFeed post ("Open").
+    pub tasia_feed_url: Option<&'a str>,
     /// The destination is Flickr (the trusted proxy).
     pub flickr: Option<FlickrView>,
     /// A Flickr upload succeeded ("Open").
@@ -279,6 +300,8 @@ pub enum Action {
     ShowItem,
     /// Open our profile (its feed shows the post).
     ShowProfile,
+    /// Open the TasiaFeed post in the browser.
+    OpenTasiaFeed(String),
     /// Open the Flickr photo in the browser.
     OpenFlickr(String),
     /// Connect the Flickr proxy account.
@@ -485,95 +508,113 @@ impl SnapshotUi {
     fn actions(&mut self, ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Vec<Action>) {
         ui.add_space(4.0);
         let busy = view.busy.is_some();
-        ui.horizontal(|ui| match (&view.email, &view.inventory, &view.profile, &view.flickr) {
-            (Some(mail), _, _, _) => {
-                let ready = !busy && mail.available;
-                if widgets::action_button_if(
-                    ui,
-                    p,
-                    "mail-filled",
-                    aurora_i18n::tr!("photo-email-send"),
-                    ActionKind::Primary,
-                    Vec2::new(ui.available_width(), 32.0),
-                    ready,
-                )
-                .clicked()
-                {
-                    out.push(Action::Take);
-                }
-            }
-            (None, _, Some(prof), _) => {
-                let ready = !busy && prof.connected && prof.ready;
-                if widgets::action_button_if(
-                    ui,
-                    p,
-                    "send-filled",
-                    aurora_i18n::tr!("photo-profile-post"),
-                    ActionKind::Primary,
-                    Vec2::new(ui.available_width(), 32.0),
-                    ready,
-                )
-                .clicked()
-                {
-                    out.push(Action::Take);
-                }
-            }
-            (None, _, _, Some(flickr)) => {
-                let ready = !busy && flickr.available && flickr.connected;
-                if widgets::action_button_if(
-                    ui,
-                    p,
-                    "brand-flickr-filled",
-                    aurora_i18n::tr!("photo-flickr-upload"),
-                    ActionKind::Primary,
-                    Vec2::new(ui.available_width(), 32.0),
-                    ready,
-                )
-                .clicked()
-                {
-                    out.push(Action::Take);
-                }
-            }
-            (None, Some(inv), None, None) => {
-                let ready = !busy && inv.connected && inv.cost.is_some();
-                if widgets::action_button_if(
-                    ui,
-                    p,
-                    "file-upload-filled",
-                    aurora_i18n::tr!("photo-save-inventory"),
-                    ActionKind::Primary,
-                    Vec2::new(ui.available_width(), 32.0),
-                    ready,
-                )
-                .clicked()
-                {
-                    out.push(Action::Take);
-                }
-            }
-            (None, None, None, None) => {
-                let take_w = ui.available_width() - 34.0;
-                ui.add_enabled_ui(!busy, |ui| {
-                    if widgets::action_button(
+        ui.horizontal(
+            |ui| match (&view.email, &view.inventory, &view.profile, &view.tasia_feed, &view.flickr) {
+                (Some(mail), _, _, _, _) => {
+                    let ready = !busy && mail.available;
+                    if widgets::action_button_if(
                         ui,
                         p,
-                        "camera-filled",
-                        aurora_i18n::tr!("photo-take"),
+                        "mail-filled",
+                        aurora_i18n::tr!("photo-email-send"),
                         ActionKind::Primary,
-                        Vec2::new(take_w, 32.0),
+                        Vec2::new(ui.available_width(), 32.0),
+                        ready,
                     )
                     .clicked()
                     {
                         out.push(Action::Take);
                     }
-                    if widgets::action_button(ui, p, "folder-filled", "", ActionKind::Flat, Vec2::new(30.0, 32.0))
-                        .on_hover_text(aurora_i18n::tr!("photo-save-as"))
-                        .clicked()
+                }
+                (None, _, Some(prof), _, _) => {
+                    let ready = !busy && prof.connected && prof.ready;
+                    if widgets::action_button_if(
+                        ui,
+                        p,
+                        "send-filled",
+                        aurora_i18n::tr!("photo-profile-post"),
+                        ActionKind::Primary,
+                        Vec2::new(ui.available_width(), 32.0),
+                        ready,
+                    )
+                    .clicked()
                     {
-                        out.push(Action::SaveAs);
+                        out.push(Action::Take);
                     }
-                });
-            }
-        });
+                }
+                (None, _, _, Some(feed), _) => {
+                    let ready = !busy && feed.connected;
+                    if widgets::action_button_if(
+                        ui,
+                        p,
+                        "send-filled",
+                        aurora_i18n::tr!("photo-tasia-feed-upload"),
+                        ActionKind::Primary,
+                        Vec2::new(ui.available_width(), 32.0),
+                        ready,
+                    )
+                    .clicked()
+                    {
+                        out.push(Action::Take);
+                    }
+                }
+                (None, _, _, _, Some(flickr)) => {
+                    let ready = !busy && flickr.available && flickr.connected;
+                    if widgets::action_button_if(
+                        ui,
+                        p,
+                        "brand-flickr-filled",
+                        aurora_i18n::tr!("photo-flickr-upload"),
+                        ActionKind::Primary,
+                        Vec2::new(ui.available_width(), 32.0),
+                        ready,
+                    )
+                    .clicked()
+                    {
+                        out.push(Action::Take);
+                    }
+                }
+                (None, Some(inv), None, None, None) => {
+                    let ready = !busy && inv.connected && inv.cost.is_some();
+                    if widgets::action_button_if(
+                        ui,
+                        p,
+                        "file-upload-filled",
+                        aurora_i18n::tr!("photo-save-inventory"),
+                        ActionKind::Primary,
+                        Vec2::new(ui.available_width(), 32.0),
+                        ready,
+                    )
+                    .clicked()
+                    {
+                        out.push(Action::Take);
+                    }
+                }
+                (None, None, None, None, None) => {
+                    let take_w = ui.available_width() - 34.0;
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if widgets::action_button(
+                            ui,
+                            p,
+                            "camera-filled",
+                            aurora_i18n::tr!("photo-take"),
+                            ActionKind::Primary,
+                            Vec2::new(take_w, 32.0),
+                        )
+                        .clicked()
+                        {
+                            out.push(Action::Take);
+                        }
+                        if widgets::action_button(ui, p, "folder-filled", "", ActionKind::Flat, Vec2::new(30.0, 32.0))
+                            .on_hover_text(aurora_i18n::tr!("photo-save-as"))
+                            .clicked()
+                        {
+                            out.push(Action::SaveAs);
+                        }
+                    });
+                }
+            },
+        );
         if let Some((fraction, what)) = &view.busy {
             widgets::progress(ui, p, "photo_progress", *fraction, ui.available_width(), what, None);
         } else if let Some((text, error)) = view.message {
@@ -586,6 +627,9 @@ impl SnapshotUi {
                     _ if *error => None,
                     _ if view.item_saved => Some((aurora_i18n::tr!("photo-show-in-inventory"), Action::ShowItem)),
                     _ if view.profile_posted => Some((aurora_i18n::tr!("photo-profile-show"), Action::ShowProfile)),
+                    _ if view.tasia_feed_url.is_some() => view
+                        .tasia_feed_url
+                        .map(|url| (aurora_i18n::tr!("photo-tasia-feed-open"), Action::OpenTasiaFeed(url.to_owned()))),
                     _ if view.flickr_posted => view
                         .message
                         .and_then(|(m, _)| m.strip_prefix("FLICKR_URL:"))
@@ -766,13 +810,15 @@ impl SnapshotUi {
         }
 
         section(ui, p, "send-filled", aurora_i18n::tr!("photo-section-destination"));
+        let feed_available = view.tasia_feed.is_some();
         let flickr_available = view.flickr.is_some();
         let mut dest = match self.destination {
             Destination::Disk => 0,
             Destination::Inventory => 1,
             Destination::Profile => 2,
             Destination::Email => 3,
-            Destination::Flickr => 4,
+            Destination::TasiaFeed => 4,
+            Destination::Flickr => 5,
         };
         // (a panorama goes to the disk or the inventory: the profile and the
         // postcard are dimmed, with their reason)
@@ -787,22 +833,24 @@ impl SnapshotUi {
                 (aurora_i18n::tr!("photo-destination-inventory"), true),
                 (aurora_i18n::tr!("photo-destination-profile"), true),
                 (aurora_i18n::tr!("photo-destination-email"), true),
+                (aurora_i18n::tr!("photo-destination-tasia-feed"), feed_available),
                 (aurora_i18n::tr!("photo-destination-flickr"), flickr_available),
             ],
-            &[None, None, off, off, off.or(flickr_off)],
+            &[None, None, off, off, off, off.or(flickr_off)],
         ) {
             self.destination = match dest {
                 1 => Destination::Inventory,
                 2 => Destination::Profile,
                 3 => Destination::Email,
-                4 => Destination::Flickr,
+                4 => Destination::TasiaFeed,
+                5 => Destination::Flickr,
                 _ => Destination::Disk,
             };
             out.push(Action::Changed);
         }
-        match (&view.email, &view.inventory, &view.profile, &view.flickr) {
-            (Some(mail), _, _, _) => self.postcard_form(ui, p, s, mail),
-            (None, _, Some(prof), _) => {
+        match (&view.email, &view.inventory, &view.profile, &view.tasia_feed, &view.flickr) {
+            (Some(mail), _, _, _, _) => self.postcard_form(ui, p, s, mail),
+            (None, _, Some(prof), _, _) => {
                 if !prof.connected {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-profile-offline")).color(p.muted));
                 } else if !prof.ready {
@@ -821,7 +869,49 @@ impl SnapshotUi {
                     widgets::switch(ui, p, &mut s.profile_location);
                 });
             }
-            (None, _, _, Some(flickr)) => {
+            (None, _, _, Some(feed), _) => {
+                if !feed.connected {
+                    ui.label(RichText::new(aurora_i18n::tr!("photo-profile-offline")).color(p.muted));
+                }
+                ui.label(RichText::new(aurora_i18n::tr!("photo-destination-tasia-feed")).color(p.ink));
+                ui.label(RichText::new(aurora_i18n::tr!("photo-tasia-feed-title")).color(p.ink));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.tasia_feed_title)
+                        .char_limit(255)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(RichText::new(aurora_i18n::tr!("photo-tasia-feed-description")).color(p.ink));
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.tasia_feed_description)
+                        .char_limit(1000)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                row(ui, p, aurora_i18n::tr!("photo-tasia-feed-visibility"), None, |ui| {
+                    widgets::segmented(
+                        ui,
+                        p,
+                        &mut self.tasia_feed_visibility,
+                        &[
+                            (aurora_i18n::tr!("photo-tasia-feed-public"), true),
+                            (aurora_i18n::tr!("photo-tasia-feed-unlisted"), true),
+                        ],
+                    );
+                });
+                row(ui, p, aurora_i18n::tr!("photo-tasia-feed-maturity"), None, |ui| {
+                    widgets::segmented(
+                        ui,
+                        p,
+                        &mut self.tasia_feed_maturity,
+                        &[
+                            (aurora_i18n::tr!("photo-tasia-feed-general"), true),
+                            (aurora_i18n::tr!("photo-tasia-feed-moderate"), true),
+                            (aurora_i18n::tr!("photo-tasia-feed-restricted"), true),
+                        ],
+                    );
+                });
+            }
+            (None, _, _, _, Some(flickr)) => {
                 if !flickr.available {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-unavailable")).color(p.muted));
                 } else if !flickr.connected {
@@ -850,7 +940,7 @@ impl SnapshotUi {
                     }
                 }
             }
-            (None, Some(inv), None, None) => {
+            (None, Some(inv), None, None, None) => {
                 let cost = match (inv.connected, inv.cost) {
                     (false, _) => aurora_i18n::tr!("photo-inventory-offline").to_string(),
                     (true, Some(cost)) => aurora_i18n::tr!("photo-upload-cost", cost = cost).to_string(),
@@ -858,14 +948,14 @@ impl SnapshotUi {
                 };
                 ui.label(RichText::new(cost).color(p.ink));
             }
-            (None, None, None, None) if self.pano => {
+            (None, None, None, None, None) if self.pano => {
                 // (the Legacy Viewer's 360° picture: a JPEG at quality 95 with its
                 // panorama XMP block)
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-360-format")).color(p.ink));
                 });
             }
-            (None, None, None, None) => {
+            (None, None, None, None, None) => {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
                     let mut i = FileFormat::ALL.iter().position(|f| *f == s.format).unwrap_or(0);
                     let options: Vec<(&str, bool)> = FileFormat::ALL.iter().map(|f| (f.label(), true)).collect();
@@ -1879,11 +1969,12 @@ fn preview(ui: &mut egui::Ui, p: &Palette, s: &Settings, view: &View) -> bool {
     }
     guide_lines(ui.painter(), rect, s.guide, p.ink.gamma_multiply(0.55));
     // the size badge
-    let badge = match (&view.email, &view.inventory, &view.profile) {
-        (Some(mail), _, _) => format!("{} × {} · JPEG", mail.size.0, mail.size.1),
-        (None, _, Some(prof)) => format!("{} × {} · PNG", prof.size.0, prof.size.1),
-        (None, Some(inv), None) => aurora_i18n::tr!("photo-texture-size", width = inv.texture.0, height = inv.texture.1).to_string(),
-        (None, None, None) => format!("{} × {} · {}", view.photo.0, view.photo.1, s.format.label()),
+    let badge = match (&view.email, &view.inventory, &view.profile, &view.tasia_feed) {
+        (Some(mail), _, _, _) => format!("{} × {} · JPEG", mail.size.0, mail.size.1),
+        (None, _, Some(prof), _) => format!("{} × {} · PNG", prof.size.0, prof.size.1),
+        (None, Some(inv), None, _) => aurora_i18n::tr!("photo-texture-size", width = inv.texture.0, height = inv.texture.1).to_string(),
+        (None, None, None, Some(feed)) => format!("{} × {} · JPEG", feed.size.0, feed.size.1),
+        (None, None, None, None) => format!("{} × {} · {}", view.photo.0, view.photo.1, s.format.label()),
     };
     let galley = ui.painter().layout_no_wrap(badge, egui::FontId::proportional(11.0), p.ink);
     let badge_rect = Rect::from_min_size(
@@ -2182,6 +2273,8 @@ mod tests {
             profile: None,
             profile_posted: false,
             email: None,
+            tasia_feed: None,
+            tasia_feed_url: None,
             flickr: None,
             flickr_posted: false,
             exposure: 0.0,
