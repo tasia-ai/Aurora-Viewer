@@ -187,6 +187,10 @@ fn hex(bytes: &[u8]) -> String {
     output
 }
 
+pub(crate) fn valid_key_id(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
 fn decode_hex<const N: usize>(value: &str) -> Result<[u8; N], SignatureError> {
     if value.len() != N * 2 || value.bytes().any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase()) {
         return Err(SignatureError("signature key or value is not canonical lowercase hex".into()));
@@ -226,6 +230,8 @@ mod tests {
             permissions: vec!["ui.panel.register".into()],
             network_domains: Vec::new(),
             publisher: "Example publisher".into(),
+            owner_id: None,
+            rotation: None,
         }
     }
 

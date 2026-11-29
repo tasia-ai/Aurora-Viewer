@@ -5397,6 +5397,24 @@ fn build_import_lists_the_quick_imports_then_the_advanced_import_local_files_and
         .map(|entry| entry.button.command.clone())
         .collect();
     let expected = [
+        "import-menu-textures",
+        "import-menu-animations",
+        "import-menu-sounds",
+        "import-menu-materials",
+        "import-menu-meshes",
+        "import-clipboard-image",
+        "import-mp3-batch-menu",
+        "toolbar-import-advanced",
+        "toolbar-import-local",
+        "import-menu-options",
+    ];
+    assert_eq!(
+        children,
+        expected.map(|key| format!("{parent}/{key}")).to_vec(),
+        "its entries in order"
+    );
+    // The clipboard and MP3 entries are menu actions, not toolbar commands.
+    for (key, command) in [
         ("import-menu-textures", "import_texture"),
         ("import-menu-animations", "import_animation"),
         ("import-menu-sounds", "import_sound"),
@@ -5405,13 +5423,7 @@ fn build_import_lists_the_quick_imports_then_the_advanced_import_local_files_and
         ("toolbar-import-advanced", "import_advanced"),
         ("toolbar-import-local", "import_local"),
         ("import-menu-options", "import_settings"),
-    ];
-    assert_eq!(
-        children,
-        expected.map(|(key, _)| format!("{parent}/{key}")).to_vec(),
-        "its entries in order"
-    );
-    for (key, command) in expected {
+    ] {
         assert_eq!(catalogue_view::alias(&format!("{parent}/{key}")), Some(command), "{key}");
     }
 }

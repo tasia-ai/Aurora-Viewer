@@ -54,6 +54,9 @@ pub struct LoginRequest {
     /// The login servers (`login_authority`) the user agreed to log in to
     /// without encryption (`LoginError::Unencrypted`).
     pub accepted_unencrypted: Vec<String>,
+    /// Opt-in: advertise QUIC support to the simulator. No effect unless the
+    /// login response or event queue advertises a QUIC endpoint.
+    pub quic_enabled: bool,
 }
 
 /// The system a login names (LLAppViewer::init's setPlatformInfo with
@@ -192,6 +195,11 @@ pub struct LoginResponse {
 impl LoginResponse {
     pub fn region_handle(&self) -> u64 {
         ((self.region_x as u64) << 32) | self.region_y as u64
+    }
+
+    /// Optional QUIC endpoint advertised by a supporting simulator at login.
+    pub fn quic_endpoint(&self) -> Option<crate::quic_transport::AdvertisedEndpoint> {
+        crate::quic_transport::advertised_endpoint(&self.raw, "sim_quic_host", "sim_quic_port")
     }
 }
 
@@ -517,6 +525,7 @@ fn build_params(req: &LoginRequest, uri: &str) -> Llsd {
     p.insert("host_id".into(), "".into());
     p.insert("token".into(), req.mfa_token.clone().into());
     p.insert("mfa_hash".into(), req.mfa_hash.clone().into());
+    p.insert("quic_enabled".into(), req.quic_enabled.into());
     let options: Vec<Llsd> = [
         "inventory-root",
         "inventory-skeleton",
@@ -675,6 +684,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn login_quic_endpoint_is_parsed_from_raw_response() {
+        let mut m = Map::new();
+        m.insert("agent_id".into(), Llsd::Uuid(Uuid::from_u128(1)));
+        m.insert("sim_ip".into(), "127.0.0.1".into());
+        m.insert("sim_port".into(), 9000.into());
+        m.insert("sim_quic_host".into(), "sim.example.org".into());
+        m.insert("sim_quic_port".into(), 12000.into());
+        let login = parse_success(Llsd::Map(m)).expect("login");
+        let endpoint = login.quic_endpoint().expect("quic endpoint");
+        assert_eq!(endpoint.host, "sim.example.org");
+        assert_eq!(endpoint.port, 12000);
+    }
+
+    #[test]
     fn the_login_seed_without_a_scheme_is_fetched_as_http() {
         let mut m = Map::new();
         m.insert("agent_id".into(), Llsd::Uuid(Uuid::from_u128(1)));
@@ -743,6 +766,7 @@ mod tests {
             platform: Platform::default(),
             accepted_next_servers: Vec::new(),
             accepted_unencrypted: Vec::new(),
+            quic_enabled: false,
         };
         let p = build_params(&req, SL_MAIN_GRID);
         assert_eq!(p["last_exec_event"].as_i32(), LastExec::UNKNOWN);
@@ -825,6 +849,7 @@ mod tests {
             platform: Platform::windows("26200", true),
             accepted_next_servers: Vec::new(),
             accepted_unencrypted: Vec::new(),
+            quic_enabled: false,
         };
         let linden = build_params(&req(SL_MAIN_GRID), SL_MAIN_GRID);
         assert_eq!(linden["mac"].as_str(), real_mac);
@@ -948,6 +973,7 @@ mod tests {
             platform,
             accepted_next_servers: Vec::new(),
             accepted_unencrypted: Vec::new(),
+            quic_enabled: false,
         };
         let p = build_params(&req(Platform::windows("26200", true)), SL_MAIN_GRID);
         assert_eq!(p["platform_version"].as_str(), "10.0.26200");
@@ -1030,6 +1056,7 @@ mod tests {
             platform: Platform::default(),
             accepted_next_servers: accepted.to_vec(),
             accepted_unencrypted: Vec::new(),
+            quic_enabled: false,
         }
     }
 

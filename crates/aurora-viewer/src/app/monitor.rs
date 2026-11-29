@@ -359,6 +359,7 @@ impl App {
                     main: s.handle.is_some() && s.handle == main,
                     dilation: s.time_dilation,
                     packet_age: s.packet_age(),
+                    quic: s.quic,
                 }
             })
             .collect();

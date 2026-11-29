@@ -6,10 +6,12 @@
 //! sessions. Saving runs on a worker (`save`), the recent photos are listed
 //! by `gallery` and the session's kept by `reel`, a photo for the inventory
 //! is prepared by `inventory`, one for the profile feed posted by
-//! `profile`; what the photo shows is chosen by `isolate`; the window is
+//! `profile`, one for Flickr through the fixed viewer proxy by `flickr_proxy`;
+//! what the photo shows is chosen by `isolate`; the window is
 //! `ui::snapshot`, the frames `app::snapshot`.
 
 pub mod capture_360;
+pub mod flickr_proxy;
 pub mod gallery;
 pub mod inventory;
 pub mod isolate;

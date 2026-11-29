@@ -4,12 +4,24 @@ use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
+/// Current QUIC transport state for one simulator circuit, for diagnostics.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QuicStatus {
+    #[default]
+    Disabled,
+    Unsupported,
+    Connecting,
+    Ready,
+    Failed,
+}
+
 /// Main simulator clock used by LLViewerObject-style motion extrapolation.
 #[derive(Debug, Clone, Copy)]
 pub struct SimulatorMotion {
     pub handle: Option<crate::RegionHandle>,
     pub time_dilation: f32,
     pub last_packet: Option<Instant>,
+    pub quic: QuicStatus,
 }
 
 impl Default for SimulatorMotion {
@@ -18,6 +30,7 @@ impl Default for SimulatorMotion {
             handle: None,
             time_dilation: 1.0,
             last_packet: None,
+            quic: QuicStatus::Disabled,
         }
     }
 }

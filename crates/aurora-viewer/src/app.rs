@@ -3763,6 +3763,7 @@ impl App {
                 .chain(&self.login_form.accepted_unencrypted)
                 .cloned()
                 .collect(),
+            quic_enabled: self.settings.quic_enabled,
         };
         // a plain http server agreed to is asked once (saved just below)
         for server in std::mem::take(&mut self.login_form.accepted_unencrypted) {

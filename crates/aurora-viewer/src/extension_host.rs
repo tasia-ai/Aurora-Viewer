@@ -1,7 +1,7 @@
 use aurora_extension_api::{API_VERSION, ExtensionAction, ExtensionEvent, ExtensionRequest, PanelControl, PanelEventValue, Permission};
 use aurora_extension_runtime::{
-    ExtensionReview, ExtensionState, ExtensionSummary, MAX_PACKAGE_BYTES, MAX_SIGNATURE_BYTES, PersistentExtensionManager,
-    PublisherTrustStatus, StagedExtension, parse_public_key_file,
+    BlocklistEntry, ExtensionReview, ExtensionState, ExtensionSummary, MAX_PACKAGE_BYTES, MAX_SIGNATURE_BYTES, OwnerPin,
+    PersistentExtensionManager, PublisherTrustStatus, RotationReview, StagedExtension, parse_public_key_file,
 };
 use aurora_i18n::tr;
 use crossbeam_channel::{Sender, bounded};
@@ -34,6 +34,8 @@ pub struct Review {
     pub publisher_identity_changed: bool,
     pub previous_signature_key: Option<String>,
     pub is_update: bool,
+    pub owner_pin: Option<OwnerPin>,
+    pub rotation: Option<RotationReview>,
 }
 
 /// Public metadata for one locally trusted publisher key.
@@ -78,6 +80,8 @@ pub struct Snapshot {
     pub safe_mode: bool,
     pub installed: Vec<ExtensionSummary>,
     pub trusted_publishers: Vec<TrustedPublisherView>,
+    pub owner_pins: Vec<OwnerPin>,
+    pub blocklist: Vec<BlocklistEntry>,
     pub pending_publisher: Option<PublisherKeyReview>,
     pub pending: Option<Review>,
     pub panels: Vec<PanelView>,
@@ -96,6 +100,28 @@ pub enum Command {
     CommitPublisherKey,
     CancelPublisherKey,
     UntrustPublisher(String),
+    PinOwner {
+        extension_id: String,
+        key_id: String,
+        label: String,
+    },
+    UnpinOwner {
+        extension_id: String,
+    },
+    BlockExtensionId {
+        extension_id: String,
+        reason: String,
+    },
+    BlockKeyId {
+        key_id: String,
+        reason: String,
+    },
+    BlockHash {
+        content_sha256: Option<String>,
+        archive_sha256: Option<String>,
+        reason: String,
+    },
+    UnblockEntry(usize),
     CommitInstall {
         permissions: Vec<String>,
         enable: bool,
@@ -503,6 +529,86 @@ fn run_worker(
                         .map_err(operation_error)
                 }
             }
+            Command::PinOwner {
+                extension_id,
+                key_id,
+                label,
+            } => {
+                if pending.is_some() || pending_publisher.is_some() {
+                    Err(tr!("extensions-manager-finish-review").to_owned())
+                } else {
+                    let label = bounded_label(&label, 128);
+                    manager
+                        .pin_owner(&extension_id, &key_id, &label)
+                        .map(|_| tr!("extensions-manager-owner-pin-added", id = extension_id.as_str()))
+                        .map_err(operation_error)
+                }
+            }
+            Command::UnpinOwner { extension_id } => {
+                if pending.is_some() || pending_publisher.is_some() {
+                    Err(tr!("extensions-manager-finish-review").to_owned())
+                } else {
+                    manager
+                        .unpin_owner(&extension_id)
+                        .map(|()| tr!("extensions-manager-owner-pin-removed", id = extension_id.as_str()))
+                        .map_err(operation_error)
+                }
+            }
+            Command::BlockExtensionId { extension_id, reason } => {
+                let extension_id = bounded_label(&extension_id, 128);
+                let reason = bounded_label(&reason, 256);
+                mutate_blocklist(manager, |entries| {
+                    entries.push(BlocklistEntry {
+                        extension_id: Some(extension_id.clone()),
+                        key_id: None,
+                        content_sha256: None,
+                        archive_sha256: None,
+                        reason: reason.clone(),
+                    });
+                    Ok(tr!("extensions-manager-blocklist-added").to_owned())
+                })
+            }
+            Command::BlockKeyId { key_id, reason } => {
+                let key_id = bounded_label(&key_id, 128);
+                let reason = bounded_label(&reason, 256);
+                mutate_blocklist(manager, |entries| {
+                    entries.push(BlocklistEntry {
+                        extension_id: None,
+                        key_id: Some(key_id.clone()),
+                        content_sha256: None,
+                        archive_sha256: None,
+                        reason: reason.clone(),
+                    });
+                    Ok(tr!("extensions-manager-blocklist-added").to_owned())
+                })
+            }
+            Command::BlockHash {
+                content_sha256,
+                archive_sha256,
+                reason,
+            } => {
+                let content_sha256 = normalize_hash(content_sha256);
+                let archive_sha256 = normalize_hash(archive_sha256);
+                let reason = bounded_label(&reason, 256);
+                mutate_blocklist(manager, |entries| {
+                    entries.push(BlocklistEntry {
+                        extension_id: None,
+                        key_id: None,
+                        content_sha256: content_sha256.clone(),
+                        archive_sha256: archive_sha256.clone(),
+                        reason: reason.clone(),
+                    });
+                    Ok(tr!("extensions-manager-blocklist-added").to_owned())
+                })
+            }
+            Command::UnblockEntry(index) => mutate_blocklist(manager, |entries| {
+                if index >= entries.len() {
+                    return Err(tr!("extensions-manager-blocklist-missing").to_owned());
+                }
+                entries.remove(index);
+                Ok(tr!("extensions-manager-blocklist-removed").to_owned())
+            }),
+
             Command::CommitInstall {
                 permissions,
                 enable,
@@ -915,6 +1021,8 @@ fn review_view(review: &ExtensionReview, is_update: bool) -> Review {
         publisher_identity_changed: review.publisher_identity_changed,
         previous_signature_key: review.previous_signature_key.clone(),
         is_update,
+        owner_pin: review.owner_pin.clone(),
+        rotation: review.rotation.clone(),
     }
 }
 
@@ -932,8 +1040,19 @@ fn parse_permissions(keys: &[String]) -> Result<Vec<Permission>, String> {
         .collect()
 }
 
-fn operation_error(error: impl std::fmt::Display) -> String {
-    tr!("extensions-manager-operation-error", error = error.to_string())
+fn operation_error(error: aurora_extension_runtime::PersistentManagerError) -> String {
+    use aurora_extension_runtime::{ManagerError, PersistentManagerError};
+    match &error {
+        PersistentManagerError::Manager(ManagerError::Blocked) => tr!("extensions-manager-blocked").to_owned(),
+        PersistentManagerError::Manager(ManagerError::OwnerPinMismatch) => tr!("extensions-manager-owner-pin-mismatch").to_owned(),
+        PersistentManagerError::Manager(ManagerError::UnverifiedAcknowledgementRequired) => {
+            tr!("extensions-manager-unverified-ack-required").to_owned()
+        }
+        PersistentManagerError::Manager(ManagerError::PublisherIdentityChanged) => {
+            tr!("extensions-manager-publisher-identity-changed").to_owned()
+        }
+        _ => tr!("extensions-manager-operation-error", error = error.to_string()),
+    }
 }
 
 fn publish_state(shared: &RwLock<Snapshot>, manager: Option<&PersistentExtensionManager>, panels: &[PanelView], status: Option<String>) {
@@ -951,6 +1070,8 @@ fn publish_state(shared: &RwLock<Snapshot>, manager: Option<&PersistentExtension
                     label: publisher.label.clone(),
                 })
                 .collect();
+            snapshot.owner_pins = manager.owner_pins().to_vec();
+            snapshot.blocklist = manager.blocklist().to_vec();
             snapshot.panels = panels.to_vec();
         }
         snapshot.status = status;
@@ -971,6 +1092,8 @@ fn publish_failure(shared: &RwLock<Snapshot>, manager: Option<&PersistentExtensi
                     label: publisher.label.clone(),
                 })
                 .collect();
+            snapshot.owner_pins = manager.owner_pins().to_vec();
+            snapshot.blocklist = manager.blocklist().to_vec();
             snapshot.panels = panels.to_vec();
         }
         snapshot.error = Some(error);
@@ -983,6 +1106,33 @@ fn publish_error(shared: &RwLock<Snapshot>, error: String) {
         snapshot.error = Some(error);
         snapshot.status = None;
     }
+}
+
+fn bounded_label(value: &str, max: usize) -> String {
+    let trimmed = value.trim();
+    let mut out = String::new();
+    for ch in trimmed.chars().filter(|ch| !ch.is_control()) {
+        if out.len() + ch.len_utf8() > max {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() { "local-policy".to_owned() } else { out }
+}
+
+fn normalize_hash(value: Option<String>) -> Option<String> {
+    let value = value?.trim().to_ascii_lowercase();
+    if value.is_empty() { None } else { Some(value) }
+}
+
+fn mutate_blocklist(
+    manager: &mut PersistentExtensionManager,
+    mut change: impl FnMut(&mut Vec<BlocklistEntry>) -> Result<String, String>,
+) -> Result<String, String> {
+    let mut entries = manager.blocklist().to_vec();
+    let status = change(&mut entries)?;
+    manager.set_blocklist(entries).map_err(operation_error)?;
+    Ok(status)
 }
 
 fn reset_snapshot_for_scope(shared: &RwLock<Snapshot>, account_scope: Option<String>) {

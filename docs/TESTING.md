@@ -481,10 +481,12 @@ the background still applies outside screenshots.
 | `AURORA_DEMO_XR_WORLD=1` | Sends the native demo world to OpenXR for a short stereo test |
 | `AURORA_DEMO_VR_CLOSED=<frame>` | As if the VR software (SteamVR) closed at that frame: the renderer is made again without it |
 | `AURORA_CAPTURE_LAYOUT=1` | The screenshot reloads the saved layout (`ui_layout.ron`) |
-| `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile or sent by e-mail, the photo quality on a card short of video memory |
+| `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile, sent by e-mail, or uploaded to Flickr through the demo/proxy mock; the photo quality on a card short of video memory |
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
+| `TASIA_FLICKR_PUBLIC_TOKEN=<token>` | Enables the Flickr snapshot destination through the trusted Tasia proxy; never stored in settings |
+| `AURORA_DEMO_TASIA_WELCOME=<text>` | In demo mode only, injects bounded public-config welcome text into the login news panel |
 | `AURORA_DEMO_FREEZE_WORLD=1` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
 | `AURORA_DEMO_PHOTO_ROLL=<n>[:quick][:delete][:send][:upload][:item][:mail][:apply][:applied][:moved][:toolbar][:apart]` | The photo reel filled with `n` photos, then its quick view, a deletion asked, a photo sent again (inventory, e-mail), applied to the profile, the tray moved or the toolbar's Photo roll |
@@ -838,6 +840,15 @@ message filled in, and sends the photo at `AURORA_DEMO_SNAPSHOT_FRAME`: the
 JPEG is encoded (log `photo: postcard of <n> bytes`), nothing leaves the PC
 and the window says "E-mail sent!"; `postcard-fail` answers as a server
 refusing a photo too big.
+`flickr` opens the window on the Flickr destination and posts the photo at
+`AURORA_DEMO_SNAPSHOT_FRAME` through the local demo mock (no network): the
+window shows the connected demo account, then "Open on Flickr" with a
+validated `flickr.com` photo URL. `flickr-fail` exercises the same mock path
+but returns a failure, leaving the destination available with an error
+message.
+`AURORA_DEMO_TASIA_WELCOME` uses the public manifest's own bounded parser and
+shows the text beside the login news without replacing the news or touching
+the network; a blank or control-character-only value is ignored.
 `dof` opens the window with its depth of field on (f/1.4, focused by hand
 at 3.3 m, the own avatar), `full-dof` the full-frame view with the aperture
 in its strip: the view, the preview and the photos are blurred, while

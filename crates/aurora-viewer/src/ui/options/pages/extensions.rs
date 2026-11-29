@@ -117,6 +117,128 @@ pub fn page(cx: &mut Cx) {
             cx.st.extensions.safe_mode = safe_mode;
             cx.r.extension_command = Some(Command::SafeMode(safe_mode));
         }
+
+        widgets::divider(cx.ui, &p);
+        cx.ui.heading(tr!("extensions-manager-owner-pins"));
+        cx.ui.label(tr!("extensions-manager-owner-pins-help"));
+        widgets::surface(cx.ui, &p, |ui| {
+            ui.label(tr!("extensions-manager-owner-pin-extension-id"));
+            ui.text_edit_singleline(&mut cx.st.extension_owner_pin_extension_id);
+            ui.label(tr!("extensions-manager-owner-pin-key-id"));
+            ui.text_edit_singleline(&mut cx.st.extension_owner_pin_key_id);
+            ui.label(tr!("extensions-manager-owner-pin-label"));
+            ui.text_edit_singleline(&mut cx.st.extension_owner_pin_label);
+            let can_pin = !cx.st.extension_owner_pin_extension_id.trim().is_empty()
+                && !cx.st.extension_owner_pin_key_id.trim().is_empty()
+                && !cx.st.extension_owner_pin_label.trim().is_empty();
+            if ui
+                .add_enabled(can_pin, egui::Button::new(tr!("extensions-manager-pin-owner")))
+                .clicked()
+            {
+                cx.r.extension_command = Some(Command::PinOwner {
+                    extension_id: cx.st.extension_owner_pin_extension_id.trim().to_owned(),
+                    key_id: cx.st.extension_owner_pin_key_id.trim().to_owned(),
+                    label: cx.st.extension_owner_pin_label.trim().to_owned(),
+                });
+            }
+        });
+        if cx.st.extensions.owner_pins.is_empty() {
+            cx.ui.label(tr!("extensions-manager-owner-pins-empty"));
+        }
+        for pin in cx.st.extensions.owner_pins.clone() {
+            widgets::surface(cx.ui, &p, |ui| {
+                ui.label(tr!(
+                    "extensions-manager-owner-pin-line",
+                    id = pin.extension_id.as_str(),
+                    key = pin.key_id.as_str(),
+                    label = pin.label.as_str()
+                ));
+                if ui.button(tr!("extensions-manager-unpin-owner")).clicked() {
+                    cx.r.extension_command = Some(Command::UnpinOwner {
+                        extension_id: pin.extension_id.clone(),
+                    });
+                }
+            });
+        }
+
+        widgets::divider(cx.ui, &p);
+        cx.ui.heading(tr!("extensions-manager-blocklist"));
+        cx.ui.label(tr!("extensions-manager-blocklist-help"));
+        widgets::surface(cx.ui, &p, |ui| {
+            ui.label(tr!("extensions-manager-blocklist-extension-id"));
+            ui.text_edit_singleline(&mut cx.st.extension_block_id);
+            ui.label(tr!("extensions-manager-blocklist-key-id"));
+            ui.text_edit_singleline(&mut cx.st.extension_block_key);
+            ui.label(tr!("extensions-manager-blocklist-content-hash"));
+            ui.text_edit_singleline(&mut cx.st.extension_block_content_hash);
+            ui.label(tr!("extensions-manager-blocklist-archive-hash"));
+            ui.text_edit_singleline(&mut cx.st.extension_block_archive_hash);
+            ui.label(tr!("extensions-manager-blocklist-reason"));
+            ui.text_edit_singleline(&mut cx.st.extension_block_reason);
+            let reason = cx.st.extension_block_reason.trim().to_owned();
+            let can_block = !reason.is_empty();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        can_block && !cx.st.extension_block_id.trim().is_empty(),
+                        egui::Button::new(tr!("extensions-manager-block-id")),
+                    )
+                    .clicked()
+                {
+                    cx.r.extension_command = Some(Command::BlockExtensionId {
+                        extension_id: cx.st.extension_block_id.trim().to_owned(),
+                        reason: reason.clone(),
+                    });
+                }
+                if ui
+                    .add_enabled(
+                        can_block && !cx.st.extension_block_key.trim().is_empty(),
+                        egui::Button::new(tr!("extensions-manager-block-key")),
+                    )
+                    .clicked()
+                {
+                    cx.r.extension_command = Some(Command::BlockKeyId {
+                        key_id: cx.st.extension_block_key.trim().to_owned(),
+                        reason: reason.clone(),
+                    });
+                }
+                let has_hash =
+                    !cx.st.extension_block_content_hash.trim().is_empty() || !cx.st.extension_block_archive_hash.trim().is_empty();
+                if ui
+                    .add_enabled(can_block && has_hash, egui::Button::new(tr!("extensions-manager-block-hash")))
+                    .clicked()
+                {
+                    cx.r.extension_command = Some(Command::BlockHash {
+                        content_sha256: Some(cx.st.extension_block_content_hash.trim().to_owned()),
+                        archive_sha256: Some(cx.st.extension_block_archive_hash.trim().to_owned()),
+                        reason: reason.clone(),
+                    });
+                }
+            });
+        });
+        if cx.st.extensions.blocklist.is_empty() {
+            cx.ui.label(tr!("extensions-manager-blocklist-empty"));
+        }
+        for (index, entry) in cx.st.extensions.blocklist.clone().into_iter().enumerate() {
+            widgets::surface(cx.ui, &p, |ui| {
+                if let Some(id) = &entry.extension_id {
+                    ui.label(tr!("extensions-manager-blocklist-entry-id", id = id.as_str()));
+                }
+                if let Some(key) = &entry.key_id {
+                    ui.label(tr!("extensions-manager-blocklist-entry-key", key = key.as_str()));
+                }
+                if let Some(hash) = &entry.content_sha256 {
+                    ui.label(tr!("extensions-manager-blocklist-entry-content", hash = hash.as_str()));
+                }
+                if let Some(hash) = &entry.archive_sha256 {
+                    ui.label(tr!("extensions-manager-blocklist-entry-archive", hash = hash.as_str()));
+                }
+                ui.label(tr!("extensions-manager-blocklist-entry-reason", reason = entry.reason.as_str()));
+                if ui.button(tr!("extensions-manager-unblock-entry")).clicked() {
+                    cx.r.extension_command = Some(Command::UnblockEntry(index));
+                }
+            });
+        }
     }
 
     if cx.st.extension_manager_tab == TAB_PUBLISHERS {
@@ -225,6 +347,27 @@ pub fn page(cx: &mut Cx) {
                     cx.p.warn,
                     tr!("extensions-manager-publisher-changed", previous = previous, current = current),
                 );
+            }
+            if let Some(pin) = &review.owner_pin {
+                cx.ui.label(tr!(
+                    "extensions-manager-owner-pin-review",
+                    id = pin.extension_id.as_str(),
+                    key = pin.key_id.as_str(),
+                    label = pin.label.as_str()
+                ));
+            }
+            if let Some(rotation) = &review.rotation {
+                cx.ui.colored_label(
+                    cx.p.warn,
+                    tr!(
+                        "extensions-manager-rotation-review",
+                        previous = rotation.previous_key_id.as_str(),
+                        key = rotation.key_id.as_str()
+                    ),
+                );
+                if rotation.previous_key_trusted {
+                    cx.ui.label(tr!("extensions-manager-rotation-previous-trusted"));
+                }
             }
             cx.ui.label(tr!("extensions-manager-requested-permissions"));
             for permission in &review.requested_permissions {

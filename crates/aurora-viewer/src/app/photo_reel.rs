@@ -518,6 +518,7 @@ impl App {
         match destination {
             Destination::Disk => self.photo_save_pixels((w, h), rgba, cutout),
             Destination::Email => self.photo_postcard((w, h), rgba, cutout),
+            Destination::Flickr => self.photo_flickr_post((w, h), rgba, cutout),
             // (the inventory: above; the profile takes the uploaded item)
             Destination::Inventory | Destination::Profile => {}
         }

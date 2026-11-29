@@ -62,6 +62,7 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-no-neighbour-regions-help"),
             &field!(no_neighbour_regions),
         );
+        cx.toggle(tr!("ui-options-quic"), tr!("ui-options-quic-help"), &field!(quic_enabled));
     });
     cx.group(tr!("ui-options-disk-cache"), |cx| {
         cx.row(

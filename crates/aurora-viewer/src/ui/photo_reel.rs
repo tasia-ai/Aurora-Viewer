@@ -345,6 +345,7 @@ fn place_name(place: &Place) -> &'static str {
         Place::Inventory(_) => aurora_i18n::tr!("photo-destination-inventory"),
         Place::Profile => aurora_i18n::tr!("photo-destination-profile"),
         Place::Email => aurora_i18n::tr!("photo-destination-email"),
+        Place::Flickr(_) => aurora_i18n::tr!("photo-destination-flickr"),
     }
 }
 
@@ -372,6 +373,7 @@ fn send_button(d: Destination) -> (&'static str, &'static str) {
         Destination::Inventory => ("briefcase-filled", aurora_i18n::tr!("photo-reel-upload")),
         Destination::Profile => ("user-filled", aurora_i18n::tr!("photo-reel-apply")),
         Destination::Email => ("mail-filled", aurora_i18n::tr!("photo-reel-email")),
+        Destination::Flickr => ("brand-flickr-filled", aurora_i18n::tr!("photo-reel-flickr")),
     }
 }
 

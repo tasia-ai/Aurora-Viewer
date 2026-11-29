@@ -291,6 +291,7 @@ The other components (ported code, native libraries, assets) are in
 | lock_api 0.4.14 | MIT OR Apache-2.0 |
 | lock_api 0.5.0 | MIT OR Apache-2.0 |
 | log 0.4.35 | MIT OR Apache-2.0 |
+| lru-slab 0.1.3 | MIT OR Apache-2.0 OR Zlib |
 | mach2 0.4.3 | BSD-2-Clause OR MIT OR Apache-2.0 |
 | mach2 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 |
 | md-5 0.10.6 | MIT OR Apache-2.0 |
@@ -391,12 +392,16 @@ The other components (ported code, native libraries, assets) are in
 | pxfm 0.1.30 | BSD-3-Clause OR Apache-2.0 |
 | quick-error 2.0.1 | MIT OR Apache-2.0 |
 | quick-xml 0.41.0 | MIT |
+| quinn 0.11.12 | MIT OR Apache-2.0 |
+| quinn-proto 0.11.19 | MIT OR Apache-2.0 |
+| quinn-udp 0.5.16 | MIT OR Apache-2.0 |
 | quinn-udp 0.6.3 | MIT OR Apache-2.0 |
 | quote 1.0.47 | MIT OR Apache-2.0 |
 | rancor 0.1.3 | MIT |
 | rand 0.10.3 | MIT OR Apache-2.0 |
 | rand_core 0.6.4 | MIT OR Apache-2.0 |
 | rand_core 0.10.1 | MIT OR Apache-2.0 |
+| rand_pcg 0.10.2 | MIT OR Apache-2.0 |
 | range-alloc 0.1.5 | MIT OR Apache-2.0 |
 | raw-window-handle 0.6.2 | MIT OR Apache-2.0 OR Zlib |
 | raw-window-metal 1.1.0 | MIT OR Apache-2.0 |
@@ -606,6 +611,7 @@ The other components (ported code, native libraries, assets) are in
 | web-time 1.1.0 | MIT OR Apache-2.0 |
 | webbrowser 1.2.4 | MIT OR Apache-2.0 |
 | webpki-root-certs 1.0.12 | CDLA-Permissive-2.0 |
+| webpki-roots 1.0.12 | CDLA-Permissive-2.0 |
 | webrtc 0.21.1 | MIT OR Apache-2.0 |
 | weezl 0.1.12 | MIT OR Apache-2.0 |
 | wgpu 30.0.1 | MIT OR Apache-2.0 |
@@ -1749,7 +1755,7 @@ Used by: deranged 0.5.8
 
 ### Apache License 2.0
 
-Used by: as-raw-xcb-connection 1.0.1, cmov 0.5.4, ctutils 0.4.8, encoding_rs 0.8.44, kurbo 0.13.1, multiversion_no_op 1.0.0, nohash-hasher 0.2.0, openxr-sys 0.14.0, polycool 0.4.0, raw-window-metal 1.1.0, siphasher 1.0.4, spade 2.15.1, static_assertions 1.1.0, tinyvec 1.13.3, utf8_iter 1.0.4, x11rb-protocol 0.13.2, x11rb 0.13.2, zeroize 1.9.1, zeroize_derive 1.5.0
+Used by: as-raw-xcb-connection 1.0.1, cmov 0.5.4, ctutils 0.4.8, encoding_rs 0.8.44, kurbo 0.13.1, lru-slab 0.1.3, multiversion_no_op 1.0.0, nohash-hasher 0.2.0, openxr-sys 0.14.0, polycool 0.4.0, raw-window-metal 1.1.0, siphasher 1.0.4, spade 2.15.1, static_assertions 1.1.0, tinyvec 1.13.3, utf8_iter 1.0.4, x11rb-protocol 0.13.2, x11rb 0.13.2, zeroize 1.9.1, zeroize_derive 1.5.0
 
 ````text
 
@@ -4351,7 +4357,7 @@ Used by: moxcms 0.8.1, pxfm 0.1.30
 
 ### Apache License 2.0
 
-Used by: codespan-reporting 0.13.1, cpal 0.18.2, emojis 0.9.1, quinn-udp 0.6.3, rustls-platform-verifier 0.7.1, self_cell 1.3.0, substring 1.4.5, sys-locale 0.3.2, zune-core 0.5.3, zune-jpeg 0.5.15
+Used by: codespan-reporting 0.13.1, cpal 0.18.2, emojis 0.9.1, quinn-proto 0.11.19, quinn-udp 0.5.16, quinn-udp 0.6.3, quinn 0.11.12, rustls-platform-verifier 0.7.1, self_cell 1.3.0, substring 1.4.5, sys-locale 0.3.2, zune-core 0.5.3, zune-jpeg 0.5.15
 
 ````text
                                  Apache License
@@ -9973,7 +9979,7 @@ limitations under the License.
 
 ### Apache License 2.0
 
-Used by: rand_core 0.10.1, rand_core 0.6.4
+Used by: rand_core 0.10.1, rand_core 0.6.4, rand_pcg 0.10.2
 
 ````text
                               Apache License
@@ -13690,7 +13696,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### Community Data License Agreement Permissive 2.0
 
-Used by: webpki-root-certs 1.0.12
+Used by: webpki-root-certs 1.0.12, webpki-roots 1.0.12
 
 ````text
 # Community Data License Agreement - Permissive - Version 2.0

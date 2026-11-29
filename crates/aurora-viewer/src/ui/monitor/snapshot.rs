@@ -98,6 +98,8 @@ pub struct RegionLink {
     pub dilation: f32,
     /// Seconds since its last packet.
     pub packet_age: f32,
+    /// Current QUIC transport state reported by the network session.
+    pub quic: aurora_net::QuicStatus,
 }
 
 /// The disk.

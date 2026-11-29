@@ -716,6 +716,17 @@ fn news_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, h
     card(ui, p, MARGIN, false, |ui| {
         ui.set_width(ui.available_width());
         ui.set_height(height - 2.0 * f32::from(MARGIN));
+        let welcome = crate::tasia_public_config::welcome();
+        if let Some(welcome) = welcome {
+            widgets::section_header(ui, p, "info-circle-filled", aurora_i18n::tr!("ui-login-welcome"));
+            ui.add(egui::Label::new(egui::RichText::new(welcome).size(12.5).color(p.muted)).wrap());
+            ui.add_space(8.0);
+            let r = ui.available_rect_before_wrap();
+            let mut line = widgets::divider_stroke(p);
+            line.color = line.color.gamma_multiply(0.7);
+            ui.painter().hline(r.x_range(), r.top(), line);
+            ui.add_space(8.0);
+        }
         widgets::section_header(ui, p, "article-filled", aurora_i18n::tr!("ui-login-news"));
         let rest = ui.available_height();
         egui::ScrollArea::vertical()
@@ -724,6 +735,9 @@ fn news_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, h
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
+                if info.news.is_empty() {
+                    ui.label(egui::RichText::new(aurora_i18n::tr!("ui-login-no-news")).size(12.5).color(p.muted));
+                }
                 for (i, n) in info.news.iter().enumerate() {
                     if i > 0 {
                         ui.add_space(4.0);

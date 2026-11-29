@@ -41,6 +41,7 @@ pub mod pathfinding;
 pub mod postcard;
 pub mod probe;
 pub mod profile;
+pub mod quic_transport;
 pub mod region_restart;
 pub mod release_notes;
 pub mod render_info;
@@ -74,7 +75,7 @@ pub use fetch::{FetchRequest, FetchResult, Fetcher, Lane};
 pub use login::{LoginRequest, LoginResponse, StartLocation};
 pub use profile::{AvatarProfile, ClassifiedInfo, ParcelSummary, PickInfo, ProfileGroup};
 pub use social::{CallMethod, GroupMembership, HistoryLine, MuteListSource, SessionAgent, SessionInvite, SessionMethod, VoiceInvite};
-pub use stats::{NetStats, NetStatsSnapshot};
+pub use stats::{NetStats, NetStatsSnapshot, QuicStatus};
 pub use types::*;
 
 use parking_lot::Mutex;

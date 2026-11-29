@@ -21,7 +21,8 @@ Status: **draft proof of concept, in progress; not production-ready.** The contr
 - No Linux/macOS/ARM CI result is available for these changes.
 - Legacy root-level extension data is intentionally left untouched and is not automatically migrated into account scopes. No data was deleted; users may need to reinstall packages per account. A deliberate migration/review path is still needed before release.
 - Explicit key distrust clears earlier unverified acknowledgements and disables packages signed by that key; the persistent trust/revocation test passed and verifies fresh acknowledgement is required. The UI flow still needs offline smoke validation.
-- The trust UI does not yet provide a user-managed explicit blocklist or a recoverable blocked-item status for every restore-time integrity mismatch. Failed-update package rollback/retention also needs adversarial tests.
+- The trust UI now exposes an explicit local blocklist and owner pins in the extension manager snapshot/UI, and runtime enforcement checks blocklist entries on install, update, enable, clear-quarantine and dispatch. Recoverable per-extension blocked-item status still needs richer UI/reporting for restore-time integrity mismatches and blocked installed items.
+- Key rotation metadata is reviewed explicitly; rotation never transfers trust silently. Owner pins bind extension IDs to trusted keys and fail closed on mismatch. Adversarial update-retention/rollback coverage and manual trust/key-rotation/blocklist UI smoke remain pending.
 - The native manager still lacks search, filters, categories, optional extension-directory/catalogue discovery, richer changelog/developer tools and the complete update workflow requested for Phase 2.
 - API v1 remains limited to its documented, permission-checked capabilities. Any additional capability is outside this POC and requires its own threat model, explicit consent, bounded host broker and tests.
 

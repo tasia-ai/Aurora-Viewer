@@ -23,6 +23,7 @@ pub enum Place {
     Inventory(Uuid),
     Profile,
     Email,
+    Flickr(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -224,7 +225,7 @@ pub fn deletion(photo: &Photo) -> Deletion {
                     d.trash.push(*id);
                 }
             }
-            Place::Profile | Place::Email => d.sent = true,
+            Place::Profile | Place::Email | Place::Flickr(_) => d.sent = true,
         }
     }
     d

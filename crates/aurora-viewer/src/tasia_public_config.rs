@@ -17,6 +17,7 @@ struct PublicConfig {
     marks: ProfileMarks,
     update_source: Option<Source>,
     feedback_url: Option<String>,
+    welcome: Option<String>,
 }
 
 impl PublicConfig {
@@ -51,12 +52,38 @@ impl PublicConfig {
                 .as_str()?;
             public_url(url).ok().map(|url| url.to_string())
         });
+        let welcome = parse_welcome(document.get("welcome"));
         Ok(Self {
             marks,
             update_source,
             feedback_url,
+            welcome,
         })
     }
+}
+
+const MAX_WELCOME_CHARS: usize = 1000;
+
+fn parse_welcome(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?;
+    let mut out = String::with_capacity(text.len().min(MAX_WELCOME_CHARS));
+    let mut chars = 0;
+    for c in text.chars() {
+        let keep = c == '\n' || !c.is_control();
+        if !keep {
+            continue;
+        }
+        if chars >= MAX_WELCOME_CHARS {
+            break;
+        }
+        out.push(c);
+        chars += 1;
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 /// The only accepted remote configuration host. The public manifest itself
@@ -124,6 +151,18 @@ fn read_public() -> Result<Option<Vec<u8>>> {
 /// the same immutable startup snapshot. No polling or implicit network access.
 pub fn load() {
     if std::env::var_os("AURORA_DEMO").is_some() || aurora_updater::test_environment().is_some() {
+        // Demo-only injection: the same bounded parser as the public manifest,
+        // with no network and no credentials, for screenshots of the login news.
+        if let Ok(text) = std::env::var("AURORA_DEMO_TASIA_WELCOME")
+            && let Some(welcome) = parse_welcome(Some(&Value::String(text)))
+        {
+            let _ = CONFIG.set(PublicConfig {
+                marks: ProfileMarks::default(),
+                update_source: None,
+                feedback_url: None,
+                welcome: Some(welcome),
+            });
+        }
         return;
     }
     match read_public().and_then(|bytes| bytes.as_deref().map(PublicConfig::from_json).transpose()) {
@@ -158,6 +197,10 @@ pub fn feedback_form_config() -> Option<(String, String)> {
 
 pub fn viewer_update_source() -> Option<Source> {
     CONFIG.get()?.update_source.clone()
+}
+
+pub fn welcome() -> Option<&'static str> {
+    CONFIG.get()?.welcome.as_deref()
 }
 
 // At most two concurrent downloads and 32 cached images. Image decoding stays
@@ -313,6 +356,50 @@ mod tests {
             "https://api.tasiaviewer.work/config.json?unexpected=value",
         ] {
             assert!(public_url(url).is_err());
+        }
+    }
+
+    #[test]
+    fn welcome_text_is_bounded_and_filtered() {
+        let bytes = serde_json::to_vec(&json!({
+            "welcome": "  Hello \u{0007}Aurora\nViewer\t\u{0000}  "
+        }))
+        .unwrap();
+        let config = PublicConfig::from_json(&bytes).unwrap();
+        assert_eq!(config.welcome.as_deref(), Some("Hello Aurora\nViewer"));
+
+        let too_long = "x".repeat(MAX_WELCOME_CHARS + 20);
+        let bytes = serde_json::to_vec(&json!({ "welcome": too_long })).unwrap();
+        let config = PublicConfig::from_json(&bytes).unwrap();
+        assert_eq!(config.welcome.as_deref().unwrap().chars().count(), MAX_WELCOME_CHARS);
+    }
+
+    #[test]
+    fn public_config_parses_welcome_without_affecting_services() {
+        let id = Uuid::from_u128(6);
+        let bytes = serde_json::to_vec(&json!({
+            "welcome": "Welcome to Aurora",
+            "users": [{"uuid": id.to_string(), "account_type": "I-Grid", "custom_title": "Builder"}],
+            "services": {"viewer_update": {"enabled": true, "base_url": "https://api.tasiaviewer.work/update.json"}}
+        }))
+        .unwrap();
+        let config = PublicConfig::from_json(&bytes).unwrap();
+        assert_eq!(config.welcome.as_deref(), Some("Welcome to Aurora"));
+        assert_eq!(config.marks.get(&id).unwrap().label(), Some("Builder"));
+        assert!(config.update_source.is_some());
+    }
+
+    #[test]
+    fn missing_or_invalid_welcome_is_ignored() {
+        for bytes in [
+            br#"{}"#.as_slice(),
+            br#"{"welcome":""}"#.as_slice(),
+            br#"{"welcome":"   \n\t  "}"#.as_slice(),
+            br#"{"welcome":42}"#.as_slice(),
+            br#"{"welcome":["hello"]}"#.as_slice(),
+            br#"{"welcome":{"text":"hello"}}"#.as_slice(),
+        ] {
+            assert!(PublicConfig::from_json(bytes).unwrap().welcome.is_none());
         }
     }
 }

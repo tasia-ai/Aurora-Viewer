@@ -32,6 +32,24 @@ pub struct TrustedPublisher {
     pub label: String,
 }
 
+/// A local owner pin binding an extension id to a trusted signing key. Pins do
+/// not relax signature verification or trust requirements.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerPin {
+    pub extension_id: String,
+    pub key_id: String,
+    pub label: String,
+}
+
+/// Rotation metadata exposed for explicit review. It never transfers trust silently.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RotationReview {
+    pub previous_key_id: String,
+    pub key_id: String,
+    pub previous_key_trusted: bool,
+    pub owner_pin_satisfied: bool,
+}
+
 /// Safe metadata shown to the extension manager before installation consent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExtensionReview {
@@ -51,6 +69,10 @@ pub struct ExtensionReview {
     pub previous_signature_key: Option<String>,
     /// Whether the update asks for permissions not previously granted.
     pub permissions_changed: bool,
+    /// Local owner pin matching this extension ID, if one exists.
+    pub owner_pin: Option<OwnerPin>,
+    /// Rotation metadata from a v2 manifest, when present.
+    pub rotation: Option<RotationReview>,
 }
 
 /// A package that has passed validation but has not yet been installed or granted permissions.
@@ -64,6 +86,11 @@ impl StagedExtension {
     /// Read the package review data for an install or update consent screen.
     pub fn review(&self) -> &ExtensionReview {
         &self.review
+    }
+
+    /// Access the validated package for persistent storage checks.
+    pub fn package(&self) -> &ValidatedPackage {
+        &self.package
     }
 }
 
@@ -132,6 +159,10 @@ pub enum ManagerError {
     UnverifiedAcknowledgementRequired,
     /// An update changes publisher keys and requires explicit user review.
     PublisherIdentityChanged,
+    /// A local policy blocked the extension by id, key or content hash.
+    Blocked,
+    /// Package signing key does not satisfy a local owner pin.
+    OwnerPinMismatch,
     /// The guest trapped, exhausted fuel or produced an invalid API response.
     RuntimeFailure,
 }
@@ -154,6 +185,8 @@ impl std::fmt::Display for ManagerError {
             Self::CapabilityViolation => "extension requested an ungranted capability",
             Self::UnverifiedAcknowledgementRequired => "unverified extension requires explicit user acknowledgement",
             Self::PublisherIdentityChanged => "extension publisher key changed and requires explicit acknowledgement",
+            Self::Blocked => "extension is blocked by local policy",
+            Self::OwnerPinMismatch => "extension signing key does not match local owner pin",
             Self::RuntimeFailure => "extension failed and was quarantined",
         })
     }
@@ -172,6 +205,7 @@ pub struct ExtensionManager {
     supported_api: Version,
     safe_mode: bool,
     trusted_publishers: BTreeMap<String, String>,
+    owner_pins: BTreeMap<String, OwnerPin>,
     extensions: BTreeMap<String, InstalledExtension>,
 }
 
@@ -182,6 +216,7 @@ impl ExtensionManager {
             supported_api,
             safe_mode: false,
             trusted_publishers: BTreeMap::new(),
+            owner_pins: BTreeMap::new(),
             extensions: BTreeMap::new(),
         }
     }
@@ -194,6 +229,7 @@ impl ExtensionManager {
             .map(|publisher| (publisher.key_id.clone(), publisher.label.clone()))
             .collect();
         let trusted_keys: HashSet<_> = self.trusted_publishers.keys().cloned().collect();
+        self.owner_pins.retain(|_, pin| trusted_keys.contains(&pin.key_id));
         for extension in self.extensions.values_mut() {
             let still_trusted = extension
                 .signature
@@ -205,9 +241,25 @@ impl ExtensionManager {
         }
     }
 
+    /// Replace owner pins. Pins must reference trusted keys and never enable execution by themselves.
+    pub(crate) fn set_owner_pins(&mut self, pins: &[OwnerPin]) {
+        let trusted_keys: HashSet<_> = self.trusted_publishers.keys().cloned().collect();
+        self.owner_pins = pins
+            .iter()
+            .filter(|pin| trusted_keys.contains(&pin.key_id))
+            .cloned()
+            .map(|pin| (pin.extension_id.clone(), pin))
+            .collect();
+    }
+
+    pub fn owner_pins(&self) -> Vec<OwnerPin> {
+        self.owner_pins.values().cloned().collect()
+    }
+
     /// Explicitly revoking a key invalidates prior unverified acknowledgements
     /// for every package signed by it and disables those extensions.
     pub(crate) fn revoke_publisher(&mut self, key_id: &str) {
+        self.owner_pins.retain(|_, pin| pin.key_id != key_id);
         for extension in self.extensions.values_mut() {
             if extension.signature.as_ref().is_some_and(|signature| signature.key_id == key_id) {
                 extension.unverified_acknowledged = false;
@@ -268,16 +320,21 @@ impl ExtensionManager {
         let package = validate(bytes, &self.supported_api)?;
         let guest = GuestModule::compile(&package.module)?;
         let requested_permissions = parse_permissions(&package.manifest)?;
+        let owner_pin = self.owner_pins.get(&package.manifest.id).cloned();
+        let rotation = self.rotation_review(&package.manifest, package.signature.as_ref());
         let review = ExtensionReview {
             manifest: package.manifest.clone(),
             content_sha256: package.content_sha256,
             requested_permissions,
-            publisher_trust: self.publisher_trust(package.signature.as_ref()),
+            publisher_trust: self.publisher_trust_for(package.manifest.id.as_str(), package.signature.as_ref()),
             added_permissions: Vec::new(),
             publisher_identity_changed: false,
             previous_signature_key: None,
             permissions_changed: false,
+            owner_pin,
+            rotation,
         };
+        self.validate_owner_pin(&review, package.signature.as_ref())?;
         Ok(StagedExtension { review, package, guest })
     }
 
@@ -303,6 +360,7 @@ impl ExtensionManager {
         if self.extensions.contains_key(&staged.review.manifest.id) {
             return Err(ManagerError::AlreadyInstalled);
         }
+        self.validate_owner_pin(&staged.review, staged.package.signature.as_ref())?;
         if matches!(&staged.review.publisher_trust, PublisherTrustStatus::UnverifiedPlugin { .. }) && enable && !acknowledge_unverified {
             return Err(ManagerError::UnverifiedAcknowledgementRequired);
         }
@@ -364,6 +422,7 @@ impl ExtensionManager {
         if next_version <= current_version {
             return Err(ManagerError::InvalidUpdate);
         }
+        self.validate_owner_pin(&staged.review, staged.package.signature.as_ref())?;
         if matches!(&staged.review.publisher_trust, PublisherTrustStatus::UnverifiedPlugin { .. }) && enable && !acknowledge_unverified {
             return Err(ManagerError::UnverifiedAcknowledgementRequired);
         }
@@ -413,9 +472,12 @@ impl ExtensionManager {
         if self.safe_mode {
             return Err(ManagerError::SafeMode);
         }
-        let publisher_trust = {
+        let (publisher_trust, _) = {
             let extension = self.extensions.get(id).ok_or(ManagerError::NotInstalled)?;
-            self.publisher_trust(extension.signature.as_ref())
+            let publisher_trust = self.publisher_trust(extension.signature.as_ref());
+            let review = self.review_for_extension(id, extension)?;
+            self.validate_owner_pin(&review, extension.signature.as_ref())?;
+            (publisher_trust, review)
         };
         let extension = self.extensions.get_mut(id).ok_or(ManagerError::NotInstalled)?;
         if extension.state == ExtensionState::Quarantined {
@@ -489,13 +551,32 @@ impl ExtensionManager {
         Ok(ExtensionSummary {
             manifest: extension.manifest.clone(),
             content_sha256: extension.content_sha256,
-            publisher_trust: self.publisher_trust(extension.signature.as_ref()),
+            publisher_trust: self.publisher_trust_for(id, extension.signature.as_ref()),
             signature_key_id: extension.signature.as_ref().map(|signature| signature.key_id.clone()),
             unverified_acknowledged: extension.unverified_acknowledged,
             requested_permissions: permission_vec(&extension.requested),
             granted_permissions: permission_vec(&extension.granted),
             state: extension.state,
         })
+    }
+
+    fn review_for_extension(&self, id: &str, extension: &InstalledExtension) -> Result<ExtensionReview, ManagerError> {
+        Ok(ExtensionReview {
+            manifest: extension.manifest.clone(),
+            content_sha256: extension.content_sha256,
+            requested_permissions: permission_vec(&extension.requested),
+            publisher_trust: self.publisher_trust_for(id, extension.signature.as_ref()),
+            added_permissions: Vec::new(),
+            publisher_identity_changed: false,
+            previous_signature_key: None,
+            permissions_changed: false,
+            owner_pin: self.owner_pins.get(id).cloned(),
+            rotation: self.rotation_review(&extension.manifest, extension.signature.as_ref()),
+        })
+    }
+
+    fn publisher_trust_for(&self, _extension_id: &str, signature: Option<&VerifiedSignature>) -> PublisherTrustStatus {
+        self.publisher_trust(signature)
     }
 
     fn publisher_trust(&self, signature: Option<&VerifiedSignature>) -> PublisherTrustStatus {
@@ -511,6 +592,30 @@ impl ExtensionManager {
                 key_id: Some(signature.key_id.clone()),
             },
         }
+    }
+
+    fn rotation_review(&self, manifest: &Manifest, signature: Option<&VerifiedSignature>) -> Option<RotationReview> {
+        let rotation = manifest.rotation.as_ref()?;
+        let key_id = signature.map(|s| s.key_id.as_str()).unwrap_or(rotation.key_id.as_str());
+        Some(RotationReview {
+            previous_key_id: rotation.previous_key_id.clone(),
+            key_id: key_id.to_owned(),
+            previous_key_trusted: self.trusted_publishers.contains_key(&rotation.previous_key_id),
+            owner_pin_satisfied: self.owner_pins.get(&manifest.id).is_none_or(|pin| pin.key_id == key_id),
+        })
+    }
+
+    fn validate_owner_pin(&self, review: &ExtensionReview, signature: Option<&VerifiedSignature>) -> Result<(), ManagerError> {
+        let Some(pin) = self.owner_pins.get(&review.manifest.id) else {
+            return Ok(());
+        };
+        let Some(signature) = signature else {
+            return Err(ManagerError::UnverifiedAcknowledgementRequired);
+        };
+        if signature.key_id != pin.key_id {
+            return Err(ManagerError::OwnerPinMismatch);
+        }
+        Ok(())
     }
 
     /// Deliver one event only when enabled and all required input/output grants are present.

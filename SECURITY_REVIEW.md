@@ -17,9 +17,11 @@ Target locale: English only. Non-English catalogues are upstream compatibility d
 | Surface | Rule | Evidence | Verdict |
 |---|---|---|---|
 | Group-chat texture sharing | `permissions::held(...) & FULL == FULL` and `asset_uuid_shown`; RLVa `@viewtexture` checked for preview | commits `9e843fc2f`, `b731b21dd`; tests in `ui/chat.rs` | Pass |
-| WASM extension platform | signature verification, bounded store, account-scoped commands, no raw asset/network/secret capability | commits `9ee4eabb6`, `3155e9256`, `22ea8aefe`, `c8d9623ae`; `docs/extension-platform/capability-security-matrix.md` | Pass for POC; open items below |
+| WASM extension platform | signature verification, local owner pins, explicit blocklist, bounded store, account-scoped commands, no raw asset/network/secret capability | commits `9ee4eabb6`, `3155e9256`, `22ea8aefe`, `c8d9623ae`; `docs/extension-platform/capability-security-matrix.md` | Pass for hardened POC; re-audit pending |
 | Tasia public services / updater | public configuration only, HTTPS/443, no redirects, no credentials, four-MiB response cap; publication opt-in | `tasia_public_config.rs`, `aurora-updater/src/feed.rs`, `docs/TASIA_PUBLIC_CONFIG.md` | Pass |
 | Tasia HTTP clients | all five call sites built with `aurora_proxy::http_client`; HTTPS-only and no-redirect settings preserved | commit `9946652d6`; proxy guard in `check.ps1` | Pass |
+| Optional QUIC transport | opt-in, default off; strict advertised host/port, WebPKI, ALPN `opensim-ll/1`; no direct connection around a configured proxy; authenticated `quicready` only over QUIC; UDP fallback without reconnect | `aurora-net/src/quic_transport.rs`, `circuit.rs`, `session.rs`; focused tests | Pass for code; grid validation pending |
+| Flickr snapshot upload | fixed trusted proxy only, HTTPS/no redirects/bounded body, public runtime token never persisted, strict `flickr.com` URL validation, no direct Flickr credentials | `snapshot/flickr_proxy.rs` and viewer wiring; focused tests | Pass for code; proxy/grid validation pending |
 | Multiscreen / detached windows | no capability URL or window title used to carry Aurora-only data | commit `416ad7b16`; `outside.rs`, `window_display.rs` | Pass; human monitor validation pending |
 | World map live mask | viewer-local reconstruction only; no server writes, no hidden bits in names or assets | commit `362a7d163`; `ui/worldmap/live_mask.rs`, `planet.rs` | Pass; visual acceptance pending |
 | Protected-folder links and hidden keys | shared permission rule used in both interface styles; hidden suffix cannot be surfaced as a normal key | commit `ba16fe287`; `ui/inventory/replace_links.rs`, `settings/registry.rs` | Pass |
@@ -35,8 +37,12 @@ Target locale: English only. Non-English catalogues are upstream compatibility d
 - `signature.json` is detached Ed25519 and never trusted from the package payload itself.
 - Account scope is hashed; commands cannot be replayed into another account's storage.
 - No raw asset id, inventory item, credential or capability is exposed to a guest.
+- A local owner pin binds an extension id to a trusted signing key; it never relaxes signature verification or the explicit unverified/publisher-change acknowledgement.
+- Key rotation is reported in the review with the previous key and pin status; trust is never transferred silently. Existing acknowledgement rules remain mandatory.
+- A bounded local blocklist by id, key, content hash or archive hash rejects install, update, enable, dispatch and restore; malformed blocklist files fail closed.
+- Registry and trust registry migrate from v1 to v2 atomically with rollback on save failure; v1 packages remain valid.
 
-Open POC items, recorded in `KNOWN_ISSUES.md`: owner-pinned trust roots, rotation/revocation/blocklist, rollback tests, migration path and a re-audit after any extension-chain change.
+Open POC item, recorded in `KNOWN_ISSUES.md`: a fresh adversarial audit is required after any further change to the extension chain.
 
 ## Final checks
 

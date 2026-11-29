@@ -91,7 +91,7 @@ impl SnapshotUi {
         let mut released = false;
         if on {
             released = std::mem::take(&mut self.freeze);
-            if matches!(self.destination, Destination::Profile | Destination::Email) {
+            if matches!(self.destination, Destination::Profile | Destination::Email | Destination::Flickr) {
                 self.pano_restore = Some(self.destination);
                 self.destination = Destination::Disk;
             }
@@ -112,6 +112,8 @@ pub enum Destination {
     Profile,
     /// A postcard (LLPanelSnapshotPostcard).
     Email,
+    /// Flickr through the viewer's trusted proxy (no direct Flickr credentials).
+    Flickr,
 }
 
 /// The e-mail of a postcard (panel_postcard_message.xml).
@@ -146,6 +148,16 @@ pub struct ProfileView {
     /// The web profile knows who we are (the login's OpenID cookie came).
     pub ready: bool,
     pub size: (u32, u32),
+}
+
+/// A photo for Flickr, through the trusted proxy only.
+pub struct FlickrView {
+    /// `TASIA_FLICKR_PUBLIC_TOKEN` is present, or the demo mock is active.
+    pub available: bool,
+    /// The proxy can be reached with the viewer token.
+    pub connected: bool,
+    /// The Flickr account name reported by the proxy.
+    pub account: Option<String>,
 }
 
 /// The environment under the photo's light, for its Light section.
@@ -199,6 +211,10 @@ pub struct View<'a> {
     pub profile_posted: bool,
     /// The destination is a postcard.
     pub email: Option<EmailView>,
+    /// The destination is Flickr (the trusted proxy).
+    pub flickr: Option<FlickrView>,
+    /// A Flickr upload succeeded ("Open").
+    pub flickr_posted: bool,
     /// Preferences' exposure, under the photo's own.
     pub exposure: f32,
     /// Preferences' shadow quality and ambient occlusion, under the
@@ -263,6 +279,12 @@ pub enum Action {
     ShowItem,
     /// Open our profile (its feed shows the post).
     ShowProfile,
+    /// Open the Flickr photo in the browser.
+    OpenFlickr(String),
+    /// Connect the Flickr proxy account.
+    FlickrConnect,
+    /// Disconnect the Flickr proxy account.
+    FlickrDisconnect,
     /// Open the personal lighting window.
     PersonalLighting,
     /// "Keep this light": the photo's environment becomes the user's.
@@ -463,8 +485,8 @@ impl SnapshotUi {
     fn actions(&mut self, ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Vec<Action>) {
         ui.add_space(4.0);
         let busy = view.busy.is_some();
-        ui.horizontal(|ui| match (&view.email, &view.inventory, &view.profile) {
-            (Some(mail), _, _) => {
+        ui.horizontal(|ui| match (&view.email, &view.inventory, &view.profile, &view.flickr) {
+            (Some(mail), _, _, _) => {
                 let ready = !busy && mail.available;
                 if widgets::action_button_if(
                     ui,
@@ -480,7 +502,7 @@ impl SnapshotUi {
                     out.push(Action::Take);
                 }
             }
-            (None, _, Some(prof)) => {
+            (None, _, Some(prof), _) => {
                 let ready = !busy && prof.connected && prof.ready;
                 if widgets::action_button_if(
                     ui,
@@ -496,7 +518,23 @@ impl SnapshotUi {
                     out.push(Action::Take);
                 }
             }
-            (None, Some(inv), None) => {
+            (None, _, _, Some(flickr)) => {
+                let ready = !busy && flickr.available && flickr.connected;
+                if widgets::action_button_if(
+                    ui,
+                    p,
+                    "brand-flickr-filled",
+                    aurora_i18n::tr!("photo-flickr-upload"),
+                    ActionKind::Primary,
+                    Vec2::new(ui.available_width(), 32.0),
+                    ready,
+                )
+                .clicked()
+                {
+                    out.push(Action::Take);
+                }
+            }
+            (None, Some(inv), None, None) => {
                 let ready = !busy && inv.connected && inv.cost.is_some();
                 if widgets::action_button_if(
                     ui,
@@ -512,7 +550,7 @@ impl SnapshotUi {
                     out.push(Action::Take);
                 }
             }
-            (None, None, None) => {
+            (None, None, None, None) => {
                 let take_w = ui.available_width() - 34.0;
                 ui.add_enabled_ui(!busy, |ui| {
                     if widgets::action_button(
@@ -542,11 +580,16 @@ impl SnapshotUi {
             // the button on the right, the text cut before it (a long file
             // name never widens the window)
             let line = Vec2::new(ui.available_width(), 26.0);
+            let shown = text.strip_prefix("FLICKR_URL:").unwrap_or(text);
             ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = match () {
                     _ if *error => None,
                     _ if view.item_saved => Some((aurora_i18n::tr!("photo-show-in-inventory"), Action::ShowItem)),
                     _ if view.profile_posted => Some((aurora_i18n::tr!("photo-profile-show"), Action::ShowProfile)),
+                    _ if view.flickr_posted => view
+                        .message
+                        .and_then(|(m, _)| m.strip_prefix("FLICKR_URL:"))
+                        .map(|url| (aurora_i18n::tr!("photo-flickr-open"), Action::OpenFlickr(url.to_owned()))),
                     _ => view
                         .last_saved
                         .map(|path| (aurora_i18n::tr!("photo-open"), Action::OpenPhoto(path.to_path_buf()))),
@@ -558,7 +601,7 @@ impl SnapshotUi {
                 }
                 let color = if *error { p.danger } else { p.success };
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate());
+                    ui.add(egui::Label::new(RichText::new(shown).size(12.0).color(color)).truncate());
                 });
             });
         }
@@ -723,15 +766,18 @@ impl SnapshotUi {
         }
 
         section(ui, p, "send-filled", aurora_i18n::tr!("photo-section-destination"));
+        let flickr_available = view.flickr.is_some();
         let mut dest = match self.destination {
             Destination::Disk => 0,
             Destination::Inventory => 1,
             Destination::Profile => 2,
             Destination::Email => 3,
+            Destination::Flickr => 4,
         };
         // (a panorama goes to the disk or the inventory: the profile and the
         // postcard are dimmed, with their reason)
         let off = self.pano.then(|| aurora_i18n::tr!("photo-not-in-360"));
+        let flickr_off = (!flickr_available).then(|| aurora_i18n::tr!("photo-flickr-unavailable"));
         if widgets::segmented_with_disabled(
             ui,
             p,
@@ -741,20 +787,22 @@ impl SnapshotUi {
                 (aurora_i18n::tr!("photo-destination-inventory"), true),
                 (aurora_i18n::tr!("photo-destination-profile"), true),
                 (aurora_i18n::tr!("photo-destination-email"), true),
+                (aurora_i18n::tr!("photo-destination-flickr"), flickr_available),
             ],
-            &[None, None, off, off],
+            &[None, None, off, off, off.or(flickr_off)],
         ) {
             self.destination = match dest {
                 1 => Destination::Inventory,
                 2 => Destination::Profile,
                 3 => Destination::Email,
+                4 => Destination::Flickr,
                 _ => Destination::Disk,
             };
             out.push(Action::Changed);
         }
-        match (&view.email, &view.inventory, &view.profile) {
-            (Some(mail), _, _) => self.postcard_form(ui, p, s, mail),
-            (None, _, Some(prof)) => {
+        match (&view.email, &view.inventory, &view.profile, &view.flickr) {
+            (Some(mail), _, _, _) => self.postcard_form(ui, p, s, mail),
+            (None, _, Some(prof), _) => {
                 if !prof.connected {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-profile-offline")).color(p.muted));
                 } else if !prof.ready {
@@ -773,7 +821,36 @@ impl SnapshotUi {
                     widgets::switch(ui, p, &mut s.profile_location);
                 });
             }
-            (None, Some(inv), None) => {
+            (None, _, _, Some(flickr)) => {
+                if !flickr.available {
+                    ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-unavailable")).color(p.muted));
+                } else if !flickr.connected {
+                    ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-not-connected")).color(p.muted));
+                    if widgets::action_button(
+                        ui,
+                        p,
+                        "brand-flickr-filled",
+                        aurora_i18n::tr!("photo-flickr-connect"),
+                        ActionKind::Flat,
+                        Vec2::new(ui.available_width(), 28.0),
+                    )
+                    .clicked()
+                    {
+                        out.push(Action::FlickrConnect);
+                    }
+                } else {
+                    let account = flickr
+                        .account
+                        .as_deref()
+                        .filter(|a| !a.is_empty())
+                        .unwrap_or_else(|| aurora_i18n::tr!("photo-flickr-account-unknown"));
+                    ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-connected-as", account = account)).color(p.ink));
+                    if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-flickr-disconnect")).clicked() {
+                        out.push(Action::FlickrDisconnect);
+                    }
+                }
+            }
+            (None, Some(inv), None, None) => {
                 let cost = match (inv.connected, inv.cost) {
                     (false, _) => aurora_i18n::tr!("photo-inventory-offline").to_string(),
                     (true, Some(cost)) => aurora_i18n::tr!("photo-upload-cost", cost = cost).to_string(),
@@ -781,14 +858,14 @@ impl SnapshotUi {
                 };
                 ui.label(RichText::new(cost).color(p.ink));
             }
-            (None, None, None) if self.pano => {
+            (None, None, None, None) if self.pano => {
                 // (the Legacy Viewer's 360° picture: a JPEG at quality 95 with its
                 // panorama XMP block)
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-360-format")).color(p.ink));
                 });
             }
-            (None, None, None) => {
+            (None, None, None, None) => {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
                     let mut i = FileFormat::ALL.iter().position(|f| *f == s.format).unwrap_or(0);
                     let options: Vec<(&str, bool)> = FileFormat::ALL.iter().map(|f| (f.label(), true)).collect();
@@ -2077,6 +2154,17 @@ mod tests {
         assert_eq!(ui.destination, Destination::Inventory);
     }
 
+    #[test]
+    fn flickr_destination_is_unavailable_when_not_exposed() {
+        let mut ui = SnapshotUi {
+            destination: Destination::Flickr,
+            ..Default::default()
+        };
+        // 360° mode must never keep Flickr.
+        assert!(!ui.set_pano(true));
+        assert_eq!(ui.destination, Destination::Disk);
+    }
+
     fn test_view<'a>(catalog: &'a crate::world::env_select::SettingsCatalog) -> View<'a> {
         View {
             window: (1280, 720),
@@ -2094,6 +2182,8 @@ mod tests {
             profile: None,
             profile_posted: false,
             email: None,
+            flickr: None,
+            flickr_posted: false,
             exposure: 0.0,
             shadow_quality: 0,
             ambient_occlusion: 0,

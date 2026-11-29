@@ -10,6 +10,7 @@ use super::{Monitor, fmt};
 use crate::theme::Palette;
 use crate::ui::widgets;
 use aurora_i18n::tr;
+use aurora_net::QuicStatus;
 use aurora_net::probe::{HTTP_KINDS, HttpKind};
 use egui::{Sense, vec2};
 
@@ -276,6 +277,7 @@ fn regions(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
         let cols = [
             Col::new(tr!("monitor-col-region"), 0.0, false),
             Col::new(tr!("monitor-col-role"), 110.0, false),
+            Col::new(tr!("monitor-col-quic"), 90.0, false),
             Col::new(tr!("monitor-col-dilation"), 80.0, true),
             Col::new(tr!("monitor-col-last-packet"), 100.0, true),
         ];
@@ -293,10 +295,24 @@ fn regions(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
                 tr!("monitor-region-neighbour")
             };
             draw::cell_text(ui, c[1], cy, role, false, p.muted, draw::BODY);
+            let quic = match r.quic {
+                QuicStatus::Disabled => tr!("monitor-quic-disabled"),
+                QuicStatus::Unsupported => tr!("monitor-quic-unsupported"),
+                QuicStatus::Connecting => tr!("monitor-quic-connecting"),
+                QuicStatus::Ready => tr!("monitor-quic-ready"),
+                QuicStatus::Failed => tr!("monitor-quic-failed"),
+            };
+            let quic_color = match r.quic {
+                QuicStatus::Ready => p.teal,
+                QuicStatus::Failed => p.warn,
+                QuicStatus::Connecting => p.muted,
+                QuicStatus::Unsupported | QuicStatus::Disabled => p.muted_dim,
+            };
+            draw::cell_text(ui, c[2], cy, quic, false, quic_color, draw::BODY);
             let slow = r.dilation < 0.9;
             draw::cell_text(
                 ui,
-                c[2],
+                c[3],
                 cy,
                 &aurora_i18n::number(f64::from(r.dilation), 2),
                 true,
@@ -312,7 +328,7 @@ fn regions(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
             } else {
                 "–".into()
             };
-            draw::cell_text(ui, c[3], cy, &age, true, p.muted, draw::BODY);
+            draw::cell_text(ui, c[4], cy, &age, true, p.muted, draw::BODY);
         }
     });
 }

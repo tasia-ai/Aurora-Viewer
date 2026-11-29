@@ -504,6 +504,16 @@ pub struct OptionsUi {
     pub extension_ack_publisher_change: bool,
     /// Per-extension unverified acknowledgements being made in the installed list.
     pub extension_enable_acknowledgements: HashSet<String>,
+    /// Owner pin input fields (extensions security tab).
+    pub extension_owner_pin_extension_id: String,
+    pub extension_owner_pin_key_id: String,
+    pub extension_owner_pin_label: String,
+    /// Blocklist input fields (extensions security tab).
+    pub extension_block_id: String,
+    pub extension_block_key: String,
+    pub extension_block_content_hash: String,
+    pub extension_block_archive_hash: String,
+    pub extension_block_reason: String,
     pub tab: usize,
     /// The search of the sidebar, and the view of the modified settings.
     pub query: String,

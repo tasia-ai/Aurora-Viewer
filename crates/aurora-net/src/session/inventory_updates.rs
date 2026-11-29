@@ -370,6 +370,7 @@ mod tests {
         let (notecard_copy_tx, _) = mpsc::unbounded_channel();
         let (inventory_move_tx, _) = mpsc::unbounded_channel();
         let (inventory_udp_tx, _) = mpsc::unbounded_channel();
+        let (quic_events, _) = mpsc::channel(8);
         let sim = Sim::new(address, 10);
         let mut session = Session {
             default_perms: Default::default(),
@@ -385,6 +386,8 @@ mod tests {
             notecard_copy_tx,
             inventory_move_tx,
             inventory_udp_tx,
+            quic_enabled: false,
+            quic_events,
             appearance_serial: 0,
             appearance_queue: Default::default(),
             own_profile: None,

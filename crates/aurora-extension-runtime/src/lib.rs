@@ -33,6 +33,14 @@ const MAX_PATH_DEPTH: usize = 8;
 const MAX_RATIO: u64 = 100;
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 
+/// Additive v2 metadata describing a publisher key rotation.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestRotation {
+    pub previous_key_id: String,
+    pub key_id: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -46,6 +54,10 @@ pub struct Manifest {
     #[serde(default)]
     pub network_domains: Vec<String>,
     pub publisher: String,
+    #[serde(default)]
+    pub owner_id: Option<String>,
+    #[serde(default)]
+    pub rotation: Option<ManifestRotation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -433,7 +445,7 @@ fn validate_path(path: &str, is_dir: bool) -> Result<(), PackageError> {
 }
 
 fn validate_manifest(manifest: &Manifest, supported_api: &Version) -> Result<(), PackageError> {
-    if manifest.manifest_version != 1 {
+    if manifest.manifest_version != 1 && manifest.manifest_version != 2 {
         return Err(invalid("unsupported manifest version"));
     }
     if manifest.id.is_empty()
@@ -456,6 +468,21 @@ fn validate_manifest(manifest: &Manifest, supported_api: &Version) -> Result<(),
         || manifest.publisher.chars().any(char::is_control)
     {
         return Err(invalid("invalid extension identity"));
+    }
+    if manifest.manifest_version == 1 && (manifest.owner_id.is_some() || manifest.rotation.is_some()) {
+        return Err(invalid("manifest v1 does not support v2 trust metadata"));
+    }
+    if let Some(owner_id) = &manifest.owner_id
+        && (owner_id.trim().is_empty() || owner_id.len() > 128 || owner_id.chars().any(char::is_control) || owner_id != owner_id.trim())
+    {
+        return Err(invalid("invalid manifest owner id"));
+    }
+    if let Some(rotation) = &manifest.rotation
+        && (!signature::valid_key_id(&rotation.previous_key_id)
+            || !signature::valid_key_id(&rotation.key_id)
+            || rotation.previous_key_id == rotation.key_id)
+    {
+        return Err(invalid("invalid manifest rotation metadata"));
     }
     Version::parse(&manifest.version).map_err(|_| invalid("invalid extension version"))?;
     let api = VersionReq::parse(&manifest.api).map_err(|_| invalid("invalid API compatibility range"))?;
@@ -501,7 +528,7 @@ mod tests {
         }
         writer.finish().expect("finish archive").into_inner()
     }
-    fn push_uleb(output: &mut Vec<u8>, mut value: u32) {
+    pub(crate) fn push_uleb(output: &mut Vec<u8>, mut value: u32) {
         loop {
             let mut byte = (value & 0x7f) as u8;
             value >>= 7;
@@ -562,7 +589,7 @@ mod tests {
         module
     }
 
-    fn copy_module() -> Vec<u8> {
+    pub(crate) fn copy_module() -> Vec<u8> {
         handler_module(&[0, 0x20, 2, 0x20, 0, 0x20, 1, 0xfc, 0x0a, 0, 0, 0x20, 1, 0x0b])
     }
 

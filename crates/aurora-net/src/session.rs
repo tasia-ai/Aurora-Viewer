@@ -37,7 +37,8 @@ use crate::caps::{self, EqEvent, EqMessage};
 use crate::circuit::{Circuit, Resend};
 use crate::login::{self, LoginError, LoginRequest, LoginResponse};
 use crate::objects;
-use crate::stats::NetStats;
+use crate::quic_transport::{AdvertisedEndpoint, QuicClientConfig, QuicClientTransport, QuicEvent, QuicSender};
+use crate::stats::{NetStats, QuicStatus};
 use crate::terrain;
 use crate::throttle::{self, Throttle};
 use crate::transition;
@@ -187,6 +188,12 @@ struct Sim {
     /// in order, so a slow `360` can never land after the `default` that
     /// followed it.
     interest_tx: Option<mpsc::UnboundedSender<(String, InterestListMode)>>,
+    quic_endpoint: Option<AdvertisedEndpoint>,
+    quic_started: Option<Instant>,
+    quic_task: Option<JoinHandle<()>>,
+    quic_bootstrap: Option<Vec<u8>>,
+    quic_ready: bool,
+    quic_failed: bool,
 }
 
 impl Sim {
@@ -220,7 +227,27 @@ impl Sim {
             caps_asked_at: None,
             interest_list: InterestListMode::Default,
             interest_tx: None,
+            quic_endpoint: None,
+            quic_started: None,
+            quic_task: None,
+            quic_bootstrap: None,
+            quic_ready: false,
+            quic_failed: false,
         }
+    }
+}
+
+fn quic_status(enabled: bool, sim: &Sim) -> QuicStatus {
+    if !enabled {
+        QuicStatus::Disabled
+    } else if sim.quic_endpoint.is_none() {
+        QuicStatus::Unsupported
+    } else if sim.quic_ready {
+        QuicStatus::Ready
+    } else if sim.quic_failed {
+        QuicStatus::Failed
+    } else {
+        QuicStatus::Connecting
     }
 }
 
@@ -236,6 +263,9 @@ impl Drop for Sim {
             t.abort();
         }
         if let Some(t) = self.features_task.take() {
+            t.abort();
+        }
+        if let Some(t) = self.quic_task.take() {
             t.abort();
         }
     }
@@ -328,6 +358,8 @@ struct Session<'a> {
     notecard_copy_tx: mpsc::UnboundedSender<(u32, Result<(), String>)>,
     inventory_move_tx: mpsc::UnboundedSender<inventory_moves::Request>,
     inventory_udp_tx: mpsc::UnboundedSender<inventory_udp::Request>,
+    quic_enabled: bool,
+    quic_events: mpsc::Sender<QuicSessionEvent>,
     /// AgentSetAppearance messages sent this session (their SerialNum).
     appearance_serial: u32,
     /// UpdateAvatarAppearance requests: one at a time, the newest version.
@@ -404,6 +436,12 @@ struct Session<'a> {
     attach_queue: attach_queue::AttachQueue,
     inventory_merchant_pending: bool,
     next_inventory_callback: u32,
+}
+
+enum QuicSessionEvent {
+    Connected { simulator: SocketAddr, sender: QuicSender },
+    Packet { simulator: SocketAddr, packet: Vec<u8> },
+    Failed { simulator: SocketAddr, error: String },
 }
 
 /// The packet counters the bandwidth asked is adjusted from.
@@ -587,6 +625,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     let (notecard_copy_tx, mut notecard_copy_rx) = mpsc::unbounded_channel();
     let (inventory_move_tx, mut inventory_move_rx) = mpsc::unbounded_channel();
     let (inventory_udp_tx, mut inventory_udp_rx) = mpsc::unbounded_channel();
+    let (quic_event_tx, mut quic_event_rx) = mpsc::channel(128);
     let (object_cache, mut object_cache_rx) = object_cache::ObjectCaches::new(sh.object_cache_dir.lock().clone());
     let mut s = Session {
         sh,
@@ -636,6 +675,8 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         notecard_copy_tx,
         inventory_move_tx,
         inventory_udp_tx,
+        quic_enabled: req.quic_enabled,
+        quic_events: quic_event_tx,
         appearance_serial: 0,
         appearance_queue: Default::default(),
         own_profile: None,
@@ -652,7 +693,14 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         throttle::group(s.throttle.asked())[4]
     );
     let addr = SocketAddr::V4(SocketAddrV4::new(login.sim_ip, login.sim_port));
-    s.add_sim(addr, login.region_handle(), (login.region_size_x, login.region_size_y), true);
+    let quic_endpoint = if req.quic_enabled { login.quic_endpoint() } else { None };
+    s.add_sim_with_quic(
+        addr,
+        login.region_handle(),
+        (login.region_size_x, login.region_size_y),
+        true,
+        quic_endpoint,
+    );
     s.set_main(addr, login.seed_capability.clone());
     s.complete_agent_movement(addr);
 
@@ -668,13 +716,17 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
             r = sock.recv_from(&mut buf) => {
                 woke = Instant::now();
                 match r {
-                    Ok(Some((range, from))) => s.on_datagram(&buf[range], from),
+                    Ok(Some((range, from))) => s.on_datagram(&buf[range], from, false),
                     Ok(None) => {}
                     Err(e) => {
                         // Windows reports ICMP port unreachable as recv errors.
                         log::debug!("udp recv error: {e}");
                     }
                 }
+            }
+            Some(event) = quic_event_rx.recv() => {
+                woke = Instant::now();
+                s.on_quic_event(event);
             }
             _ = tick.tick() => {
                 woke = Instant::now();
@@ -815,11 +867,28 @@ impl Session<'_> {
     /// `login`: the first region of the session, whose UseCircuitCode has
     /// llstartup.cpp's own resend policy.
     fn add_sim(&mut self, addr: SocketAddr, handle: RegionHandle, size: (u32, u32), login: bool) {
+        self.add_sim_with_quic(addr, handle, size, login, None);
+    }
+
+    fn add_sim_with_quic(
+        &mut self,
+        addr: SocketAddr,
+        handle: RegionHandle,
+        size: (u32, u32),
+        login: bool,
+        quic_endpoint: Option<AdvertisedEndpoint>,
+    ) {
         if self.sims.contains_key(&addr) {
             return;
         }
         let mut sim = Sim::new(addr, handle);
         sim.size = size;
+        sim.quic_endpoint = if self.quic_enabled { quic_endpoint } else { None };
+        if sim.quic_endpoint.is_some() {
+            sim.circuit.arm_quic_bootstrap();
+            sim.quic_started = Some(Instant::now());
+        }
+        let endpoint = sim.quic_endpoint.clone();
         self.sims.insert(addr, sim);
         let mut m = UseCircuitCode::default();
         m.circuit_code.code = self.login.circuit_code;
@@ -831,9 +900,155 @@ impl Session<'_> {
             sim.ucc_seq = Some(seq);
             sim.ucc_sent_at = Instant::now();
             sim.ucc_login = login;
+            sim.quic_bootstrap = sim.circuit.unacked_wire_packet(seq);
+        }
+        if let Some(endpoint) = endpoint {
+            self.start_quic(addr, endpoint);
         }
         transition::link(|| format!("UseCircuitCode sent to region {} ({addr})", transition::grid(handle)));
         self.sh.stats.sim_count.store(self.sims.len() as u32, Ordering::Relaxed);
+    }
+
+    fn start_quic(&mut self, simulator: SocketAddr, endpoint: AdvertisedEndpoint) {
+        // Never bypass a configured SOCKS/HTTP proxy. QUIC has no supported
+        // proxy transport here; stay on UDP and report unsupported.
+        if aurora_proxy::rule().any_proxy {
+            log::warn!("QUIC advertised for {simulator} but a proxy is configured; staying on UDP (no direct QUIC bypass)");
+            if let Some(sim) = self.sims.get_mut(&simulator) {
+                sim.quic_failed = true;
+                sim.quic_started = None;
+                sim.quic_bootstrap = None;
+            }
+            return;
+        }
+        let events = self.quic_events.clone();
+        let task = tokio::spawn(async move {
+            // proxy-guard: QUIC is refused above when any proxy is configured; this direct DNS lookup is on the no-proxy path only.
+            let peer = match tokio::net::lookup_host((endpoint.host.as_str(), endpoint.port)).await {
+                Ok(mut addresses) => addresses.next(),
+                Err(error) => {
+                    let _ = events
+                        .send(QuicSessionEvent::Failed {
+                            simulator,
+                            error: format!("endpoint lookup failed: {error}"),
+                        })
+                        .await;
+                    return;
+                }
+            };
+            let Some(peer) = peer else {
+                let _ = events
+                    .send(QuicSessionEvent::Failed {
+                        simulator,
+                        error: "advertised endpoint resolved to no addresses".into(),
+                    })
+                    .await;
+                return;
+            };
+            let config = QuicClientConfig {
+                server_name: endpoint.host,
+                ..QuicClientConfig::default()
+            };
+            let mut transport = match QuicClientTransport::connect(peer, config).await {
+                Ok(transport) => transport,
+                Err(error) => {
+                    let _ = events
+                        .send(QuicSessionEvent::Failed {
+                            simulator,
+                            error: error.to_string(),
+                        })
+                        .await;
+                    return;
+                }
+            };
+            if events
+                .send(QuicSessionEvent::Connected {
+                    simulator,
+                    sender: transport.sender(),
+                })
+                .await
+                .is_err()
+            {
+                return;
+            }
+            loop {
+                match transport.recv().await {
+                    Ok(Some(QuicEvent::StreamPacket(packet))) => {
+                        if events.send(QuicSessionEvent::Packet { simulator, packet }).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Some(QuicEvent::Closed(error))) | Err(error) => {
+                        let _ = events
+                            .send(QuicSessionEvent::Failed {
+                                simulator,
+                                error: error.to_string(),
+                            })
+                            .await;
+                        break;
+                    }
+                    Ok(None) => {
+                        let _ = events
+                            .send(QuicSessionEvent::Failed {
+                                simulator,
+                                error: "QUIC event stream closed".into(),
+                            })
+                            .await;
+                        break;
+                    }
+                }
+            }
+        });
+        if let Some(sim) = self.sims.get_mut(&simulator) {
+            sim.quic_task = Some(task);
+        } else {
+            task.abort();
+        }
+    }
+
+    fn on_quic_event(&mut self, event: QuicSessionEvent) {
+        match event {
+            QuicSessionEvent::Connected { simulator, sender } => {
+                let Some(sim) = self.sims.get_mut(&simulator) else { return };
+                if sim.quic_started.is_none() {
+                    return;
+                }
+                let Some(bootstrap) = sim.quic_bootstrap.as_deref() else {
+                    sim.circuit.fallback_quic(&self.sock, &self.sh.stats);
+                    sim.quic_failed = true;
+                    return;
+                };
+                if let Err(error) = sim.circuit.begin_quic(sender, bootstrap) {
+                    log::warn!("QUIC bootstrap for {simulator} failed; continuing over UDP: {error}");
+                    sim.circuit.fallback_quic(&self.sock, &self.sh.stats);
+                    sim.quic_failed = true;
+                    sim.quic_bootstrap = None;
+                    if let Some(task) = sim.quic_task.take() {
+                        task.abort();
+                    }
+                } else {
+                    log::info!("QUIC connected to advertised simulator endpoint for {simulator}; awaiting authenticated quicready");
+                }
+            }
+            QuicSessionEvent::Packet { simulator, packet } => {
+                self.on_quic_packet(&packet, simulator);
+            }
+            QuicSessionEvent::Failed { simulator, error } => {
+                if let Some(sim) = self.sims.get_mut(&simulator)
+                    && (sim.circuit.quic_ready() || sim.quic_started.is_some())
+                {
+                    log::warn!("QUIC circuit for {simulator} failed; falling back to UDP: {error}");
+                    sim.circuit.fallback_quic(&self.sock, &self.sh.stats);
+                    sim.quic_ready = false;
+                    sim.quic_failed = true;
+                    sim.quic_bootstrap = None;
+                    sim.quic_started = None;
+                    if let Some(task) = sim.quic_task.take() {
+                        task.abort();
+                    }
+                }
+            }
+        }
     }
 
     fn set_main(&mut self, addr: SocketAddr, seed: String) {
@@ -1464,6 +1679,7 @@ impl Session<'_> {
                 handle: Some(sim.handle),
                 time_dilation: sim.time_dilation,
                 last_packet: Some(sim.circuit.last_recv),
+                quic: quic_status(self.quic_enabled, sim),
             }));
         }
         *self.sh.stats.simulator_motion.lock() = self
@@ -1473,6 +1689,7 @@ impl Session<'_> {
                 handle: Some(sim.handle),
                 time_dilation: sim.time_dilation,
                 last_packet: Some(sim.circuit.last_recv),
+                quic: quic_status(self.quic_enabled, sim),
             });
     }
 
@@ -1540,6 +1757,27 @@ impl Session<'_> {
         self.publish_motion();
         self.object_cache.save_when_due(now);
         let stats = self.sh.stats.clone();
+        // QUIC readiness timeout: fall back to UDP and replay unacked reliable
+        // packets with original sequence numbers and RESENT.
+        let mut quic_timed_out = Vec::new();
+        for (addr, sim) in self.sims.iter() {
+            if !sim.quic_ready && sim.quic_started.is_some_and(|started| started.elapsed() > Duration::from_secs(5)) {
+                quic_timed_out.push(*addr);
+            }
+        }
+        for addr in quic_timed_out {
+            if let Some(sim) = self.sims.get_mut(&addr) {
+                log::warn!("QUIC readiness timed out for {addr}; falling back to UDP");
+                sim.circuit.fallback_quic(&self.sock, &stats);
+                sim.quic_ready = false;
+                sim.quic_failed = true;
+                sim.quic_started = None;
+                sim.quic_bootstrap = None;
+                if let Some(task) = sim.quic_task.take() {
+                    task.abort();
+                }
+            }
+        }
         // Deferred CompleteAgentMovement once UseCircuitCode is acked. At
         // login it waits for the ack itself, as llstartup.cpp STATE_WORLD_WAIT
         // does (gGotUseCircuitCodeAck); elsewhere 2 s are enough.
@@ -4327,6 +4565,27 @@ impl Session<'_> {
                         },
                     );
                 }
+                if self.quic_enabled
+                    && let Some(endpoint) = crate::quic_transport::advertised_endpoint(b, "sim_quic_host", "sim_quic_port")
+                    && let Some(sim) = self.sims.get_mut(&e.sim)
+                    && sim.quic_endpoint.is_none()
+                    && !sim.quic_ready
+                    && !sim.quic_failed
+                    && sim.quic_started.is_none()
+                {
+                    sim.quic_endpoint = Some(endpoint.clone());
+                    sim.quic_started = Some(Instant::now());
+                    sim.quic_bootstrap = sim.circuit.quic_bootstrap_wire();
+                    // If there is no reliable packet to authenticate/replay, do not start QUIC.
+                    if sim.quic_bootstrap.is_some() {
+                        self.start_quic(e.sim, endpoint);
+                    } else {
+                        sim.circuit.fallback_quic(&self.sock, &self.sh.stats);
+                        sim.quic_failed = true;
+                        sim.quic_started = None;
+                        sim.quic_endpoint = None;
+                    }
+                }
             }
             "EnableSimulator" => {
                 for info in b["SimulatorInfo"].as_array() {
@@ -4518,7 +4777,11 @@ impl Session<'_> {
 
     // ------------------------------------------------------------- packets
 
-    fn on_datagram(&mut self, data: &[u8], from: SocketAddr) {
+    fn on_quic_packet(&mut self, data: &[u8], from: SocketAddr) {
+        self.on_datagram(data, from, true);
+    }
+
+    fn on_datagram(&mut self, data: &[u8], from: SocketAddr, over_quic: bool) {
         let stats = &self.sh.stats;
         stats.packets_in.fetch_add(1, Ordering::Relaxed);
         stats.bytes_in.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -4547,7 +4810,7 @@ impl Session<'_> {
             return;
         }
         sim.circuit.note_sequence(pkt.sequence, pkt.resent(), stats);
-        match self.dispatch(from, &pkt) {
+        match self.dispatch(from, &pkt, over_quic) {
             // ack only now (the handler may also have removed the circuit)
             Ok(()) => {
                 if let Some(sim) = self.sims.get_mut(&from) {
@@ -4589,7 +4852,7 @@ impl Session<'_> {
         self.sims.get(&addr).map(|s| s.handle).unwrap_or(0)
     }
 
-    fn dispatch(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
+    fn dispatch(&mut self, from: SocketAddr, pkt: &IncomingPacket, over_quic: bool) -> Result<(), aurora_msg::DecodeError> {
         let id = pkt.id;
         if self.dispatch_inventory_upload(from, pkt)?
             || self.dispatch_inventory_preview(from, pkt)?
@@ -5543,6 +5806,25 @@ impl Session<'_> {
             );
         } else if id == GenericMessage::ID {
             let m: GenericMessage = pkt.decode()?;
+            let method = aurora_msg::field_str(&m.method_data.method);
+            if method.eq_ignore_ascii_case("quicready") {
+                if !over_quic {
+                    log::debug!("ignoring UDP quicready from {from}");
+                } else if m.agent_data.agent_id != self.agent_id() || m.agent_data.session_id != self.session_id() {
+                    log::warn!("ignoring unauthenticated QUIC quicready from {from}");
+                } else if let Some(sim) = self.sims.get_mut(&from) {
+                    if sim.circuit.mark_quic_ready() {
+                        sim.quic_ready = true;
+                        sim.quic_failed = false;
+                        sim.quic_started = None;
+                        sim.quic_bootstrap = None;
+                        log::info!("QUIC ready for {from}");
+                    } else {
+                        log::debug!("ignoring unexpected QUIC quicready from {from}");
+                    }
+                }
+                return Ok(());
+            }
             self.on_experience_generic(
                 m.agent_data.agent_id,
                 &m.method_data.method,
@@ -6955,7 +7237,7 @@ mod event_queue_tests {
             aurora_msg::build_packet(&message, 1, true, false, &[], &mut bytes);
             let packet = parse_packet(&bytes).expect("chat packet");
             for source in [main, neighbour, unknown] {
-                session.dispatch(source, &packet).expect("dispatch");
+                session.dispatch(source, &packet, false).expect("dispatch");
             }
         }
         session.main = Some(neighbour);
@@ -7084,7 +7366,7 @@ mod event_queue_tests {
             let mut bytes = Vec::new();
             aurora_msg::build_packet(&m, 1, true, false, &[], &mut bytes);
             session
-                .dispatch(from, &parse_packet(&bytes).expect("offer packet"))
+                .dispatch(from, &parse_packet(&bytes).expect("offer packet"), false)
                 .expect("dispatch");
         };
         let answer = |session: &mut Session<'_>, dialog: u8, transaction: Uuid| {
@@ -7150,7 +7432,7 @@ mod event_queue_tests {
             let mut bytes = Vec::new();
             aurora_msg::build_packet(&message, 1, true, false, &[], &mut bytes);
             session
-                .dispatch(source, &parse_packet(&bytes).expect("animation packet"))
+                .dispatch(source, &parse_packet(&bytes).expect("animation packet"), false)
                 .expect("dispatch");
             assert_eq!(
                 received
@@ -7235,6 +7517,7 @@ mod event_queue_tests {
         let (notecard_copy_tx, _) = mpsc::unbounded_channel();
         let (inventory_move_tx, _) = mpsc::unbounded_channel();
         let (inventory_udp_tx, _) = mpsc::unbounded_channel();
+        let (quic_events, _) = mpsc::channel(8);
         Session {
             sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
@@ -7247,6 +7530,8 @@ mod event_queue_tests {
             notecard_copy_tx,
             inventory_move_tx,
             inventory_udp_tx,
+            quic_enabled: false,
+            quic_events,
             appearance_serial: 0,
             appearance_queue: Default::default(),
             own_profile: None,
@@ -7313,7 +7598,7 @@ mod event_queue_tests {
         let mut bytes = Vec::new();
         aurora_msg::build_packet(&reply, 1, true, false, &[], &mut bytes);
         sock.writable().await.unwrap();
-        session.dispatch(addr, &parse_packet(&bytes).unwrap()).unwrap();
+        session.dispatch(addr, &parse_packet(&bytes).unwrap(), false).unwrap();
         assert!(received.try_iter().any(|(_, event)| matches!(event, NetEvent::TeleportRegionResolved { request: id, result: Ok(handle) } if id == request && handle == crate::origin_to_handle(256_000, 512_000))));
         assert!(session.pending_named_tp.is_none());
         // Dispatch must not enqueue a TeleportLocationRequest before the
@@ -7372,7 +7657,9 @@ mod event_queue_tests {
             });
             let mut bytes = Vec::new();
             aurora_msg::build_packet(&reply, 1, true, false, &[], &mut bytes);
-            session.dispatch(main, &parse_packet(&bytes).expect("map reply")).expect("dispatch");
+            session
+                .dispatch(main, &parse_packet(&bytes).expect("map reply"), false)
+                .expect("dispatch");
             assert!(session.pending_named_tp.is_none());
             let result = received
                 .try_iter()
@@ -7618,6 +7905,7 @@ mod script_dialog_tests {
         let (notecard_copy_tx, _) = mpsc::unbounded_channel();
         let (inventory_move_tx, _) = mpsc::unbounded_channel();
         let (inventory_udp_tx, _) = mpsc::unbounded_channel();
+        let (quic_events, _) = mpsc::channel(8);
         Session {
             sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
@@ -7630,6 +7918,8 @@ mod script_dialog_tests {
             notecard_copy_tx,
             inventory_move_tx,
             inventory_udp_tx,
+            quic_enabled: false,
+            quic_events,
             appearance_serial: 0,
             appearance_queue: Default::default(),
             own_profile: None,
@@ -7843,7 +8133,7 @@ mod script_dialog_tests {
         let mut bytes = Vec::new();
         aurora_msg::build_packet(&reply, 1, true, false, &[], &mut bytes);
         session
-            .dispatch(main_addr, &parse_packet(&bytes).expect("reply packet"))
+            .dispatch(main_addr, &parse_packet(&bytes).expect("reply packet"), false)
             .expect("dispatch reply");
         assert!(session.finished);
         assert!(matches!(ended(&received), Some(NetEvent::LoggedOut)));
@@ -8026,7 +8316,7 @@ mod script_dialog_tests {
                 let mut bytes = Vec::new();
                 aurora_msg::build_packet(&menu, 1, true, false, &[], &mut bytes);
                 session
-                    .dispatch(origin_addr, &parse_packet(&bytes).expect("menu packet"))
+                    .dispatch(origin_addr, &parse_packet(&bytes).expect("menu packet"), false)
                     .expect("dispatch menu");
                 let NetEvent::ScriptDialog {
                     sender,

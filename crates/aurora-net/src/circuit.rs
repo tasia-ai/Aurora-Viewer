@@ -3,6 +3,7 @@
 
 use crate::circuit_socket::DatagramOut;
 use crate::packet_loss::PacketLoss;
+use crate::quic_transport::{QuicSender, TransportState};
 use crate::stats::NetStats;
 use aurora_msg::packet::{PacketFlags, build_raw};
 use aurora_msg::{Msg, Writer};
@@ -128,6 +129,11 @@ pub struct Circuit {
     /// Reliable packets given up on since the last `take_dropped`.
     dropped: Vec<u32>,
     packet_loss: PacketLoss,
+    quic_sender: Option<QuicSender>,
+    quic_bootstrap_seq: Option<u32>,
+    quic_bootstrap_sent: bool,
+    quic_bootstrap_remove_on_ready: bool,
+    quic_ready: bool,
 }
 
 impl Circuit {
@@ -151,7 +157,111 @@ impl Circuit {
             buf: Vec::with_capacity(1500),
             dropped: Vec::new(),
             packet_loss: PacketLoss::default(),
+            quic_sender: None,
+            quic_bootstrap_seq: None,
+            quic_bootstrap_sent: false,
+            quic_bootstrap_remove_on_ready: false,
+            quic_ready: false,
         }
+    }
+
+    /// Retain the UseCircuitCode sequence while an advertised QUIC circuit
+    /// negotiates. Its UDP ACK alone cannot authenticate the new transport.
+    pub fn arm_quic_bootstrap(&mut self) {
+        self.quic_bootstrap_seq = Some(self.next_seq);
+        self.quic_bootstrap_sent = false;
+        self.quic_bootstrap_remove_on_ready = false;
+        self.quic_ready = false;
+    }
+
+    pub fn unacked_wire_packet(&self, seq: u32) -> Option<Vec<u8>> {
+        let packet = self.unacked.get(&seq)?;
+        let mut wire = Vec::with_capacity(packet.payload.len() + 64);
+        build_raw(&packet.payload, packet.zerocoded, seq, true, false, &[], &mut wire);
+        Some(wire)
+    }
+
+    /// A reliable packet suitable for authenticating a QUIC bootstrap. Prefers
+    /// the armed bootstrap sequence, then any unacked reliable packet.
+    pub fn quic_bootstrap_wire(&mut self) -> Option<Vec<u8>> {
+        if let Some(seq) = self.quic_bootstrap_seq
+            && let Some(wire) = self.unacked_wire_packet(seq)
+        {
+            self.quic_bootstrap_remove_on_ready = true;
+            return Some(wire);
+        }
+        let mut seqs: Vec<u32> = self.unacked.keys().copied().collect();
+        seqs.sort_unstable();
+        for seq in seqs.into_iter().rev() {
+            if let Some(wire) = self.unacked_wire_packet(seq) {
+                self.quic_bootstrap_seq = Some(seq);
+                self.quic_bootstrap_remove_on_ready = true;
+                return Some(wire);
+            }
+        }
+        None
+    }
+
+    pub fn begin_quic(&mut self, sender: QuicSender, bootstrap: &[u8]) -> Result<(), crate::quic_transport::QuicTransportError> {
+        if sender.state() != TransportState::Connected {
+            return Err(crate::quic_transport::QuicTransportError::Closed);
+        }
+        sender.send_frame(bootstrap, true)?;
+        self.quic_sender = Some(sender);
+        self.quic_bootstrap_sent = true;
+        Ok(())
+    }
+
+    /// Promote only after the expected quicready packet arrived over QUIC.
+    pub fn mark_quic_ready(&mut self) -> bool {
+        if !self.quic_bootstrap_sent || self.quic_sender.as_ref().is_none_or(|s| s.state() != TransportState::Connected) {
+            return false;
+        }
+        self.quic_ready = true;
+        if self.quic_bootstrap_remove_on_ready
+            && let Some(seq) = self.quic_bootstrap_seq.take()
+        {
+            self.unacked.remove(&seq);
+        } else {
+            self.quic_bootstrap_seq = None;
+        }
+        self.quic_bootstrap_remove_on_ready = false;
+        true
+    }
+
+    pub fn quic_ready(&self) -> bool {
+        self.quic_ready
+    }
+
+    /// Disconnect QUIC and replay still-unacknowledged packets on UDP with
+    /// their original LLUDP sequence numbers.
+    pub fn fallback_quic(&mut self, sock: &impl DatagramOut, stats: &NetStats) {
+        if let Some(mut sender) = self.quic_sender.take() {
+            sender.close();
+        } else if self.quic_bootstrap_seq.is_none() && !self.quic_bootstrap_sent {
+            return;
+        }
+        self.quic_ready = false;
+        self.quic_bootstrap_sent = false;
+        self.quic_bootstrap_remove_on_ready = false;
+        let mut seqs: Vec<u32> = self.unacked.keys().copied().collect();
+        seqs.sort_unstable();
+        let replayed_at = Instant::now();
+        for seq in seqs {
+            let Some(packet) = self.unacked.get(&seq) else { continue };
+            let mut wire = std::mem::take(&mut self.buf);
+            build_raw(&packet.payload, packet.zerocoded, seq, true, true, &[], &mut wire);
+            self.buf = wire;
+            self.raw_send_udp(sock, stats);
+            // A timeout may have triggered fallback at the same instant as
+            // the regular circuit tick. Start the UDP retry interval now so
+            // that the tick does not immediately send the packet twice.
+            if let Some(packet) = self.unacked.get_mut(&seq) {
+                packet.sent = replayed_at;
+            }
+            stats.resent.fetch_add(1, Ordering::Relaxed);
+        }
+        self.quic_bootstrap_seq = None;
     }
 
     /// Record provisional holes and recoveries; only the circuit tick
@@ -166,7 +276,7 @@ impl Circuit {
         }
     }
 
-    fn raw_send(&self, sock: &impl DatagramOut, stats: &NetStats) -> bool {
+    fn raw_send_udp(&self, sock: &impl DatagramOut, stats: &NetStats) -> bool {
         match sock.try_send_to(&self.buf, self.addr) {
             Ok(n) => {
                 stats.packets_out.fetch_add(1, Ordering::Relaxed);
@@ -179,6 +289,45 @@ impl Circuit {
                 false
             }
         }
+    }
+
+    fn is_bootstrap_wire(&self) -> bool {
+        !self.quic_ready
+            && self.quic_bootstrap_seq.is_some_and(|seq| {
+                self.buf
+                    .get(1..5)
+                    .is_some_and(|bytes| u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == seq)
+            })
+    }
+
+    fn raw_send(&mut self, sock: &impl DatagramOut, stats: &NetStats) -> bool {
+        if self.quic_ready
+            && let Some(sender) = &self.quic_sender
+        {
+            let reliable = self.buf.first().is_some_and(|flags| *flags & PacketFlags::RELIABLE != 0);
+            match sender.send_frame(&self.buf, reliable) {
+                Ok(()) => {
+                    stats.packets_out.fetch_add(1, Ordering::Relaxed);
+                    stats.bytes_out.fetch_add(self.buf.len() as u64, Ordering::Relaxed);
+                    return true;
+                }
+                Err(error) => {
+                    log::warn!("QUIC send to {} failed; falling back to UDP: {error}", self.addr);
+                    self.fallback_quic(sock, stats);
+                    if !reliable {
+                        return self.raw_send_udp(sock, stats);
+                    }
+                    return false;
+                }
+            }
+        }
+        // With an advertised route, UseCircuitCode is the QUIC bootstrap.
+        // Do not send a duplicate bootstrap over UDP while the async connect
+        // is pending; fallback_quic replays it there on failure or timeout.
+        if self.is_bootstrap_wire() {
+            return false;
+        }
+        self.raw_send_udp(sock, stats)
     }
 
     /// Encode and send a message, piggybacking pending acks. Returns the sequence number.
@@ -300,6 +449,9 @@ impl Circuit {
 
     pub fn ack_received(&mut self, ids: impl IntoIterator<Item = u32>) {
         for id in ids {
+            if self.quic_bootstrap_seq == Some(id) && !self.quic_ready {
+                continue;
+            }
             if let Some(packet) = self.unacked.remove(&id)
                 && let Some(receipt) = packet.offer
                 && receipt.transmitted
@@ -872,5 +1024,63 @@ mod tests {
         assert!(!c.is_unacked(seq), "given up after the third resend's wait");
         assert_eq!(c.take_dropped(), vec![seq]);
         assert_eq!(stats.resent.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn udp_ack_does_not_complete_an_armed_quic_bootstrap() {
+        let sock = bound().await;
+        let stats = NetStats::default();
+        let mut c = circuit();
+        c.arm_quic_bootstrap();
+        let seq = c.send_reliable_with(
+            &sock,
+            &stats,
+            &aurora_msg::msgs::UseCircuitCode::default(),
+            Resend::LOGIN_USE_CIRCUIT_CODE,
+        );
+        c.ack_received([seq]);
+        assert!(c.is_unacked(seq), "UDP ACK cannot authenticate QUIC");
+        c.on_receive(0, 2, &[seq]);
+        assert!(c.is_unacked(seq), "piggybacked UDP ACK cannot authenticate QUIC");
+    }
+
+    #[tokio::test]
+    async fn quic_bootstrap_fallback_replays_the_original_packet_over_udp() {
+        let simulator = bound().await;
+        let client = bound().await;
+        let stats = NetStats::default();
+        let mut c = Circuit::new(simulator.local_addr().expect("simulator address"));
+        c.arm_quic_bootstrap();
+        let seq = c.send_reliable_with(
+            &client,
+            &stats,
+            &aurora_msg::msgs::UseCircuitCode::default(),
+            Resend::LOGIN_USE_CIRCUIT_CODE,
+        );
+        let sent_before_fallback = c.unacked[&seq].sent;
+        let mut packet = [0u8; 1500];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), simulator.recv_from(&mut packet))
+                .await
+                .is_err()
+        );
+
+        c.fallback_quic(&client, &stats);
+        let (len, _) = tokio::time::timeout(Duration::from_secs(1), simulator.recv_from(&mut packet))
+            .await
+            .expect("UDP bootstrap replay timeout")
+            .expect("UDP bootstrap replay");
+        let replay = aurora_msg::parse_packet(&packet[..len]).expect("replayed LLUDP packet");
+        assert_eq!(replay.sequence, seq);
+        assert!(replay.flags & PacketFlags::RESENT != 0);
+        assert!(c.is_unacked(seq));
+        assert!(c.unacked[&seq].sent > sent_before_fallback);
+    }
+
+    #[test]
+    fn quic_ready_requires_a_connected_bootstrap_sender() {
+        let mut c = circuit();
+        assert!(!c.mark_quic_ready(), "a UDP GenericMessage cannot activate QUIC");
+        assert!(!c.quic_ready());
     }
 }

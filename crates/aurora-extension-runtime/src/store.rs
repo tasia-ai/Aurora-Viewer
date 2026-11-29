@@ -1,5 +1,5 @@
 use crate::{
-    ExtensionManager, ExtensionState, ExtensionSummary, ManagerError, PublisherKeyFile, StagedExtension, TrustedPublisher,
+    ExtensionManager, ExtensionState, ExtensionSummary, ManagerError, OwnerPin, PublisherKeyFile, StagedExtension, TrustedPublisher,
     parse_public_key_file, public_key_file,
 };
 use aurora_extension_api::{
@@ -18,14 +18,22 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const REGISTRY_VERSION: u32 = 1;
+const REGISTRY_VERSION: u32 = 2;
+const REGISTRY_VERSION_V1: u32 = 1;
 const MAX_REGISTRY_BYTES: u64 = 1024 * 1024;
 const MAX_INSTALLED_EXTENSIONS: usize = 32;
-const TRUST_REGISTRY_VERSION: u32 = 1;
+const TRUST_REGISTRY_VERSION: u32 = 2;
+const TRUST_REGISTRY_VERSION_V1: u32 = 1;
 const MAX_TRUST_REGISTRY_BYTES: u64 = 256 * 1024;
 const MAX_TRUSTED_PUBLISHERS: usize = 256;
 const MAX_PUBLISHER_LABEL_BYTES: usize = 128;
+const MAX_OWNER_PINS: usize = 256;
 const TRUST_REGISTRY_FILE: &str = "trusted_publishers.json";
+const BLOCKLIST_FILE: &str = "blocklist.json";
+const BLOCKLIST_VERSION: u32 = 1;
+const MAX_BLOCKLIST_BYTES: u64 = 256 * 1024;
+const MAX_BLOCKLIST_ENTRIES: usize = 512;
+const MAX_BLOCKLIST_REASON_BYTES: usize = 256;
 const EXTENSION_STORAGE_VERSION: u32 = 1;
 const MAX_EXTENSION_STORAGE_BYTES: u64 = 8 * 1024;
 const EXTENSION_STORAGE_DIR: &str = "extension_data";
@@ -83,6 +91,10 @@ struct RegistryEntry {
     /// Phase 1 installed packages were explicitly accepted after their unverified publisher claim was shown.
     #[serde(default = "legacy_unverified_acknowledged")]
     unverified_acknowledged: bool,
+    #[serde(default)]
+    accepted_rotation_from: Option<String>,
+    #[serde(default)]
+    owner_pin_key_id: Option<String>,
 }
 
 fn legacy_unverified_acknowledged() -> bool {
@@ -92,6 +104,15 @@ fn legacy_unverified_acknowledged() -> bool {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TrustRegistry {
+    schema_version: u32,
+    publishers: Vec<TrustedPublisherEntry>,
+    #[serde(default)]
+    owner_pins: Vec<OwnerPinEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TrustRegistryV1 {
     schema_version: u32,
     publishers: Vec<TrustedPublisherEntry>,
 }
@@ -111,6 +132,36 @@ struct TrustedPublisherEntry {
     label: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct OwnerPinEntry {
+    extension_id: String,
+    key_id: String,
+    label: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BlocklistEntry {
+    #[serde(default)]
+    pub extension_id: Option<String>,
+    #[serde(default)]
+    pub key_id: Option<String>,
+    #[serde(default)]
+    pub content_sha256: Option<String>,
+    #[serde(default)]
+    pub archive_sha256: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct BlocklistFile {
+    schema_version: u32,
+    #[serde(default)]
+    entries: Vec<BlocklistEntry>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum StoredState {
@@ -128,8 +179,12 @@ pub struct PersistentExtensionManager {
     archive_hashes: BTreeMap<String, String>,
     registry: Registry,
     trusted_publishers: Vec<TrustedPublisher>,
+    owner_pins: Vec<OwnerPin>,
+    blocklist: Vec<BlocklistEntry>,
     #[cfg(test)]
     registry_save_fail_after: std::cell::Cell<Option<usize>>,
+    #[cfg(test)]
+    trust_registry_save_fail_after: std::cell::Cell<Option<usize>>,
 }
 
 impl PersistentExtensionManager {
@@ -137,28 +192,37 @@ impl PersistentExtensionManager {
     pub fn open(root: impl Into<PathBuf>, supported_api: Version) -> Result<Self, PersistentManagerError> {
         let root = root.into();
         fs::create_dir_all(root.join("packages")).map_err(storage_error)?;
-        let trusted_publishers = load_trusted_publishers(&root)?;
+        let (trusted_publishers, owner_pins, trust_migrated) = load_trusted_publishers(&root)?;
+        let blocklist = load_blocklist(&root)?;
         let registry_path = root.join("registry.json");
-        let mut registry = if registry_path.exists() {
+        let (mut registry, registry_migrated) = if registry_path.exists() {
             let metadata = fs::metadata(&registry_path).map_err(storage_error)?;
             if metadata.len() > MAX_REGISTRY_BYTES {
                 return Err(storage("registry exceeds size limit"));
             }
             let bytes = fs::read(&registry_path).map_err(storage_error)?;
-            serde_json::from_slice::<Registry>(&bytes).map_err(|_| storage("registry is malformed"))?
-        } else {
-            Registry {
-                schema_version: REGISTRY_VERSION,
-                safe_mode: false,
-                extensions: Vec::new(),
+            let (mut registry, migrated) = load_registry(&bytes)?;
+            if migrated {
+                registry.schema_version = REGISTRY_VERSION;
             }
+            (registry, migrated)
+        } else {
+            (
+                Registry {
+                    schema_version: REGISTRY_VERSION,
+                    safe_mode: false,
+                    extensions: Vec::new(),
+                },
+                false,
+            )
         };
-        if registry.schema_version != REGISTRY_VERSION || registry.extensions.len() > MAX_INSTALLED_EXTENSIONS {
+        if registry.extensions.len() > MAX_INSTALLED_EXTENSIONS {
             return Err(storage("registry version or extension count is unsupported"));
         }
 
         let mut manager = ExtensionManager::new(supported_api.clone());
         manager.set_trusted_publishers(&trusted_publishers);
+        manager.set_owner_pins(&owner_pins);
         let mut archive_hashes = BTreeMap::new();
         let mut ids = HashSet::new();
         let mut disabled_for_missing_acknowledgement = false;
@@ -188,8 +252,21 @@ impl PersistentExtensionManager {
                 return Err(storage("stored package identity does not match registry"));
             }
             let grants = parse_permissions(&entry.permissions)?;
+            let review = staged.review().clone();
+            let blocked_reason = blocklist_reason(
+                &blocklist,
+                Some(&review.manifest.id),
+                staged.package().signature.as_ref().map(|signature| signature.key_id.as_str()),
+                Some(&review.content_sha256),
+                Some(entry.archive_sha256.as_str()),
+            );
             manager.install_with_ack(staged, &grants, false, entry.unverified_acknowledged, true)?;
-            match entry.state {
+            let mut target_state = entry.state;
+            if blocked_reason.is_some() && matches!(target_state, StoredState::Enabled) {
+                target_state = StoredState::Disabled;
+                registry.extensions[index].state = StoredState::Disabled;
+            }
+            match target_state {
                 StoredState::Disabled => {}
                 StoredState::Enabled => match manager.enable_with_ack(&entry.id, &grants, entry.unverified_acknowledged) {
                     Ok(()) => {}
@@ -211,11 +288,18 @@ impl PersistentExtensionManager {
             archive_hashes,
             registry,
             trusted_publishers,
+            owner_pins,
+            blocklist,
             #[cfg(test)]
             registry_save_fail_after: std::cell::Cell::new(None),
+            #[cfg(test)]
+            trust_registry_save_fail_after: std::cell::Cell::new(None),
         };
-        if disabled_for_missing_acknowledgement {
+        if registry_migrated || disabled_for_missing_acknowledgement {
             store.save_registry()?;
+        }
+        if trust_migrated {
+            store.save_trusted_publishers()?;
         }
         Ok(store)
     }
@@ -223,6 +307,64 @@ impl PersistentExtensionManager {
     /// Return safe metadata for locally trusted publisher keys.
     pub fn trusted_publishers(&self) -> &[TrustedPublisher] {
         &self.trusted_publishers
+    }
+
+    /// Return local owner pins. Pins bind extension IDs to trusted signing keys.
+    pub fn owner_pins(&self) -> &[OwnerPin] {
+        &self.owner_pins
+    }
+
+    /// Return the explicit local blocklist.
+    pub fn blocklist(&self) -> &[BlocklistEntry] {
+        &self.blocklist
+    }
+
+    /// Replace the local blocklist after validation and persist it atomically.
+    /// Blocked installed extensions are disabled on the next lifecycle check.
+    pub fn set_blocklist(&mut self, entries: Vec<BlocklistEntry>) -> Result<(), PersistentManagerError> {
+        let validated = validate_blocklist(entries)?;
+        let previous = self.blocklist.clone();
+        let previous_registry = self.registry.clone();
+        self.blocklist = validated;
+        if let Err(error) = self.save_blocklist() {
+            self.blocklist = previous;
+            return Err(error);
+        }
+        for entry in &mut self.registry.extensions {
+            let summary = self.manager.summary(&entry.id)?;
+            let blocked = blocklist_reason(
+                &self.blocklist,
+                Some(&entry.id),
+                summary.signature_key_id.as_deref(),
+                Some(&summary.content_sha256),
+                self.archive_hashes.get(&entry.id).map(String::as_str),
+            )
+            .is_some();
+            if blocked && matches!(entry.state, StoredState::Enabled) {
+                entry.state = StoredState::Disabled;
+                let _ = self.manager.disable(&entry.id);
+            }
+        }
+        if let Err(error) = self.save_registry() {
+            self.blocklist = previous;
+            self.registry = previous_registry;
+            let _ = self.save_blocklist();
+            let _ = self.reload_manager();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Return the local blocklist reason for an installed extension, if any.
+    pub fn blocklist_reason_for(&self, id: &str) -> Result<Option<String>, PersistentManagerError> {
+        let summary = self.manager.summary(id)?;
+        Ok(blocklist_reason(
+            &self.blocklist,
+            Some(id),
+            summary.signature_key_id.as_deref(),
+            Some(&summary.content_sha256),
+            self.archive_hashes.get(id).map(String::as_str),
+        ))
     }
 
     /// Add or update a publisher key only after the caller has shown its fingerprint for user consent.
@@ -236,7 +378,8 @@ impl PersistentExtensionManager {
             public_key: verified.public_key,
             label: label.trim().to_owned(),
         };
-        let previous = self.trusted_publishers.clone();
+        let previous_trusted = self.trusted_publishers.clone();
+        let previous_pins = self.owner_pins.clone();
         if let Some(existing) = self.trusted_publishers.iter_mut().find(|entry| entry.key_id == publisher.key_id) {
             if existing.public_key != publisher.public_key {
                 return Err(storage("publisher fingerprint collision"));
@@ -250,27 +393,33 @@ impl PersistentExtensionManager {
             self.trusted_publishers.sort_by(|a, b| a.key_id.cmp(&b.key_id));
         }
         if let Err(error) = self.save_trusted_publishers() {
-            self.trusted_publishers = previous;
+            self.trusted_publishers = previous_trusted;
+            self.owner_pins = previous_pins;
             return Err(error);
         }
         self.manager.set_trusted_publishers(&self.trusted_publishers);
+        self.manager.set_owner_pins(&self.owner_pins);
         Ok(publisher)
     }
 
     /// Explicitly revoke one key, disabling its packages and clearing old unverified acknowledgements.
     pub fn untrust_publisher(&mut self, key_id: &str) -> Result<(), PersistentManagerError> {
         let previous_trusted = self.trusted_publishers.clone();
+        let previous_pins = self.owner_pins.clone();
         let previous_registry = self.registry.clone();
         let old_len = self.trusted_publishers.len();
         self.trusted_publishers.retain(|publisher| publisher.key_id != key_id);
+        self.owner_pins.retain(|pin| pin.key_id != key_id);
         if self.trusted_publishers.len() == old_len {
             return Err(storage("publisher key is not trusted"));
         }
         if let Err(error) = self.save_trusted_publishers() {
             self.trusted_publishers = previous_trusted;
+            self.owner_pins = previous_pins;
             return Err(error);
         }
         self.manager.set_trusted_publishers(&self.trusted_publishers);
+        self.manager.set_owner_pins(&self.owner_pins);
         self.manager.revoke_publisher(key_id);
         for entry in &mut self.registry.extensions {
             let summary = self.manager.summary(&entry.id)?;
@@ -279,6 +428,84 @@ impl PersistentExtensionManager {
         }
         if let Err(error) = self.save_registry() {
             self.trusted_publishers = previous_trusted;
+            self.owner_pins = previous_pins;
+            self.registry = previous_registry;
+            let _ = self.save_trusted_publishers();
+            let _ = self.reload_manager();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Pin an extension ID to a trusted key. Pins do not relax trust or verification.
+    pub fn pin_owner(&mut self, extension_id: &str, key_id: &str, label: &str) -> Result<OwnerPin, PersistentManagerError> {
+        if !valid_extension_id(extension_id) {
+            return Err(storage("owner pin extension id is invalid"));
+        }
+        if !crate::signature::valid_key_id(key_id) {
+            return Err(storage("owner pin key id is invalid"));
+        }
+        if label.trim().is_empty() || label.len() > MAX_PUBLISHER_LABEL_BYTES || label.chars().any(char::is_control) {
+            return Err(storage("owner pin label is invalid"));
+        }
+        if !self.trusted_publishers.iter().any(|publisher| publisher.key_id == key_id) {
+            return Err(storage("owner pin key is not trusted"));
+        }
+        let pin = OwnerPin {
+            extension_id: extension_id.to_owned(),
+            key_id: key_id.to_owned(),
+            label: label.trim().to_owned(),
+        };
+        let previous_pins = self.owner_pins.clone();
+        let previous_registry = self.registry.clone();
+        if let Some(existing) = self.owner_pins.iter_mut().find(|existing| existing.extension_id == extension_id) {
+            *existing = pin.clone();
+        } else {
+            if self.owner_pins.len() >= MAX_OWNER_PINS {
+                return Err(storage("owner pin limit reached"));
+            }
+            self.owner_pins.push(pin.clone());
+            self.owner_pins.sort_by(|a, b| a.extension_id.cmp(&b.extension_id));
+        }
+        if let Err(error) = self.save_trusted_publishers() {
+            self.owner_pins = previous_pins;
+            return Err(error);
+        }
+        self.manager.set_owner_pins(&self.owner_pins);
+        for entry in &mut self.registry.extensions {
+            let summary = self.manager.summary(&entry.id)?;
+            entry.state = state_from_summary(&summary);
+        }
+        if let Err(error) = self.save_registry() {
+            self.owner_pins = previous_pins;
+            self.registry = previous_registry;
+            let _ = self.save_trusted_publishers();
+            let _ = self.reload_manager();
+            return Err(error);
+        }
+        Ok(pin)
+    }
+
+    /// Remove an owner pin. This does not grant trust or enable extensions.
+    pub fn unpin_owner(&mut self, extension_id: &str) -> Result<(), PersistentManagerError> {
+        let previous_pins = self.owner_pins.clone();
+        let previous_registry = self.registry.clone();
+        let old_len = self.owner_pins.len();
+        self.owner_pins.retain(|pin| pin.extension_id != extension_id);
+        if self.owner_pins.len() == old_len {
+            return Err(storage("owner pin is not set"));
+        }
+        if let Err(error) = self.save_trusted_publishers() {
+            self.owner_pins = previous_pins;
+            return Err(error);
+        }
+        self.manager.set_owner_pins(&self.owner_pins);
+        for entry in &mut self.registry.extensions {
+            let summary = self.manager.summary(&entry.id)?;
+            entry.state = state_from_summary(&summary);
+        }
+        if let Err(error) = self.save_registry() {
+            self.owner_pins = previous_pins;
             self.registry = previous_registry;
             let _ = self.save_trusted_publishers();
             let _ = self.reload_manager();
@@ -333,6 +560,17 @@ impl PersistentExtensionManager {
         let review = staged.review().clone();
         let id = review.manifest.id.clone();
         let archive_hash = digest_hex(package_bytes);
+        if blocklist_reason(
+            &self.blocklist,
+            Some(&id),
+            staged.package().signature.as_ref().map(|signature| signature.key_id.as_str()),
+            Some(&review.content_sha256),
+            Some(&archive_hash),
+        )
+        .is_some()
+        {
+            return Err(ManagerError::Blocked.into());
+        }
         let path = package_path(&self.root, &id, &archive_hash);
         write_immutable(&path, package_bytes)?;
         let summary = match self.manager.install_with_ack(
@@ -403,6 +641,18 @@ impl PersistentExtensionManager {
             return Err(ManagerError::PublisherIdentityChanged.into());
         }
         let review = staged.review().clone();
+        let archive_hash = digest_hex(package_bytes);
+        if blocklist_reason(
+            &self.blocklist,
+            Some(id),
+            staged.package().signature.as_ref().map(|signature| signature.key_id.as_str()),
+            Some(&review.content_sha256),
+            Some(&archive_hash),
+        )
+        .is_some()
+        {
+            return Err(ManagerError::Blocked.into());
+        }
         let requested: HashSet<_> = review.requested_permissions.iter().copied().collect();
         let approved: HashSet<_> = approved_permissions.iter().copied().collect();
         if approved.len() != approved_permissions.len() || !approved.is_subset(&requested) {
@@ -427,7 +677,6 @@ impl PersistentExtensionManager {
             .get(id)
             .cloned()
             .ok_or_else(|| storage("package hash is missing"))?;
-        let archive_hash = digest_hex(package_bytes);
         let new_package_path = package_path(&self.root, id, &archive_hash);
         write_immutable(&new_package_path, package_bytes)?;
 
@@ -443,6 +692,16 @@ impl PersistentExtensionManager {
             permissions,
             state: if enable { StoredState::Enabled } else { StoredState::Disabled },
             unverified_acknowledged: acknowledge_unverified,
+            accepted_rotation_from: review
+                .rotation
+                .as_ref()
+                .map(|rotation| rotation.previous_key_id.clone())
+                .or_else(|| old_entry.accepted_rotation_from.clone()),
+            owner_pin_key_id: review
+                .owner_pin
+                .as_ref()
+                .map(|pin| pin.key_id.clone())
+                .or_else(|| old_entry.owner_pin_key_id.clone()),
         };
         self.archive_hashes.insert(id.to_owned(), archive_hash);
         if let Err(error) = self.save_registry() {
@@ -507,6 +766,18 @@ impl PersistentExtensionManager {
         }
         if self.registry.safe_mode {
             return Err(ManagerError::SafeMode.into());
+        }
+        let entry_hash = self.archive_hashes.get(id).cloned();
+        if blocklist_reason(
+            &self.blocklist,
+            Some(id),
+            summary.signature_key_id.as_deref(),
+            Some(&summary.content_sha256),
+            entry_hash.as_deref(),
+        )
+        .is_some()
+        {
+            return Err(ManagerError::Blocked.into());
         }
         let old_entry = self.entry_mut(id)?.clone();
         let entry = self.entry_mut(id)?;
@@ -616,6 +887,26 @@ impl PersistentExtensionManager {
         id: &str,
         request: &aurora_extension_api::ExtensionRequest,
     ) -> Result<Vec<aurora_extension_api::ExtensionAction>, PersistentManagerError> {
+        let summary = self.manager.summary(id)?;
+        let entry_hash = self.archive_hashes.get(id).cloned();
+        if let Some(_reason) = blocklist_reason(
+            &self.blocklist,
+            Some(id),
+            summary.signature_key_id.as_deref(),
+            Some(&summary.content_sha256),
+            entry_hash.as_deref(),
+        ) {
+            if summary.state == ExtensionState::Enabled {
+                let old_entry = self.entry_mut(id)?.clone();
+                self.entry_mut(id)?.state = StoredState::Disabled;
+                if self.save_registry().is_ok() {
+                    let _ = self.manager.disable(id);
+                } else {
+                    *self.entry_mut(id)? = old_entry;
+                }
+            }
+            return Err(ManagerError::Blocked.into());
+        }
         let result = self.manager.dispatch(id, request);
         if matches!(
             result.as_ref(),
@@ -654,6 +945,18 @@ impl PersistentExtensionManager {
     /// Clear quarantine after user review; the extension remains disabled.
     pub fn clear_quarantine(&mut self, id: &str) -> Result<(), PersistentManagerError> {
         let summary = self.manager.summary(id)?;
+        let entry_hash = self.archive_hashes.get(id).cloned();
+        if blocklist_reason(
+            &self.blocklist,
+            Some(id),
+            summary.signature_key_id.as_deref(),
+            Some(&summary.content_sha256),
+            entry_hash.as_deref(),
+        )
+        .is_some()
+        {
+            return Err(ManagerError::Blocked.into());
+        }
         if summary.state == ExtensionState::Quarantined {
             let old_entry = self.entry_mut(id)?.clone();
             self.entry_mut(id)?.state = StoredState::Disabled;
@@ -674,6 +977,11 @@ impl PersistentExtensionManager {
     #[cfg(test)]
     pub(crate) fn inject_registry_save_failure_after(&self, successful_saves: usize) {
         self.registry_save_fail_after.set(Some(successful_saves));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_trust_registry_save_failure_after(&self, successful_saves: usize) {
+        self.trust_registry_save_fail_after.set(Some(successful_saves));
     }
 
     #[cfg(test)]
@@ -774,6 +1082,14 @@ impl PersistentExtensionManager {
     }
 
     fn save_trusted_publishers(&self) -> Result<(), PersistentManagerError> {
+        #[cfg(test)]
+        if let Some(remaining) = self.trust_registry_save_fail_after.get() {
+            if remaining == 0 {
+                self.trust_registry_save_fail_after.set(None);
+                return Err(storage("injected trust registry save failure"));
+            }
+            self.trust_registry_save_fail_after.set(Some(remaining - 1));
+        }
         let registry = TrustRegistry {
             schema_version: TRUST_REGISTRY_VERSION,
             publishers: self
@@ -788,6 +1104,15 @@ impl PersistentExtensionManager {
                     }
                 })
                 .collect(),
+            owner_pins: self
+                .owner_pins
+                .iter()
+                .map(|pin| OwnerPinEntry {
+                    extension_id: pin.extension_id.clone(),
+                    key_id: pin.key_id.clone(),
+                    label: pin.label.clone(),
+                })
+                .collect(),
         };
         let mut bytes = serde_json::to_vec_pretty(&registry).map_err(|_| storage("could not serialize trusted publishers"))?;
         bytes.push(b'\n');
@@ -798,18 +1123,72 @@ impl PersistentExtensionManager {
     }
 }
 
-fn load_trusted_publishers(root: &Path) -> Result<Vec<TrustedPublisher>, PersistentManagerError> {
+fn load_registry(bytes: &[u8]) -> Result<(Registry, bool), PersistentManagerError> {
+    if let Ok(registry) = serde_json::from_slice::<Registry>(bytes) {
+        if registry.schema_version == REGISTRY_VERSION {
+            return Ok((registry, false));
+        }
+        if registry.schema_version == REGISTRY_VERSION_V1 {
+            return Ok((registry, true));
+        }
+        return Err(storage("registry version or extension count is unsupported"));
+    }
+    if let Ok(registry) = serde_json::from_slice::<RegistryV1>(bytes) {
+        if registry.schema_version != REGISTRY_VERSION_V1 {
+            return Err(storage("registry version or extension count is unsupported"));
+        }
+        return Ok((
+            Registry {
+                schema_version: REGISTRY_VERSION,
+                safe_mode: registry.safe_mode,
+                extensions: registry.extensions,
+            },
+            true,
+        ));
+    }
+    Err(storage("registry is malformed"))
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RegistryV1 {
+    schema_version: u32,
+    safe_mode: bool,
+    extensions: Vec<RegistryEntry>,
+}
+
+fn load_trusted_publishers(root: &Path) -> Result<(Vec<TrustedPublisher>, Vec<OwnerPin>, bool), PersistentManagerError> {
     let path = root.join(TRUST_REGISTRY_FILE);
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new(), false));
     }
     let metadata = fs::metadata(&path).map_err(storage_error)?;
     if metadata.len() > MAX_TRUST_REGISTRY_BYTES {
         return Err(storage("trusted publisher registry exceeds size limit"));
     }
     let bytes = fs::read(path).map_err(storage_error)?;
-    let registry: TrustRegistry = serde_json::from_slice(&bytes).map_err(|_| storage("trusted publisher registry is malformed"))?;
-    if registry.schema_version != TRUST_REGISTRY_VERSION || registry.publishers.len() > MAX_TRUSTED_PUBLISHERS {
+    let (registry, migrated) = if let Ok(registry) = serde_json::from_slice::<TrustRegistry>(&bytes) {
+        let migrated = registry.schema_version == TRUST_REGISTRY_VERSION_V1;
+        if registry.schema_version != TRUST_REGISTRY_VERSION && registry.schema_version != TRUST_REGISTRY_VERSION_V1 {
+            return Err(storage("trusted publisher registry version or count is unsupported"));
+        }
+        (registry, migrated)
+    } else if let Ok(v1) = serde_json::from_slice::<TrustRegistryV1>(&bytes) {
+        if v1.schema_version != TRUST_REGISTRY_VERSION_V1 {
+            return Err(storage("trusted publisher registry version or count is unsupported"));
+        }
+        (
+            TrustRegistry {
+                schema_version: TRUST_REGISTRY_VERSION,
+                publishers: v1.publishers,
+                owner_pins: Vec::new(),
+            },
+            true,
+        )
+    } else {
+        return Err(storage("trusted publisher registry is malformed"));
+    };
+    if registry.publishers.len() > MAX_TRUSTED_PUBLISHERS || registry.owner_pins.len() > MAX_OWNER_PINS {
         return Err(storage("trusted publisher registry version or count is unsupported"));
     }
     let mut publishers = BTreeMap::new();
@@ -818,7 +1197,7 @@ fn load_trusted_publishers(root: &Path) -> Result<Vec<TrustedPublisher>, Persist
             return Err(storage("trusted publisher registry contains an invalid label"));
         }
         let key_file = PublisherKeyFile {
-            schema_version: TRUST_REGISTRY_VERSION,
+            schema_version: 1,
             algorithm: "ed25519".into(),
             key_id: entry.key_id,
             public_key: entry.public_key,
@@ -834,7 +1213,121 @@ fn load_trusted_publishers(root: &Path) -> Result<Vec<TrustedPublisher>, Persist
             return Err(storage("trusted publisher registry contains duplicate keys"));
         }
     }
-    Ok(publishers.into_values().collect())
+    let mut owner_pins = BTreeMap::new();
+    for entry in registry.owner_pins {
+        if !valid_extension_id(&entry.extension_id)
+            || !crate::signature::valid_key_id(&entry.key_id)
+            || entry.label.trim().is_empty()
+            || entry.label.len() > MAX_PUBLISHER_LABEL_BYTES
+            || entry.label.chars().any(char::is_control)
+        {
+            return Err(storage("trusted publisher registry contains an invalid owner pin"));
+        }
+        if !publishers.contains_key(&entry.key_id) {
+            return Err(storage("trusted publisher registry contains an owner pin for an unknown key"));
+        }
+        let pin = OwnerPin {
+            extension_id: entry.extension_id.clone(),
+            key_id: entry.key_id,
+            label: entry.label,
+        };
+        if owner_pins.insert(pin.extension_id.clone(), pin).is_some() {
+            return Err(storage("trusted publisher registry contains duplicate owner pins"));
+        }
+    }
+    Ok((publishers.into_values().collect(), owner_pins.into_values().collect(), migrated))
+}
+
+fn load_blocklist(root: &Path) -> Result<Vec<BlocklistEntry>, PersistentManagerError> {
+    let path = root.join(BLOCKLIST_FILE);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let metadata = fs::metadata(&path).map_err(storage_error)?;
+    if metadata.len() > MAX_BLOCKLIST_BYTES {
+        return Err(storage("blocklist exceeds size limit"));
+    }
+    let bytes = fs::read(path).map_err(storage_error)?;
+    let file: BlocklistFile = serde_json::from_slice(&bytes).map_err(|_| storage("blocklist is malformed"))?;
+    if file.schema_version != BLOCKLIST_VERSION {
+        return Err(storage("blocklist version or entry count is unsupported"));
+    }
+    validate_blocklist(file.entries)
+}
+
+fn validate_blocklist(entries: Vec<BlocklistEntry>) -> Result<Vec<BlocklistEntry>, PersistentManagerError> {
+    if entries.len() > MAX_BLOCKLIST_ENTRIES {
+        return Err(storage("blocklist version or entry count is unsupported"));
+    }
+    let mut out = Vec::with_capacity(entries.len());
+    for mut entry in entries {
+        entry.reason = entry.reason.trim().to_owned();
+        if entry.reason.is_empty() || entry.reason.len() > MAX_BLOCKLIST_REASON_BYTES || entry.reason.chars().any(char::is_control) {
+            return Err(storage("blocklist contains an invalid reason"));
+        }
+        let has_selector =
+            entry.extension_id.is_some() || entry.key_id.is_some() || entry.content_sha256.is_some() || entry.archive_sha256.is_some();
+        if !has_selector {
+            return Err(storage("blocklist entry has no selector"));
+        }
+        if let Some(id) = &entry.extension_id
+            && !valid_extension_id(id)
+        {
+            return Err(storage("blocklist contains an invalid extension id"));
+        }
+        if let Some(key_id) = &entry.key_id
+            && !crate::signature::valid_key_id(key_id)
+        {
+            return Err(storage("blocklist contains an invalid key id"));
+        }
+        if let Some(hash) = &entry.content_sha256
+            && !valid_digest(hash)
+        {
+            return Err(storage("blocklist contains an invalid content hash"));
+        }
+        if let Some(hash) = &entry.archive_sha256
+            && !valid_digest(hash)
+        {
+            return Err(storage("blocklist contains an invalid archive hash"));
+        }
+        out.push(entry);
+    }
+    Ok(out)
+}
+
+impl PersistentExtensionManager {
+    fn save_blocklist(&self) -> Result<(), PersistentManagerError> {
+        let file = BlocklistFile {
+            schema_version: BLOCKLIST_VERSION,
+            entries: self.blocklist.clone(),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&file).map_err(|_| storage("could not serialize blocklist"))?;
+        bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_BLOCKLIST_BYTES {
+            return Err(storage("blocklist exceeds size limit"));
+        }
+        atomic_write(&self.root.join(BLOCKLIST_FILE), &bytes)
+    }
+}
+
+fn blocklist_reason(
+    blocklist: &[BlocklistEntry],
+    extension_id: Option<&str>,
+    key_id: Option<&str>,
+    content_sha256: Option<&[u8; 32]>,
+    archive_hash: Option<&str>,
+) -> Option<String> {
+    let content = content_sha256.map(|bytes| digest_hex(bytes));
+    blocklist.iter().find_map(|entry| {
+        let matches = entry.extension_id.as_deref().is_none_or(|value| Some(value) == extension_id)
+            && entry.key_id.as_deref().is_none_or(|value| Some(value) == key_id)
+            && entry
+                .content_sha256
+                .as_deref()
+                .is_none_or(|value| content.as_deref() == Some(value))
+            && entry.archive_sha256.as_deref().is_none_or(|value| Some(value) == archive_hash);
+        matches.then(|| entry.reason.clone())
+    })
 }
 
 fn entry_from_summary(summary: &ExtensionSummary, archive_sha256: String) -> RegistryEntry {
@@ -851,6 +1344,8 @@ fn entry_from_summary(summary: &ExtensionSummary, archive_sha256: String) -> Reg
         permissions,
         state: state_from_summary(summary),
         unverified_acknowledged: summary.unverified_acknowledged,
+        accepted_rotation_from: None,
+        owner_pin_key_id: None,
     }
 }
 
@@ -1033,5 +1528,271 @@ mod extension_storage_tests {
         assert!(store.read_extension_storage(id).is_err());
         assert_eq!(std::fs::read(&path).expect("read original oversized bytes"), oversized);
         std::fs::remove_dir_all(root).expect("remove isolated test store");
+    }
+}
+
+#[cfg(test)]
+mod trust_hardening_tests {
+    use super::*;
+    use crate::signature::{SIGNATURE_MEMBER, generate_pkcs8, public_key_file, public_key_from_pkcs8, sign_manifest};
+    use std::io::{Cursor, Write};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    fn temp_root(label: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!("aurora-{label}-{}-{stamp}", std::process::id()))
+    }
+
+    fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default();
+        for (name, bytes) in entries {
+            writer.start_file(*name, options).expect("entry");
+            writer.write_all(bytes).expect("bytes");
+        }
+        writer.finish().expect("archive").into_inner()
+    }
+
+    fn manifest(version: &str) -> String {
+        format!(
+            r#"{{"manifest_version":1,"id":"dev.example.fixture","name":"Fixture","version":"{version}","api":">=1.0.0, <2.0.0","entry":"module.wasm","permissions":[],"network_domains":[],"publisher":"Test"}}"#
+        )
+    }
+
+    fn manifest_v2(version: &str, rotation: Option<(&str, &str)>) -> String {
+        let rotation = rotation
+            .map(|(prev, key)| format!(r#","rotation":{{"previous_key_id":"{prev}","key_id":"{key}"}}"#))
+            .unwrap_or_default();
+        format!(
+            r#"{{"manifest_version":2,"id":"dev.example.fixture","name":"Fixture","version":"{version}","api":">=1.0.0, <2.0.0","entry":"module.wasm","permissions":[],"network_domains":[],"publisher":"Test","owner_id":"owner.dev.example"{rotation}}}"#
+        )
+    }
+
+    fn wasm_module() -> Vec<u8> {
+        crate::tests::copy_module()
+    }
+
+    fn unsigned_package(version: &str) -> Vec<u8> {
+        archive(&[("manifest.json", manifest(version).as_bytes()), ("module.wasm", &wasm_module())])
+    }
+
+    fn signed_package(version: &str, pkcs8: &[u8]) -> Vec<u8> {
+        let manifest_json = manifest(version);
+        signed_package_with_manifest(&manifest_json, pkcs8)
+    }
+
+    fn signed_package_with_manifest(manifest_json: &str, pkcs8: &[u8]) -> Vec<u8> {
+        let wasm = wasm_module();
+        let unsigned = archive(&[("manifest.json", manifest_json.as_bytes()), ("module.wasm", &wasm)]);
+        let pkg = crate::validate(&unsigned, &Version::new(1, 0, 0)).expect("unsigned package");
+        let envelope = sign_manifest(&pkg.manifest, &pkg.content_sha256, pkcs8).expect("sign");
+        let sig = crate::signature::encode_envelope(&envelope).expect("encode");
+        archive(&[
+            ("manifest.json", manifest_json.as_bytes()),
+            ("module.wasm", &wasm),
+            (SIGNATURE_MEMBER, &sig),
+        ])
+    }
+
+    #[test]
+    fn migrates_v1_registry_and_trust_to_v2() {
+        let root = temp_root("ext-migrate-v1-v2");
+        fs::create_dir_all(root.join("packages")).expect("packages");
+        let bytes = unsigned_package("0.1.0");
+        let hash = digest_hex(&bytes);
+        let package_path = root.join("packages").join(format!("dev.example.fixture-{hash}.ext"));
+        fs::write(&package_path, &bytes).expect("package");
+        let registry_v1 = serde_json::json!({
+            "schema_version": 1,
+            "safe_mode": false,
+            "extensions": [{
+                "id": "dev.example.fixture",
+                "archive_sha256": hash,
+                "content_sha256": digest_hex(&crate::validate(&bytes, &Version::new(1,0,0)).expect("pkg").content_sha256),
+                "permissions": [],
+                "state": "disabled",
+                "unverified_acknowledged": true
+            }]
+        });
+        fs::write(root.join("registry.json"), serde_json::to_vec_pretty(&registry_v1).expect("json")).expect("write");
+        let trust_v1 = serde_json::json!({
+            "schema_version": 1,
+            "publishers": []
+        });
+        fs::write(
+            root.join("trusted_publishers.json"),
+            serde_json::to_vec_pretty(&trust_v1).expect("json"),
+        )
+        .expect("write trust");
+
+        let store = PersistentExtensionManager::open(&root, Version::new(1, 0, 0)).expect("open migrated store");
+        assert_eq!(store.list().len(), 1);
+        let reg: serde_json::Value = serde_json::from_slice(&fs::read(root.join("registry.json")).expect("read")).expect("parse");
+        assert_eq!(reg["schema_version"], 2);
+        let trust: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("trusted_publishers.json")).expect("read")).expect("parse");
+        assert_eq!(trust["schema_version"], 2);
+        assert!(trust["owner_pins"].is_array());
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn malformed_blocklist_fails_closed() {
+        let root = temp_root("ext-blocklist-malformed");
+        fs::create_dir_all(&root).expect("root");
+        fs::write(root.join(BLOCKLIST_FILE), b"{not json").expect("write");
+        let err = match PersistentExtensionManager::open(&root, Version::new(1, 0, 0)) {
+            Ok(_) => panic!("must fail closed"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, PersistentManagerError::Storage(_)));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn blocklist_blocks_install_update_enable_and_open() {
+        let root = temp_root("ext-blocklist-flow");
+        let pkcs8 = generate_pkcs8().expect("key");
+        let signer = public_key_from_pkcs8(&pkcs8).expect("signer");
+        let bytes = signed_package("0.1.0", &pkcs8);
+        let mut store = PersistentExtensionManager::open(&root, Version::new(1, 0, 0)).expect("open");
+        let key_file = serde_json::to_vec(&public_key_file(&signer.public_key)).expect("key file");
+        store.trust_publisher(&key_file, "Fixture").expect("trust");
+        store
+            .set_blocklist(vec![BlocklistEntry {
+                extension_id: Some("dev.example.fixture".into()),
+                key_id: None,
+                content_sha256: None,
+                archive_sha256: None,
+                reason: "local test".into(),
+            }])
+            .expect("set blocklist");
+        let staged = store.stage_install(&bytes).expect("stage");
+        let err = store
+            .install_with_ack(staged, &bytes, &[], true, false, false)
+            .expect_err("blocked install");
+        assert!(matches!(err, PersistentManagerError::Manager(ManagerError::Blocked)));
+
+        // Install allowed after unblock, then block by key and ensure enable/open fail/disable.
+        store.set_blocklist(vec![]).expect("clear");
+        let staged = store.stage_install(&bytes).expect("stage");
+        store.install_with_ack(staged, &bytes, &[], false, false, false).expect("install");
+        store
+            .set_blocklist(vec![BlocklistEntry {
+                extension_id: None,
+                key_id: Some(signer.key_id.clone()),
+                content_sha256: None,
+                archive_sha256: None,
+                reason: "key blocked".into(),
+            }])
+            .expect("block key");
+        let err = store.enable("dev.example.fixture", &[]).expect_err("enable blocked");
+        assert!(matches!(err, PersistentManagerError::Manager(ManagerError::Blocked)));
+        drop(store);
+        let reopened = PersistentExtensionManager::open(&root, Version::new(1, 0, 0)).expect("reopen");
+        assert_eq!(reopened.list()[0].state, ExtensionState::Disabled);
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn owner_pin_requires_pinned_key_and_rolls_back_on_registry_save_failure() {
+        let root = temp_root("ext-owner-pin");
+        let pkcs8_a = generate_pkcs8().expect("key a");
+        let pkcs8_b = generate_pkcs8().expect("key b");
+        let signer_a = public_key_from_pkcs8(&pkcs8_a).expect("signer a");
+        let signer_b = public_key_from_pkcs8(&pkcs8_b).expect("signer b");
+        let _bytes_a = signed_package("0.1.0", &pkcs8_a);
+        let bytes_b = signed_package("0.1.1", &pkcs8_b);
+        let mut store = PersistentExtensionManager::open(&root, Version::new(1, 0, 0)).expect("open");
+        for (signer, label) in [(&signer_a, "A"), (&signer_b, "B")] {
+            let key_file = serde_json::to_vec(&public_key_file(&signer.public_key)).expect("key");
+            store.trust_publisher(&key_file, label).expect("trust");
+        }
+        store.pin_owner("dev.example.fixture", &signer_a.key_id, "Owner A").expect("pin");
+        let err = match store.stage_install(&bytes_b) {
+            Ok(staged) => store
+                .install_with_ack(staged, &bytes_b, &[], true, false, false)
+                .expect_err("pin mismatch"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, PersistentManagerError::Manager(ManagerError::OwnerPinMismatch)));
+
+        // Rollback pin mutation when registry save fails after trust save.
+        store.inject_registry_save_failure_after(0);
+        let err = store
+            .pin_owner("dev.example.fixture", &signer_b.key_id, "Owner B")
+            .expect_err("save failure");
+        assert!(matches!(err, PersistentManagerError::Storage(_)));
+        assert_eq!(store.owner_pins()[0].key_id, signer_a.key_id);
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn trust_registry_save_failure_rolls_back_and_uses_test_hook() {
+        let root = temp_root("ext-trust-rollback");
+        let pkcs8 = generate_pkcs8().expect("key");
+        let signer = public_key_from_pkcs8(&pkcs8).expect("signer");
+        let mut store = PersistentExtensionManager::open(&root, Version::new(1, 0, 0)).expect("open");
+        store.inject_trust_registry_save_failure_after(0);
+        let key_file = serde_json::to_vec(&public_key_file(&signer.public_key)).expect("key");
+        let err = store.trust_publisher(&key_file, "Fixture").expect_err("injected failure");
+        assert!(matches!(err, PersistentManagerError::Storage(_)));
+        assert!(store.trusted_publishers().is_empty());
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn manifest_v2_rotation_is_reviewed_without_silent_trust_transfer() {
+        let root = temp_root("ext-rotation");
+        let pkcs8_a = generate_pkcs8().expect("key a");
+        let pkcs8_b = generate_pkcs8().expect("key b");
+        let signer_a = public_key_from_pkcs8(&pkcs8_a).expect("signer a");
+        let signer_b = public_key_from_pkcs8(&pkcs8_b).expect("signer b");
+        let manifest_a = manifest_v2("0.1.0", None);
+        let bytes_a = signed_package_with_manifest(&manifest_a, &pkcs8_a);
+        let manifest_b = manifest_v2("0.2.0", Some((&signer_a.key_id, &signer_b.key_id)));
+        let bytes_b = signed_package_with_manifest(&manifest_b, &pkcs8_b);
+
+        let mut store = PersistentExtensionManager::open(&root, Version::new(1, 0, 0)).expect("open");
+        let key_file_a = serde_json::to_vec(&public_key_file(&signer_a.public_key)).expect("key a");
+        store.trust_publisher(&key_file_a, "A").expect("trust a");
+        let staged = store.stage_install(&bytes_a).expect("stage a");
+        store
+            .install_with_ack(staged, &bytes_a, &[], true, false, false)
+            .expect("install a");
+
+        let staged = store.stage_update("dev.example.fixture", &bytes_b).expect("stage b");
+        assert!(staged.review().publisher_identity_changed);
+        let rotation = staged.review().rotation.as_ref().expect("rotation");
+        assert_eq!(rotation.previous_key_id, signer_a.key_id);
+        assert_eq!(rotation.key_id, signer_b.key_id);
+        assert!(rotation.previous_key_trusted);
+        let err = store
+            .update_with_ack("dev.example.fixture", staged, &bytes_b, &[], true, false, false)
+            .expect_err("ack required");
+        assert!(
+            matches!(
+                err,
+                PersistentManagerError::Manager(ManagerError::PublisherIdentityChanged)
+                    | PersistentManagerError::Manager(ManagerError::UnverifiedAcknowledgementRequired)
+            ),
+            "unexpected error: {err:?}"
+        );
+
+        let staged = store.stage_update("dev.example.fixture", &bytes_b).expect("stage b");
+        store
+            .update_with_ack("dev.example.fixture", staged, &bytes_b, &[], true, true, true)
+            .expect("explicit ack");
+        assert!(
+            matches!(
+                store.list()[0].publisher_trust,
+                crate::PublisherTrustStatus::UnverifiedPlugin { .. }
+            ),
+            "no silent trust transfer"
+        );
+        fs::remove_dir_all(root).expect("cleanup");
     }
 }

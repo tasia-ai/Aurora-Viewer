@@ -2057,6 +2057,10 @@ pub struct Settings {
     /// (Firestorm's ThrottleBandwidthKBPS; the default and the top of the
     /// range are Aurora's, `aurora_net::throttle::DEFAULT_KBPS`).
     pub bandwidth_kbps: u32,
+    /// Opt-in QUIC transport for simulator circuits. Default off: existing UDP
+    /// behavior is unchanged unless the simulator advertises a QUIC endpoint.
+    #[serde(default)]
+    pub quic_enabled: bool,
     /// How many asset downloads may be under way at once (Preferences ›
     /// Network and cache): automatic follows the link, or stays limited
     /// when a network adapter known to drop under it is present
@@ -3084,6 +3088,7 @@ impl Default for Settings {
             chat_log_legacy_default: None,
             chat_log_account: None,
             bandwidth_kbps: aurora_net::throttle::DEFAULT_KBPS as u32,
+            quic_enabled: false,
             download_connections: DownloadConnections::Automatic,
             no_neighbour_regions: false,
             proxy: Default::default(),
@@ -4739,6 +4744,16 @@ mod tests {
         assert!(!old.avatars);
         assert!(old.enabled);
         assert!(!old.all_objects);
+    }
+
+    #[test]
+    fn quic_enabled_defaults_off_and_deserializes_missing_field() {
+        use super::Settings;
+        assert!(!Settings::default().quic_enabled);
+        let old: Settings = serde_json::from_str(r#"{}"#).expect("older preferences");
+        assert!(!old.quic_enabled);
+        let enabled: Settings = serde_json::from_str(r#"{"quic_enabled":true}"#).expect("quic preferences");
+        assert!(enabled.quic_enabled);
     }
 
     #[test]
