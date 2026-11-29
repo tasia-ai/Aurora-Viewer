@@ -15,7 +15,7 @@ This is a **draft pre-release**, not a stable release. It integrates the current
 - Inventory/BOM/OpenSim: upstream bake-on-mesh parity, OpenSim support and Admin Mode preserved; Tasia protected-folder link rule and local appearance arrival refresh added.
 - Optional tip thank-you replies in nearby chat, disabled by default with a ten-second throttle.
 - Clipboard image staging and MP3 batch upload with mono 44.1 kHz decode, bounded segments and a results notecard.
-- Optional QUIC transport, default off, with UDP fallback, proxy refusal and authenticated readiness; runtime-only public client keys; public welcome/news in login; TasiaFeed snapshot upload and proxy-only Flickr upload with a public runtime token that is never persisted.
+- Optional QUIC transport, default off, with UDP fallback, proxy refusal and authenticated readiness; public client keys from a compiled application token with a runtime developer override; public welcome/news in login; TasiaFeed snapshot upload and proxy-only Flickr upload with a public runtime token that is never persisted.
 - Upstream accepted PRs `#5172` (Build window parity) and `#5165` (ray-traced GI foliage sparkle) ported.
 
 ## Upstream review
@@ -24,7 +24,7 @@ All priority upstream PRs were fetched and classified in `UPSTREAM_PR_REVIEW.md`
 
 ## Verification
 
-Automated validation, English-only test results, demo captures and checksums are recorded in `TEST_REPORT.md` and under `artifacts/`. The final full English-forced suite is green (`10962 passed; 0 failed; 22 ignored`), with strict Clippy, focused feature suites, the new login-news/grid/TasiaFeed demo scenarios and verified checksums. Human validation is tracked in `KNOWN_ISSUES.md` and `INTEGRATION_STATUS.md`.
+Automated validation, English-only test results, demo captures and checksums are recorded in `TEST_REPORT.md` and under `artifacts/`. The final full English-forced suite is green (`10970 passed; 0 failed; 22 ignored`), with strict Clippy, focused feature suites, the new login-news/grid/TasiaFeed demo scenarios and verified checksums. Human validation is tracked in `KNOWN_ISSUES.md` and `INTEGRATION_STATUS.md`.
 
 ## Important
 

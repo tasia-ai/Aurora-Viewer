@@ -420,11 +420,11 @@ pub(super) fn plate(env: &Env<'_>, tag: &Tag<'_>, st: &State, cache: &mut Cache)
         build(&mut mesh);
         env.painter.add(Shape::mesh(mesh));
     };
-    if let Some(look) = look {
+    if let Some(look) = &look {
         light(&|mesh| look.above(mesh, env.p, surface, ppp, t, alpha));
     }
     background(env, surface, st, alpha, farness, c, &mut cache.surface);
-    if let Some(look) = look {
+    if let Some(look) = &look {
         let width = (2.0 * SCALE).max(1.0 / ppp);
         light(&|mesh| look.border(mesh, env.p, surface, ppp, t, alpha, width, SCALE));
     }

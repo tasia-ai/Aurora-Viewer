@@ -1238,7 +1238,7 @@ impl App {
     }
 
     fn photo_flickr_available(&self) -> bool {
-        self.photo_flickr_demo_mode().is_some() || flickr_proxy::token_from_env().is_some()
+        self.photo_flickr_demo_mode().is_some() || flickr_proxy::public_token().is_some()
     }
 
     pub(super) fn photo_flickr_view(&self, window: (u32, u32)) -> FlickrView {
@@ -1246,13 +1246,13 @@ impl App {
         let _ = window;
         FlickrView {
             available: self.photo_flickr_available(),
-            connected: demo || (flickr_proxy::token_from_env().is_some() && self.snapshots.flickr_account.is_some()),
+            connected: demo || (flickr_proxy::public_token().is_some() && self.snapshots.flickr_account.is_some()),
             account: self.snapshots.flickr_account.clone(),
         }
     }
 
     fn photo_flickr_headers(&self) -> Option<(String, String)> {
-        let token = flickr_proxy::token_from_env()?.to_owned();
+        let token = flickr_proxy::public_token()?.to_owned();
         let avatar = self.world.agent_id.to_string();
         Some((avatar, token))
     }

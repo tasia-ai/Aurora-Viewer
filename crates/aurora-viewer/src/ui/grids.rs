@@ -28,7 +28,7 @@ pub fn request_open(ctx: &Context) {
 pub fn selector(ui: &mut egui::Ui, saved: &[Grid], uri: &mut String) {
     // Tasia's public catalogue is a session default, not a settings write:
     // saved grids of the same endpoint override it.
-    let catalogue = grids::catalogue(crate::tasia_public_config::grids(), saved);
+    let catalogue = grids::catalogue(&crate::tasia_public_config::grids(), saved);
     let catalogue = catalogue.as_slice();
     let selected_uri = grids::service(uri).ok();
     let selected = match crate::login_accounts::grid(uri) {

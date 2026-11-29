@@ -1,7 +1,7 @@
 //! TasiaFeed snapshot publishing, following `TasiaFeedUpload::uploadSnapshot`
 //! (`tasiafeedconnect.cpp`) from the Tasia Viewer 2026 source.
 //!
-//! The upload endpoint comes from the credential-free public configuration,
+//! The upload endpoint comes from the bounded public configuration,
 //! with the service's fixed endpoint as fallback. Only a validated Tasia
 //! post URL is returned to the photo UI.
 

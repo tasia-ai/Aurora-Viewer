@@ -250,6 +250,8 @@ pub struct LoginInfo {
     language: &'static str,
     /// `None` where nothing is downloaded: demo, updater test, previews.
     feed: Option<Feed>,
+    /// Public Tasia services: one background reader, polled with the login UI.
+    tasia: crate::tasia_public_config::Services,
 }
 
 /// Background downloads; each reply carries the language it was asked for.
@@ -288,6 +290,7 @@ impl LoginInfo {
             can_check_updates: true,
             language,
             feed: None,
+            tasia: crate::tasia_public_config::Services::default(),
         }
     }
 
@@ -296,6 +299,7 @@ impl LoginInfo {
     }
 
     fn with_source(rt: &tokio::runtime::Handle, source: Option<Source>, language: &'static str) -> Self {
+        let tasia = crate::tasia_public_config::Services::start(rt);
         let feed = source.map(|source| {
             let (tx, rx) = crossbeam_channel::unbounded();
             Feed {
@@ -311,6 +315,7 @@ impl LoginInfo {
             can_check_updates: false,
             language,
             feed,
+            tasia,
         };
         info.load();
         info
@@ -339,6 +344,7 @@ impl LoginInfo {
             self.language = language;
             self.load();
         }
+        self.tasia.poll();
         let Some(feed) = &self.feed else { return };
         while let Ok((language, news)) = feed.rx.try_recv() {
             // A reply for the language the user just left only fills its cache.

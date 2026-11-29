@@ -8,7 +8,10 @@
 //! Legacy Viewer only colours Linden names (`ui::colors::is_linden`).
 
 use super::World;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    OnceLock, RwLock,
+    atomic::{AtomicBool, Ordering},
+};
 use uuid::Uuid;
 
 /// The agent is on a Second Life grid (Agni or Aditi): the only grids
@@ -19,6 +22,107 @@ static SECOND_LIFE: AtomicBool = AtomicBool::new(false);
 /// The grid of the session is Second Life's (Agni or Aditi), or not.
 pub fn set_second_life(on: bool) {
     SECOND_LIFE.store(on, Ordering::Relaxed);
+}
+
+/// The grid of this session, used together with the UUID to select a public
+/// profile record. Empty record values mean Second Life.
+#[derive(Clone, Default)]
+struct SessionGrid {
+    url: String,
+    name: String,
+}
+
+fn session_grid() -> &'static RwLock<SessionGrid> {
+    static GRID: OnceLock<RwLock<SessionGrid>> = OnceLock::new();
+    GRID.get_or_init(|| {
+        RwLock::new(SessionGrid {
+            url: "secondlife.com".into(),
+            name: "Second Life".into(),
+        })
+    })
+}
+
+pub fn set_grid(url: &str, name: &str) {
+    if let Ok(mut grid) = session_grid().write() {
+        grid.url = url.to_owned();
+        grid.name = name.to_owned();
+    }
+}
+
+fn normalized_grid_url(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let input = if value.contains("://") {
+        value.to_owned()
+    } else {
+        format!("https://{value}")
+    };
+    let url = reqwest::Url::parse(&input).ok()?;
+    let host = url.host_str()?.trim_start_matches("www.").to_ascii_lowercase();
+    let port = url.port_or_known_default().unwrap_or(443);
+    Some(format!("{host}:{port}"))
+}
+
+fn normalized_grid_name(value: &str) -> Option<String> {
+    let folded: String = value
+        .trim()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if folded.is_empty() {
+        return None;
+    }
+    Some(match folded.as_str() {
+        "sl" | "agni" | "secondlife" => "secondlife".to_owned(),
+        "aditi" | "secondlifebeta" => "secondlifebeta".to_owned(),
+        _ => folded,
+    })
+}
+
+/// Whether a public profile record names the grid `url` / `name`.
+/// Empty record fields and `secondlife.com` / `secondlife` both name Second
+/// Life, as do its beta names. Kept pure for the unit tests.
+fn grid_matches_values(url: &str, name: &str, mark: &profile_marks::ProfileMark) -> bool {
+    let session_url = normalized_grid_url(url);
+    let session_name = normalized_grid_name(name);
+    let record_url = normalized_grid_url(&mark.grid_url);
+    let record_name = normalized_grid_name(&mark.grid_name);
+    let is_sl = |u: Option<&String>, n: Option<&String>| {
+        u.map(String::as_str) == Some("secondlife.com:443")
+            || n.is_some_and(|name| matches!(name.as_str(), "secondlife" | "secondlifebeta"))
+    };
+    let record_sl = is_sl(record_url.as_ref(), record_name.as_ref()) || (record_url.is_none() && record_name.is_none());
+    let session_sl = is_sl(session_url.as_ref(), session_name.as_ref()) || (session_url.is_none() && session_name.is_none());
+    if record_sl != session_sl {
+        return false;
+    }
+    if record_sl {
+        return true;
+    }
+    if let (Some(record), Some(session)) = (record_url, session_url)
+        && record != session
+    {
+        return false;
+    }
+    if let (Some(record), Some(session)) = (record_name, session_name)
+        && record != session
+    {
+        return false;
+    }
+    true
+}
+
+/// A profile mark belongs to the connected grid.
+pub fn grid_matches(mark: &profile_marks::ProfileMark) -> bool {
+    let (url, name) = session_grid()
+        .read()
+        .ok()
+        .map(|grid| (grid.url.clone(), grid.name.clone()))
+        .unwrap_or_default();
+    grid_matches_values(&url, &name, mark)
 }
 
 /// The team's avatar keys.
@@ -131,7 +235,7 @@ mod tests {
 #[allow(dead_code)] // Snapshot refresh helpers are reserved for later periodic refresh.
 pub mod profile_marks {
     use serde::Deserialize;
-    use std::collections::HashMap;
+    use std::sync::Arc;
     use uuid::Uuid;
 
     pub const MAX_RECORDS: usize = 512;
@@ -143,13 +247,20 @@ pub mod profile_marks {
         pub uuid: String,
         pub display_name: String,
         pub username: String,
+        /// Deliberately ignored: the public `page_name` is not an identity.
+        pub page_name: String,
         pub account_type: String,
         pub custom_title: String,
         pub badge_name: String,
         pub badge_icon: String,
         pub profile_text: String,
+        pub tooltip: String,
         pub tag_color: String,
         pub banner_url: String,
+        /// The UUID identifies the record together with these two fields.
+        /// Empty values mean Second Life, as does `secondlife.com`.
+        pub grid_url: String,
+        pub grid_name: String,
     }
 
     impl ProfileMark {
@@ -171,6 +282,23 @@ pub mod profile_marks {
             Uuid::parse_str(&self.uuid).ok().filter(|id| !id.is_nil())
         }
 
+        /// `badge_icon` is the operator's full URL; the common case is the
+        /// named PNG published by the Tasia badge service.
+        pub fn badge_url(&self) -> Option<String> {
+            if !self.badge_icon.is_empty() {
+                return Some(self.badge_icon.clone());
+            }
+            let name = self.badge_name.trim();
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' || byte == b'.')
+            {
+                return None;
+            }
+            Some(format!("{BADGE_ICON_BASE}{name}.png"))
+        }
+
         fn bounded(mut self) -> Self {
             fn clean(value: &mut String, max: usize) {
                 *value = value
@@ -187,13 +315,21 @@ pub mod profile_marks {
             clean(&mut self.username, 100);
             clean(&mut self.custom_title, 100);
             clean(&mut self.profile_text, 300);
+            clean(&mut self.tooltip, 300);
             clean(&mut self.badge_name, 80);
-            clean(&mut self.tag_color, 16);
+            clean(&mut self.grid_url, 256);
+            clean(&mut self.grid_name, 100);
+            self.badge_name
+                .retain(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-' || character == '.');
+            self.page_name.clear();
+            self.tag_color = self.tag_color.trim().chars().take(16).collect();
             self.banner_url = https_url(&self.banner_url);
             self.badge_icon = https_url(&self.badge_icon);
             self
         }
     }
+
+    const BADGE_ICON_BASE: &str = "https://api.tasiaviewer.work/viewer/profile/badge/";
 
     fn https_url(value: &str) -> String {
         let value = value.trim();
@@ -237,7 +373,16 @@ pub mod profile_marks {
     /// A complete, bounded snapshot. No global state and no network I/O.
     #[derive(Debug, Clone, Default)]
     pub struct ProfileMarks {
-        marks: HashMap<Uuid, ProfileMark>,
+        marks: Vec<Arc<ProfileMark>>,
+    }
+
+    /// The UUID alone is not a key: the operator may publish the same avatar
+    /// on several grids, so the last valid record per UUID and grid wins.
+    fn identity(mark: &ProfileMark) -> (Option<String>, Option<String>) {
+        (
+            super::normalized_grid_url(&mark.grid_url),
+            super::normalized_grid_name(&mark.grid_name),
+        )
     }
 
     impl ProfileMarks {
@@ -249,21 +394,35 @@ pub mod profile_marks {
                 return Err(ParseError::TooLarge);
             }
             let document: Document = serde_json::from_slice(bytes).map_err(ParseError::InvalidDocument)?;
-            let marks = document
-                .users
-                .into_iter()
-                .take(MAX_RECORDS)
-                .filter_map(|value| {
-                    let mark: ProfileMark = serde_json::from_value(value).ok()?;
-                    let id = mark.id()?;
-                    Some((id, mark.bounded()))
-                })
-                .collect();
+            let mut marks: Vec<Arc<ProfileMark>> = Vec::with_capacity(document.users.len().min(MAX_RECORDS));
+            for value in document.users.into_iter().take(MAX_RECORDS) {
+                let Ok(mark) = serde_json::from_value::<ProfileMark>(value) else {
+                    continue;
+                };
+                let Some(id) = mark.id() else { continue };
+                let mark = Arc::new(mark.bounded());
+                let key = (Some(id), identity(&mark));
+                if let Some(existing) = marks.iter_mut().find(|current| (current.id(), identity(current.as_ref())) == key) {
+                    *existing = mark;
+                } else {
+                    marks.push(mark);
+                }
+            }
             Ok(Self { marks })
         }
 
         pub fn get(&self, id: &Uuid) -> Option<&ProfileMark> {
-            self.marks.get(id)
+            self.marks.iter().rev().find(|mark| mark.id() == Some(*id)).map(Arc::as_ref)
+        }
+
+        /// The record whose grid fields name the connected session. A shared
+        /// copy can leave the configuration lock while a window lays out.
+        pub fn get_arc(&self, id: &Uuid) -> Option<Arc<ProfileMark>> {
+            self.marks
+                .iter()
+                .rev()
+                .find(|mark| mark.id() == Some(*id) && super::grid_matches(mark))
+                .cloned()
         }
 
         pub fn len(&self) -> usize {
@@ -317,6 +476,54 @@ pub mod profile_marks {
             assert_eq!(mark.profile_text, "Hello");
             assert_eq!(mark.tag_color, "#ff00ff");
             assert_eq!(mark.banner_url, "https://example.invalid/banner.png");
+        }
+
+        #[test]
+        fn profile_mark_keeps_tooltip_badge_url_and_ignores_page_name() {
+            let id = Uuid::from_u128(11);
+            let marks = parse(json!({"users": [{
+                "uuid": id.to_string(),
+                "tooltip": "Verified resident",
+                "profile_text": "Hello",
+                "badge_name": "Member",
+                "page_name": "not-an-identity"
+            }]}));
+            let mark = marks.get(&id).unwrap();
+            assert_eq!(mark.tooltip, "Verified resident");
+            assert!(mark.page_name.is_empty());
+            assert_eq!(
+                mark.badge_url().as_deref(),
+                Some("https://api.tasiaviewer.work/viewer/profile/badge/Member.png")
+            );
+        }
+
+        #[test]
+        fn grid_identity_selects_the_record_for_the_session() {
+            let id = Uuid::from_u128(12);
+            let marks = parse(json!({"users": [
+                {"uuid": id.to_string(), "custom_title": "Second Life", "grid_url": "https://secondlife.com", "grid_name": "Second Life"},
+                {"uuid": id.to_string(), "custom_title": "Example", "grid_url": "https://grid.example:8002", "grid_name": "Example Grid"}
+            ]}));
+            assert_eq!(marks.len(), 2);
+            assert_eq!(marks.get_arc(&id).unwrap().custom_title, "Second Life");
+        }
+
+        #[test]
+        fn grid_matching_treats_second_life_aliases_as_one_grid() {
+            let mark = |url: &str, name: &str| ProfileMark {
+                grid_url: url.into(),
+                grid_name: name.into(),
+                ..ProfileMark::default()
+            };
+            let matches = |session_url, session_name, record| crate::world::staff::grid_matches_values(session_url, session_name, record);
+            let empty = mark("", "");
+            let alias = mark("secondlife.com", "SL");
+            let wrong = mark("secondlife.com", "Second Life");
+            let example = mark("https://grid.example:8002", "Example Grid");
+            assert!(matches("https://secondlife.com", "Second Life", &empty));
+            assert!(matches("https://secondlife.com", "Second Life", &alias));
+            assert!(!matches("https://grid.example:8002", "Example Grid", &wrong));
+            assert!(matches("https://grid.example:8002", "Example Grid", &example));
         }
 
         #[test]

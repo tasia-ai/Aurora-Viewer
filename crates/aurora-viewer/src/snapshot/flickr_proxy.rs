@@ -86,12 +86,13 @@ fn parse_public_token(token: &str) -> Option<String> {
     Some(token.to_owned())
 }
 
+/// The environment value remains a developer override. Normal users get the
+/// public identifier automatically from the authenticated `apikeys.php` document.
 pub fn public_token() -> Option<String> {
-    std::env::var(TOKEN_ENV).ok().and_then(|token| parse_public_token(&token))
-}
-
-pub fn token_from_env() -> Option<String> {
-    public_token()
+    std::env::var(TOKEN_ENV)
+        .ok()
+        .and_then(|token| parse_public_token(&token))
+        .or_else(crate::tasia_public_config::flickr_proxy_token)
 }
 
 pub fn validated_photo_url(value: &str) -> Result<String, Error> {

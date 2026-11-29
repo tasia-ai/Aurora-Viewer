@@ -732,12 +732,18 @@ fn who_it_is(
             .any(|other| text.eq_ignore_ascii_case(other))
         {
             let max = ui.available_width();
-            ui.add(widgets::elided_label(ui, RichText::new(text).size(12.5).color(p.muted), max));
+            let line = ui.add(widgets::elided_label(ui, RichText::new(text).size(12.5).color(p.muted), max));
+            let tooltip = mark.tooltip.trim();
+            if !tooltip.is_empty() && !tooltip.eq_ignore_ascii_case(text) {
+                line.on_hover_text(tooltip);
+            }
         }
         let label = mark.label().unwrap_or_default();
         let account = mark.account_type.trim();
         let badge = mark.badge_name.trim();
-        let image = crate::tasia_public_config::profile_image(ui.ctx(), &mark.badge_icon);
+        let image = mark
+            .badge_url()
+            .and_then(|url| crate::tasia_public_config::profile_image(ui.ctx(), &url));
         if !account.is_empty() || !badge.is_empty() || image.is_some() {
             ui.horizontal_wrapped(|ui| {
                 if !account.is_empty()

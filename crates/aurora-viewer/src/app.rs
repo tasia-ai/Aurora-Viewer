@@ -4950,11 +4950,19 @@ impl App {
                 if !self.world.motd.is_empty() {
                     self.world.system_message(self.world.motd.clone());
                 }
-                self.world.system_message(aurora_i18n::tr!(
-                    "app-welcome-2",
-                    value0 = l.first_name.to_string(),
-                    value1 = l.last_name.to_string()
-                ));
+                // The public welcome keeps its own text; only its marker is
+                // filled here with the avatar in world. Fall back to the
+                // viewer's own welcome when the operator published no text.
+                let avatar = format!("{} {}", l.first_name, l.last_name);
+                if let Some(text) = crate::tasia_public_config::welcome_for(avatar.trim()) {
+                    self.world.system_message(text);
+                } else {
+                    self.world.system_message(aurora_i18n::tr!(
+                        "app-welcome-2",
+                        value0 = l.first_name.to_string(),
+                        value1 = l.last_name.to_string()
+                    ));
+                }
                 self.restore_local_environment();
             }
             NetEvent::TeleportLocal { .. } | NetEvent::TeleportStarted { .. } => {
@@ -11017,13 +11025,26 @@ impl App {
         }
         // the Linden Lab mark is for the Second Life grids' Lindens (the
         // demo's come by key, `demo::staff`): one flag, no scan
-        crate::world::staff::set_second_life(
-            !self.demo
-                && matches!(
-                    self.settings.grid,
-                    crate::settings::GridChoice::SecondLife | crate::settings::GridChoice::SecondLifeBeta
-                ),
-        );
+        let second_life = !self.demo
+            && matches!(
+                self.settings.grid,
+                crate::settings::GridChoice::SecondLife | crate::settings::GridChoice::SecondLifeBeta
+            );
+        crate::world::staff::set_second_life(second_life);
+        let (grid_url, grid_name) = match self.settings.grid {
+            crate::settings::GridChoice::SecondLife => ("secondlife.com".to_owned(), "Second Life".to_owned()),
+            crate::settings::GridChoice::SecondLifeBeta => ("secondlife.com".to_owned(), "Second Life Beta".to_owned()),
+            crate::settings::GridChoice::Custom => {
+                let url = crate::grids::current(&self.settings, self.world.opensim_extras())
+                    .unwrap_or_else(|| self.settings.custom_login_uri.clone());
+                let name = crate::grids::active(&self.settings)
+                    .map(|grid| grid.name.clone())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| url.clone());
+                (url, name)
+            }
+        };
+        crate::world::staff::set_grid(&grid_url, &grid_name);
         crate::slurl::set_grid(crate::grids::here(self.world.home_grid.as_deref(), self.world.opensim_extras()));
         // RLVa @showloc: every SLURL a window shows names a connected region
         // "(Hidden region)" (LLSLURL::getSLURLString, llslurl.cpp)

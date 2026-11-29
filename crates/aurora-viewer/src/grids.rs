@@ -514,7 +514,7 @@ pub fn target(grid: &str, region: &str) -> String {
 /// visited one: the login grid's own links then go back through its
 /// gatekeeper.
 pub fn resolve(settings: &Settings, extras: Option<&OpenSimExtras>, destination: &str) -> Result<String, Error> {
-    resolve_with_catalogue(settings, crate::tasia_public_config::grids(), extras, destination)
+    resolve_with_catalogue(settings, &crate::tasia_public_config::grids(), extras, destination)
 }
 
 /// The catalogue is a parameter so the pure Hypergrid rule can be tested

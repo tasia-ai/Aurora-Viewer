@@ -12,7 +12,7 @@ use egui::{Context, Id, Rect, RichText, Vec2};
 const ACTION_TOP: f32 = 20.0;
 const ACTION_SIZE: f32 = 30.0;
 
-pub fn sidebar(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, card: Rect, width: f32, lowest: f32) -> bool {
+pub fn sidebar(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, card: Rect, width: f32, lowest: f32, username: &str) -> bool {
     let screen = ctx.content_rect();
     let left = screen.right() - 32.0 - width;
     // Both login layouts share the top-right actions. Give their row a gutter
@@ -35,7 +35,7 @@ pub fn sidebar(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, card
         .constrain_to(column)
         .show(ctx, |ui| {
             ui.set_width(width);
-            super::news_panel(ui, p, icons, info, (card.bottom().min(lowest) - news_top).max(120.0));
+            super::news_panel(ui, p, icons, info, (card.bottom().min(lowest) - news_top).max(120.0), username);
         });
     version.inner
 }
@@ -45,7 +45,15 @@ fn version(ui: &mut egui::Ui, p: &Palette) {
     ui.label(RichText::new(label).size(11.5).color(p.muted_dim));
 }
 
-pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sidebar_visible: bool, form: &mut LoginForm) -> LoginAction {
+pub fn footer(
+    ctx: &Context,
+    p: &Palette,
+    icons: &Icons,
+    info: &LoginInfo,
+    sidebar_visible: bool,
+    form: &mut LoginForm,
+    username: &str,
+) -> LoginAction {
     let mut action = LoginAction::None;
     let screen = ctx.content_rect();
     if form.safe_graphics.is_some() || form.photo_quality_off || form.camera_limits_restored || form.driver_notice.is_some() {
@@ -172,7 +180,7 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
                 action = LoginAction::CheckUpdates;
             }
             ui.add_space(8.0);
-            super::news_panel(ui, p, icons, info, 235.0);
+            super::news_panel(ui, p, icons, info, 235.0, username);
             if widgets::default_button(ui.button(aurora_i18n::tr!("common-close"))).clicked() {
                 form.show_info = false;
             }

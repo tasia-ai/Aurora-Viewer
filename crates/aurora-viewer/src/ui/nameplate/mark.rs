@@ -8,13 +8,14 @@ use crate::theme::Palette;
 use crate::world::staff::Mark;
 use egui::{Color32, Mesh, Rect};
 
-/// A mark, with the colour it is drawn in.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A mark, with the colour it is drawn in. A Tasia record is shared: a
+/// refresh can replace the configuration while a window lays out its tag.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     pub mark: Mark,
     /// The Linden colour (Preferences › Colors), for Linden Lab's.
     linden: Color32,
-    tasia: Option<&'static crate::world::staff::profile_marks::ProfileMark>,
+    tasia: Option<std::sync::Arc<crate::world::staff::profile_marks::ProfileMark>>,
 }
 
 impl Look {
@@ -34,22 +35,28 @@ impl Look {
     }
 
     /// The tag's words.
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self.mark {
             Mark::Aurora => aurora_i18n::tr!("nameplate-aurora-staff"),
-            Mark::Tasia(_) => self.tasia.and_then(|mark| mark.label()).unwrap_or_default(),
+            Mark::Tasia(_) => self.tasia.as_deref().and_then(|mark| mark.label()).unwrap_or_default(),
             Mark::Linden => aurora_i18n::tr!("nameplate-linden-lab"),
         }
     }
 
-    /// What the tag means, under the pointer.
-    pub fn tooltip(&self) -> &'static str {
+    /// What the tag means, under the pointer: the configured tooltip first,
+    /// then the older profile text, then the tag itself.
+    pub fn tooltip(&self) -> &str {
         match self.mark {
             Mark::Aurora => aurora_i18n::tr!("nameplate-aurora-staff-tooltip"),
-            Mark::Tasia(_) => self
-                .tasia
-                .filter(|mark| !mark.profile_text.is_empty())
-                .map_or_else(|| self.label(), |mark| mark.profile_text.as_str()),
+            Mark::Tasia(_) => self.tasia.as_deref().map_or_else(
+                || self.label(),
+                |mark| {
+                    [mark.tooltip.as_str(), mark.profile_text.as_str()]
+                        .into_iter()
+                        .find(|text| !text.is_empty())
+                        .unwrap_or_else(|| mark.label().unwrap_or_default())
+                },
+            ),
             Mark::Linden => aurora_i18n::tr!("nameplate-linden-lab-tooltip"),
         }
     }
@@ -59,7 +66,7 @@ impl Look {
     pub fn icon(&self) -> &'static str {
         match self.mark {
             Mark::Aurora => "sparkles-filled",
-            Mark::Tasia(_) => match self.tasia.map(|mark| mark.badge_name.as_str()) {
+            Mark::Tasia(_) => match self.tasia.as_deref().map(|mark| mark.badge_name.as_str()) {
                 Some("Profile_Badge_Lifetime") => "medal-2-filled",
                 Some("Profile_Badge_Pplus_Lifetime" | "Profile_Badge_Premium_Lifetime") => "crown-filled",
                 Some("Profile_Badge_Beta_Lifetime") => "rosette-discount-check-filled",
@@ -129,7 +136,7 @@ impl Look {
     }
 
     fn tasia_color(&self) -> Option<Color32> {
-        let text = self.tasia?.tag_color.trim().strip_prefix('#')?;
+        let text = self.tasia.as_deref()?.tag_color.trim().strip_prefix('#')?;
         if text.len() != 6 {
             return None;
         }

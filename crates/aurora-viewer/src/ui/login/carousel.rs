@@ -680,11 +680,20 @@ pub fn show(
     }
     if let Some(width) = layout.sidebar
         && card_rect.is_positive()
-        && super::chrome::sidebar(&ctx, p, icons, info, card_rect, width, screen.bottom() - 92.0)
+        && super::chrome::sidebar(
+            &ctx,
+            p,
+            icons,
+            info,
+            card_rect,
+            width,
+            screen.bottom() - 92.0,
+            settings.username.as_str(),
+        )
     {
         action = LoginAction::CheckUpdates;
     }
-    let chrome_action = super::chrome::footer(&ctx, p, icons, info, layout.sidebar.is_some(), form);
+    let chrome_action = super::chrome::footer(&ctx, p, icons, info, layout.sidebar.is_some(), form, settings.username.as_str());
     if !matches!(chrome_action, LoginAction::None) {
         action = chrome_action;
     }

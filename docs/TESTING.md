@@ -198,8 +198,9 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
 | `TASIA_PUBLIC_CONFIG_DISABLE=1` | Skips the public Tasia autoconfiguration fetches for this launch |
 | `TASIA_PUBLIC_CONFIG_PATH=<file>` | Reads a local public configuration JSON instead of fetching it |
-| `TASIA_PUBLIC_CONFIG_URL=<url>` | Overrides the public configuration URL (trusted host only) |
-| `TASIA_VIEWER_API_TOKEN=<token>` | Runtime Bearer token for the public `apikeys.php` document; never stored |
+| `TASIA_PUBLIC_APP_TOKEN=<token>` | Build-time only: compiled default Bearer token for `apikeys.php`; absent or malformed values leave an invalid placeholder and skip authentication |
+| `TASIA_VIEWER_API_TOKEN=<token>` | Runtime developer override of the compiled Bearer token for `apikeys.php`; never stored |
+| `TASIA_UPDATE_MANIFEST_URL=<url>` | Runtime fallback update manifest URL when the public client document supplies none |
 | `TASIA_FEEDBACK_URL=<url>`, `TASIA_FEEDBACK_TOKEN=<token>` | Runtime overrides for the feedback form |
 
 `AURORA_DEMO_AVATAR_RENDER_SETTINGS=1` opens World > Avatar render settings
@@ -471,15 +472,26 @@ not remembered for the next launch. The actual size is at the start of the
 values are brought back into 10–500 fps, an invalid value is ignored). The lower cap in
 the background still applies outside screenshots.
 
-**Tasia public autoconfiguration.** At normal startup the viewer fetches the
-bounded public documents from `api.tasiaviewer.work` once: profile marks, grid
-catalogue, welcome, news and, when `TASIA_VIEWER_API_TOKEN` is supplied, the
-rotatable client keys in `apikeys.php`. Every document is optional; an
-unavailable or oversized document only logs a warning. `TASIA_PUBLIC_CONFIG_DISABLE=1`
-keeps the launch entirely offline, and `TASIA_PUBLIC_CONFIG_PATH` reads a local
-public JSON instead. Demo mode never fetches: use `AURORA_DEMO_TASIA_WELCOME`
-and `AURORA_DEMO_TASIA_NEWS` below for the login news panel. No token is
-written to settings, logs or sources.
+**Tasia public autoconfiguration.** At normal startup the login screen starts a
+background service that fetches the bounded public documents from
+`api.tasiaviewer.work`: profile marks, grid catalogue, welcome, news and the
+rotatable service endpoints and keys in `apikeys.php`. The latter uses the
+public application token compiled from `TASIA_PUBLIC_APP_TOKEN`; a clean source
+build carries an invalid placeholder and skips that one document, while a
+release build supplies the token at build time so users need no launch setting.
+`TASIA_VIEWER_API_TOKEN` overrides the compiled token for a developer run.
+Requests retry three times, and a successful response publishes the refresh
+interval from the client document (300 to 86,400 seconds); the last good client
+document is cached. The service can rotate the update manifest and the login
+background image. Every document is optional; an unavailable or oversized
+document only logs a warning and keeps the previous data.
+`TASIA_PUBLIC_CONFIG_DISABLE=1` keeps the launch entirely offline, and
+`TASIA_PUBLIC_CONFIG_PATH` reads a local public JSON instead. The welcome and
+news keep their own text and location: `<username>` is replaced at display time
+with the account name on the login screen and the avatar name in the in-world
+welcome message. Demo mode never fetches: use `AURORA_DEMO_TASIA_WELCOME` and
+`AURORA_DEMO_TASIA_NEWS` below for the login news panel. No token is written to
+settings, logs or tracked sources.
 
 ## Screenshots
 
@@ -500,7 +512,7 @@ written to settings, logs or sources.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
-| `TASIA_FLICKR_PUBLIC_TOKEN=<token>` | Enables the Flickr snapshot destination through the trusted Tasia proxy; never stored in settings |
+| `TASIA_FLICKR_PUBLIC_TOKEN=<token>` | Optional developer override for the public Flickr proxy identifier; normally supplied automatically by `apikeys.php`, never stored in settings |
 | `AURORA_DEMO_TASIA_WELCOME=<text>` | In demo mode only, injects bounded public-config welcome text into the login news panel |
 | `AURORA_DEMO_TASIA_NEWS=<text>` | In demo mode only, injects bounded public-config news text into the login news panel |
 | `AURORA_DEMO_FREEZE_WORLD=1` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen |
@@ -871,7 +883,9 @@ message.
 `AURORA_DEMO_TASIA_WELCOME` and `AURORA_DEMO_TASIA_NEWS` use the public
 manifest's own bounded parser and show the text beside the login news without
 replacing the news or touching the network; a blank or control-character-only
-value is ignored.
+value is ignored. A `<username>` marker in either text, in any letter case, is
+filled at display time from the login account name; an empty name leaves it as
+it came from the file.
 `dof` opens the window with its depth of field on (f/1.4, focused by hand
 at 3.3 m, the own avatar), `full-dof` the full-frame view with the aperture
 in its strip: the view, the preview and the photos are blurred, while

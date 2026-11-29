@@ -373,8 +373,9 @@ fn plate_content(
         Status::Away => Presence::Away,
         _ => Presence::Online,
     };
+    let named = world.rlva_can_name(id);
     let names = &world.social.avatar_names;
-    let (name, username, legacy) = match names.get(&id) {
+    let (mut name, mut username, legacy) = match names.get(&id) {
         Some(n) => {
             let (main, user) = n.tag_lines(&names.options);
             (main, user, n.user_name_for_display(&names.options))
@@ -384,13 +385,23 @@ fn plate_content(
             (legacy.clone(), None, legacy)
         }
     };
+    // The public Tasia record may give the name and account line shown on
+    // the plate, as it does in the profile. RLVa @shownames still wins.
+    if named && let Some(mark) = crate::tasia_public_config::profile_metadata(&id) {
+        if !mark.display_name.trim().is_empty() {
+            name = mark.display_name.clone();
+        }
+        let account = mark.username.trim();
+        if !account.is_empty() {
+            username = Some(account.to_owned());
+        }
+    }
     let blocked = !own && world.is_avatar_blocked(&id);
     // RLVa @shownames: what tells who stands behind a hidden name goes with
     // it, as in LLVOAvatar::idleUpdateNameTagText (no group title, never a
     // friend) and LGGContactSets::colorize (no relation colour, no set).
     // Aurora's own picture, staff mark and set appearance follow the rule;
     // "Blocked" stays a status, as "(Muted)" does on the Legacy Viewer's tag.
-    let named = world.rlva_can_name(id);
     let friend = !own && world.rlva_shown_friend(&id);
     // the same rule as the classic tag (FSTagShowARW and its two options)
     let detail = complexity.and_then(|tc| {

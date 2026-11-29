@@ -18,7 +18,7 @@
 | 3 Integrate existing branches | Complete | 16 integration commits from baseline through `9946652d6`; accepted upstream `#5172` and `#5165` ported |
 | 4 Modular architecture / extension safety | Complete as hardened POC | `SECURITY_REVIEW.md`; gated, bounded, account-scoped, owner pins, rotation review, local blocklist, v1→v2 migration and rollback tests; fresh adversarial audit still open |
 | 5 Tasia-specific features | Complete / partial as listed | `TASIA_FEATURE_MATRIX.md`; QUIC, welcome text and proxy-only Flickr upload implemented locally; splash override and host bakes remain deferred with reasons |
-| 6 Regression testing | Complete locally; human validation pending | `TEST_REPORT.md`; full English-forced `check.ps1` green (`10962 passed; 0 failed; 22 ignored`), strict Clippy green, final demo captures including TasiaFeed and grid manager |
+| 6 Regression testing | Complete locally; human validation pending | `TEST_REPORT.md`; full English-forced `check.ps1` green (`10970 passed; 0 failed; 22 ignored`), strict Clippy green, final demo captures including TasiaFeed and grid manager |
 | 7 Packaging and draft pre-release | Pending human decision | `RELEASE_NOTES.md`; no tag, release or publication has been created |
 | 8 Future sync workflow | Ready | described below |
 
@@ -33,7 +33,7 @@
 - Proxy-safe HTTP clients for all Tasia network paths; no credentials or capability URLs in the tree.
 - Optional tip thank-you replies with a ten-second throttle, and clipboard image / MP3 batch imports with a results notecard.
 - Optional QUIC transport with UDP fallback, proxy refusal and authenticated readiness; default off and no automatic reconnect.
-- Runtime-only client keys from authenticated `apikeys.php`, public-config welcome/news in the login panel, TasiaFeed snapshot upload and proxy-only Flickr upload; no token is persisted or compiled in.
+- Public client keys from authenticated `apikeys.php`, public-config welcome/news in the login panel, TasiaFeed snapshot upload and proxy-only Flickr upload; the public application token is compiled from the repository variable and never persisted in settings or source.
 
 ## Decisions
 
@@ -47,7 +47,7 @@
 
 ## Blockers and pending human actions
 
-1. Automated gates are green locally: full English-forced suite (`10962 passed; 0 failed; 22 ignored`), strict Clippy, focused feature suites and regenerated demo captures. Human visual, grid, GPU, monitor and runtime-token validation is still pending.
+1. Automated gates are green locally: full English-forced suite (`10970 passed; 0 failed; 22 ignored`), strict Clippy, focused feature suites and regenerated demo captures. Human visual, grid, GPU, monitor and release-token validation is still pending.
 2. The human must validate the viewer in demo/grid as listed in `KNOWN_ISSUES.md`; the agent never logs in or handles credentials.
 3. Draft pre-release creation waits for the human's decision after the agent says "ready".
 4. The public runner at `tasia-ai/tasia-playground` must be adapted to the new executable/package names before any public distribution.

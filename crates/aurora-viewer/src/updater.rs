@@ -131,6 +131,8 @@ pub struct Updater {
     pub open: bool,
     pub enabled: bool,
     source: Source,
+    /// The Tasia manifest URL currently used, when one was configured.
+    manifest_url: Option<String>,
     /// The releases followed (Preferences); a change checks again at once.
     channel: Channel,
     tx: crossbeam_channel::Sender<Event>,
@@ -180,9 +182,14 @@ impl Updater {
         let enabled = checks_enabled();
         let rollback = std::env::var_os(aurora_updater::install::ROLLBACK_ENV).is_some();
         let rollback_reason = if rollback { aurora_updater::install::failed_update() } else { None };
+        let configured_manifest = if test.is_none() {
+            crate::tasia_public_config::viewer_update_manifest_url().filter(|url| Source::manifest(url).is_ok())
+        } else {
+            None
+        };
         let source = test
             .map(|t| t.source.clone())
-            .or_else(crate::tasia_public_config::viewer_update_source)
+            .or_else(|| configured_manifest.as_deref().and_then(|url| Source::manifest(url).ok()))
             .unwrap_or_default();
         let mut this = Self {
             state: if rollback { State::Rollback } else { State::Idle },
@@ -190,6 +197,7 @@ impl Updater {
             open: rollback,
             enabled,
             source,
+            manifest_url: configured_manifest,
             channel,
             tx,
             rx,
@@ -329,6 +337,33 @@ impl Updater {
 
     pub fn poll(&mut self, settings: &mut Settings, info: &mut LoginInfo, runtime: &tokio::runtime::Handle) -> bool {
         info.can_check_updates = self.enabled;
+        // The public service can rotate its manifest URL between refreshes.
+        // Switch only while idle: a running check or download keeps its source.
+        if aurora_updater::test_environment().is_none() && !self.busy() {
+            match crate::tasia_public_config::viewer_update_manifest_url() {
+                Some(url) if self.manifest_url.as_deref() != Some(url.as_str()) => match Source::manifest(&url) {
+                    Ok(source) => {
+                        self.source = source;
+                        self.manifest_url = Some(url);
+                        self.release = None;
+                        self.state = State::Idle;
+                        self.check(runtime, false);
+                    }
+                    Err(_) => {
+                        self.manifest_url = Some(url);
+                        log::warn!("Configured Tasia update manifest URL is invalid; keeping the current update source");
+                    }
+                },
+                None if self.manifest_url.is_some() => {
+                    self.manifest_url = None;
+                    self.source = Source::default();
+                    self.release = None;
+                    self.state = State::Idle;
+                    self.check(runtime, false);
+                }
+                _ => {}
+            }
+        }
         // Joining the Beta channel shows its newest beta now; leaving it
         // forgets an offered beta (a stable newer than the installed one
         // comes at the next check).

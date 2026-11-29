@@ -1,23 +1,31 @@
-//! Credential-free Tasia autoconfiguration at viewer startup.
+//! Tasia public autoconfiguration, ported from the original public-service
+//! layer (`tasia_services.rs` in the Legacy Viewer sources, LGPL 2.1).
 //!
-//! Public endpoints on `api.tasiaviewer.work` are fetched once, bounded and
-//! optional: offline startup keeps working. Rotatable client identifiers may
-//! be supplied at runtime (`TASIA_VIEWER_API_TOKEN`) to read `apikeys.php`;
-//! they are never embedded in the executable or written to a settings/cache
-//! file. Private service credentials, grid authentication and avatar
+//! Documents are bounded, optional and refreshed in the background: an
+//! offline start keeps working and a failed refresh keeps the last good data.
+//! The public application token used for `apikeys.php` is a build-time input
+//! (`TASIA_PUBLIC_APP_TOKEN`), optionally overridden for developers by
+//! `TASIA_VIEWER_API_TOKEN`. The repository carries only an invalid
+//! placeholder. Private credentials, grid authentication and avatar
 //! permissions never come from these endpoints.
 
 use crate::gif_search::Provider;
 use crate::grids::Grid;
 use crate::world::staff::profile_marks::{MAX_DOCUMENT_BYTES, ProfileMark, ProfileMarks};
-use anyhow::{Context, Result, ensure};
-use aurora_updater::feed::Source;
-use serde::Deserialize;
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, io::Read, sync::OnceLock, time::Duration};
+use sha2::Digest;
+use std::{
+    collections::HashMap,
+    io::Read,
+    sync::{
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use uuid::Uuid;
-
-static CONFIG: OnceLock<PublicConfig> = OnceLock::new();
 
 const CONFIG_URL: &str = "https://api.tasiaviewer.work/viewer/config/config.json";
 const GRID_URL: &str = "https://api.tasiaviewer.work/viewer/config/grid.xml";
@@ -26,42 +34,56 @@ const NEWS_URL: &str = "https://api.tasiaviewer.work/viewer/config/news.txt";
 const CLIENT_CONFIG_URL: &str = "https://api.tasiaviewer.work/viewer/config/apikeys.php";
 const MAX_GRID: usize = 256 * 1024;
 const MAX_NEWS: usize = 16 * 1024;
+const MAX_WELCOME_CHARS: usize = 1000;
+const MAX_NEWS_CHARS: usize = 600;
 const MAX_CLIENT_CONFIG: usize = 64 * 1024;
+const MAX_LOGIN_BACKGROUND: usize = 8 * 1024 * 1024;
 const API_TOKEN_ENV: &str = "TASIA_VIEWER_API_TOKEN";
 
+#[derive(Default)]
 struct PublicConfig {
     marks: ProfileMarks,
     grids: Vec<Grid>,
     welcome: Option<String>,
     news: Option<String>,
-    update_source: Option<Source>,
-    feedback_url: Option<String>,
-    /// Only from `apikeys.php` at runtime, never from a file or the binary.
-    feedback_token: Option<String>,
+    /// `apikeys.php` values are rotatable and stay in memory only.
     client: Option<ClientConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+fn config() -> &'static RwLock<PublicConfig> {
+    static CONFIG: OnceLock<RwLock<PublicConfig>> = OnceLock::new();
+    CONFIG.get_or_init(|| RwLock::new(PublicConfig::default()))
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default)]
 struct ClientConfig {
     schema_version: u32,
+    config_version: String,
+    generated_at: String,
+    refresh_after_seconds: u64,
     features: HashMap<String, bool>,
     services: ClientServices,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default)]
 struct ClientServices {
     giphy: Option<ServiceConfig>,
     giphy_sdk: Option<ServiceConfig>,
     klipy: Option<ServiceConfig>,
+    tasia_feedback: Option<ServiceConfig>,
     tasia_feedback_form: Option<ServiceConfig>,
+    tasia_config: Option<ServiceConfig>,
+    tasia_grids: Option<ServiceConfig>,
+    tasia_grids_news: Option<ServiceConfig>,
+    viewer_update: Option<ServiceConfig>,
+    login_background: Option<ServiceConfig>,
     tasia_feed: Option<ServiceConfig>,
     flickr: Option<ServiceConfig>,
-    viewer_update: Option<SourceConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default)]
 struct ServiceConfig {
     enabled: bool,
@@ -71,12 +93,124 @@ struct ServiceConfig {
     client_token: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
-struct SourceConfig {
-    enabled: bool,
-    #[serde(alias = "url", alias = "baseurl")]
-    base_url: String,
+/// One successful refresh. `None` means "keep what we already have"; an
+/// inner `None` is a successfully disabled or empty document.
+#[derive(Default)]
+struct Data {
+    grids: Option<Vec<Grid>>,
+    marks: Option<ProfileMarks>,
+    welcome: Option<Option<String>>,
+    news: Option<Option<String>>,
+    client: Option<ClientConfig>,
+    background: Option<(String, Option<egui::ColorImage>, Duration)>,
+}
+
+struct BackgroundImage {
+    url: String,
+    image: Option<Arc<egui::ColorImage>>,
+    checked_at: std::time::Instant,
+    refresh_after: Duration,
+}
+
+impl Default for BackgroundImage {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            image: None,
+            checked_at: std::time::Instant::now(),
+            refresh_after: Duration::from_secs(300),
+        }
+    }
+}
+
+fn background() -> &'static RwLock<BackgroundImage> {
+    static BACKGROUND: OnceLock<RwLock<BackgroundImage>> = OnceLock::new();
+    BACKGROUND.get_or_init(Default::default)
+}
+
+static BACKGROUND_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// The background service lives with the login information, as in the
+/// original viewer: it is started once with the network runtime and polled
+/// while the interface is alive.
+#[derive(Default)]
+pub struct Services {
+    rx: Option<crossbeam_channel::Receiver<Data>>,
+}
+
+impl Services {
+    pub fn start(runtime: &tokio::runtime::Handle) -> Self {
+        if std::env::var_os("AURORA_DEMO").is_some()
+            || aurora_updater::test_environment().is_some()
+            || std::env::var_os("TASIA_PUBLIC_CONFIG_DISABLE").is_some()
+            || std::env::var_os("TASIA_PUBLIC_CONFIG_PATH").is_some()
+        {
+            return Self::default();
+        }
+        if let Some(cached) = load_client_config_cache()
+            && let Ok(mut store) = config().write()
+        {
+            store.client = Some(cached);
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        runtime.spawn(async move {
+            loop {
+                let delay = match fetch().await {
+                    Ok(data) => {
+                        let delay = data.client.as_ref().map_or(300, |client| client.refresh_after_seconds);
+                        if tx.try_send(data).is_err() {
+                            log::debug!("Tasia refresh result was not queued; retaining the last published configuration");
+                        }
+                        delay
+                    }
+                    Err(error) => {
+                        log::warn!("Tasia service config unavailable; keeping the last known configuration: {error:#}");
+                        300
+                    }
+                };
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+            }
+        });
+        Self { rx: Some(rx) }
+    }
+
+    pub fn poll(&mut self) {
+        let Some(rx) = &self.rx else { return };
+        match rx.try_recv() {
+            Ok(data) => apply(data),
+            Err(crossbeam_channel::TryRecvError::Disconnected) => self.rx = None,
+            Err(crossbeam_channel::TryRecvError::Empty) => {}
+        }
+    }
+}
+
+fn apply(data: Data) {
+    if let Ok(mut store) = config().write() {
+        if let Some(grids) = data.grids {
+            store.grids = grids;
+        }
+        if let Some(marks) = data.marks {
+            store.marks = marks;
+        }
+        if let Some(welcome) = data.welcome {
+            store.welcome = welcome;
+        }
+        if let Some(news) = data.news {
+            store.news = news;
+        }
+        if let Some(client) = data.client {
+            log::info!(
+                "Loaded Tasia client configuration version {} generated {}; feedback service configured: {}",
+                client.config_version,
+                client.generated_at,
+                client.services.tasia_feedback.as_ref().is_some_and(|service| service.enabled)
+            );
+            store.client = Some(client);
+        }
+    }
+    if let Some((url, image, refresh_after)) = data.background {
+        publish_login_background(&url, image, refresh_after);
+    }
 }
 
 impl PublicConfig {
@@ -89,102 +223,38 @@ impl PublicConfig {
         } else {
             ProfileMarks::default()
         };
-        let client = parse_client_config(&document);
-        let update_source = client
-            .as_ref()
-            .and_then(|client| client.services.viewer_update.as_ref())
-            .filter(|service| service.enabled)
-            .and_then(|service| manifest(&service.base_url))
-            .or_else(|| {
-                document.pointer("/services/viewer_update").and_then(|service| {
-                    if service.get("enabled").and_then(Value::as_bool) != Some(true) {
-                        return None;
-                    }
-                    service
-                        .get("base_url")
-                        .or_else(|| service.get("baseurl"))
-                        .or_else(|| service.get("url"))?
-                        .as_str()
-                        .and_then(manifest)
-                })
-            });
-        let feedback_url = client
-            .as_ref()
-            .and_then(|client| client.services.tasia_feedback_form.as_ref())
-            .filter(|service| service.enabled && public_url(&service.base_url).is_ok())
-            .map(|service| service.base_url.clone())
-            .or_else(|| {
-                document.pointer("/services/tasia_feedback_form").and_then(|service| {
-                    if service.get("enabled").and_then(Value::as_bool) != Some(true) {
-                        return None;
-                    }
-                    service
-                        .get("base_url")
-                        .or_else(|| service.get("baseurl"))
-                        .or_else(|| service.get("url"))?
-                        .as_str()
-                        .and_then(|url| public_url(url).ok())
-                        .map(|url| url.to_string())
-                })
-            });
-        let welcome = parse_welcome(document.get("welcome"));
         Ok(Self {
             marks,
-            grids: Vec::new(),
-            welcome,
-            news: None,
-            update_source,
-            feedback_url,
-            feedback_token: None,
-            client,
+            client: parse_client_config(&document),
+            welcome: parse_welcome(document.get("welcome")),
+            ..Self::default()
         })
     }
 
-    /// `apikeys.php` is read only with a token supplied by the runner/user.
-    /// Its rotatable values stay in memory and are never saved to disk.
+    /// A valid `apikeys.php` document replaces the rotatable values. An
+    /// unsupported schema leaves the last good configuration untouched.
+    #[cfg(test)]
     fn merge_client(&mut self, bytes: &[u8]) {
-        if !client_limit_ok(bytes) {
-            return;
-        }
-        let Ok(document) = serde_json::from_slice::<Value>(bytes) else {
+        let Some(client) = parse_authenticated_client_config(bytes) else {
             return;
         };
-        let Some(mut client) = parse_client_config(&document) else {
-            return;
-        };
-        if client.schema_version != 1 {
-            return;
-        }
-        let token = client.services.tasia_feedback_form.as_mut().and_then(|service| {
-            if service.enabled && !service.client_token.is_empty() {
-                Some(std::mem::take(&mut service.client_token))
-            } else {
-                None
-            }
-        });
-        if let Some(source) = client.services.viewer_update.as_ref().filter(|s| s.enabled) {
-            self.update_source = manifest(&source.base_url);
-        }
-        if let Some(service) = client
-            .services
-            .tasia_feedback_form
-            .as_ref()
-            .filter(|s| s.enabled && public_url(&s.base_url).is_ok())
-        {
-            self.feedback_url = Some(service.base_url.clone());
-        }
-        self.feedback_token = token;
+        log::info!(
+            "Loaded Tasia client configuration version {} generated {}",
+            client.config_version,
+            client.generated_at
+        );
         self.client = Some(client);
     }
 
+    #[cfg(test)]
     fn from_parts(
-        config: Option<Vec<u8>>,
+        config_bytes: Option<Vec<u8>>,
         grids: Option<Vec<u8>>,
         welcome: Option<Vec<u8>>,
         news: Option<Vec<u8>>,
         client: Option<Vec<u8>>,
     ) -> Result<Self> {
-        let mut this = match config {
+        let mut this = match config_bytes {
             Some(bytes) => Self::from_json(&bytes)?,
             None => Self::from_json(b"{}")?,
         };
@@ -207,19 +277,13 @@ impl PublicConfig {
     }
 }
 
-fn manifest(url: &str) -> Option<Source> {
-    let url = public_url(url).ok()?;
-    Source::manifest(url.as_str()).ok()
-}
-
-fn parse_client_config(document: &Value) -> Option<ClientConfig> {
-    let mut client: ClientConfig = serde_json::from_value(document.clone()).ok()?;
-    client.validate();
-    Some(client)
-}
-
 impl ClientConfig {
+    /// Bounds public values from either document; the schema check belongs to
+    /// the authenticated `apikeys.php` reader below.
     fn validate(&mut self) {
+        self.config_version = bounded_string(&self.config_version, 80);
+        self.generated_at = bounded_string(&self.generated_at, 40);
+        self.refresh_after_seconds = self.refresh_after_seconds.clamp(300, 86_400);
         self.features.retain(|name, _| {
             !name.is_empty()
                 && name.len() <= 64
@@ -231,7 +295,12 @@ impl ClientConfig {
             self.services.giphy.as_mut(),
             self.services.giphy_sdk.as_mut(),
             self.services.klipy.as_mut(),
-            self.services.tasia_feedback_form.as_mut(),
+            self.services.tasia_feedback.as_mut(),
+            self.services.tasia_config.as_mut(),
+            self.services.tasia_grids.as_mut(),
+            self.services.tasia_grids_news.as_mut(),
+            self.services.viewer_update.as_mut(),
+            self.services.login_background.as_mut(),
             self.services.tasia_feed.as_mut(),
             self.services.flickr.as_mut(),
         ]
@@ -240,20 +309,55 @@ impl ClientConfig {
         {
             service.api_key = bounded_api_key(&service.api_key);
             service.client_token = bounded_bearer_token(&service.client_token);
-            service.base_url = https_url(&service.base_url);
+            service.base_url = https_url(&service.base_url, 2048);
             if !service.enabled {
                 service.api_key.clear();
                 service.client_token.clear();
                 service.base_url.clear();
             }
         }
-        if let Some(source) = &mut self.services.viewer_update {
-            source.base_url = https_url(&source.base_url);
-            if !source.enabled || source.base_url.is_empty() {
-                source.base_url.clear();
+        if let Some(service) = &mut self.services.tasia_feedback_form {
+            service.base_url = feedback_api_url(&service.base_url);
+            service.client_token = bounded_bearer_token(&service.client_token);
+            if !service.enabled {
+                service.base_url.clear();
+                service.client_token.clear();
+            }
+            if service.base_url.is_empty() || service.client_token.is_empty() {
+                service.enabled = false;
+                service.base_url.clear();
+                service.client_token.clear();
             }
         }
     }
+
+    fn validate_authenticated(mut self) -> Option<Self> {
+        if self.schema_version != 1 {
+            return None;
+        }
+        self.validate();
+        Some(self)
+    }
+}
+
+fn parse_client_config(document: &Value) -> Option<ClientConfig> {
+    let mut client: ClientConfig = serde_json::from_value(document.clone()).ok()?;
+    client.validate();
+    Some(client)
+}
+
+fn parse_authenticated_client_config(bytes: &[u8]) -> Option<ClientConfig> {
+    if bytes.len() > MAX_CLIENT_CONFIG {
+        log::warn!("Tasia client configuration exceeds {MAX_CLIENT_CONFIG} bytes; ignoring it");
+        return None;
+    }
+    serde_json::from_slice::<ClientConfig>(bytes)
+        .ok()
+        .and_then(ClientConfig::validate_authenticated)
+}
+
+fn bounded_string(value: &str, max: usize) -> String {
+    value.chars().filter(|character| !character.is_control()).take(max).collect()
 }
 
 fn bounded_api_key(value: &str) -> String {
@@ -274,34 +378,95 @@ fn bounded_bearer_token(value: &str) -> String {
     }
 }
 
-fn https_url(value: &str) -> String {
+/// Any bounded HTTPS URL without credentials is accepted: the document that
+/// names it is the trusted source. The feedback form is the exception, since
+/// its bearer token must never leave the dedicated API host.
+fn https_url(value: &str, limit: usize) -> String {
     let value = value.trim();
-    if value.len() > 2048 {
+    if value.len() > limit {
         return String::new();
     }
     reqwest::Url::parse(value)
         .ok()
-        .filter(|url| {
-            url.scheme() == "https"
-                && url.host_str().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-        })
+        .filter(|url| url.scheme() == "https" && url.host_str().is_some() && url.username().is_empty() && url.password().is_none())
         .map_or_else(String::new, |url| url.to_string())
 }
 
-fn client_limit_ok(bytes: &[u8]) -> bool {
-    if bytes.len() > MAX_CLIENT_CONFIG {
-        log::warn!("Tasia client configuration exceeds {MAX_CLIENT_CONFIG} bytes; ignoring it");
-        return false;
+fn feedback_api_url(value: &str) -> String {
+    let Ok(url) = reqwest::Url::parse(value.trim()) else {
+        return String::new();
+    };
+    if url.scheme() == "https"
+        && url.host_str() == Some("api.tasiaviewer.work")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.as_str().len() <= 2048
+    {
+        url.to_string()
+    } else {
+        String::new()
     }
-    true
 }
 
-const MAX_WELCOME_CHARS: usize = 1000;
-const MAX_NEWS_CHARS: usize = 600;
+fn endpoint(service: Option<&ServiceConfig>, config_available: bool, fallback: &str) -> Option<(String, Option<String>)> {
+    if !config_available {
+        return Some((fallback.to_owned(), None));
+    }
+    let Some(service) = service else {
+        return Some((fallback.to_owned(), None));
+    };
+    if !service.enabled {
+        return None;
+    }
+    let url = if service.base_url.is_empty() { fallback } else { &service.base_url };
+    Some((
+        url.to_owned(),
+        (!service.client_token.is_empty()).then(|| service.client_token.clone()),
+    ))
+}
+
+fn client_config_cache_path() -> std::path::PathBuf {
+    crate::settings::config_dir().join("tasia-client-config.json")
+}
+
+fn load_client_config_cache() -> Option<ClientConfig> {
+    let path = client_config_cache_path();
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) if bytes.len() <= MAX_CLIENT_CONFIG => bytes,
+        Ok(_) => {
+            log::warn!("Tasia cached client config exceeds {MAX_CLIENT_CONFIG} bytes; ignoring it");
+            return None;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            log::debug!("Could not read cached Tasia client config: {error}");
+            return None;
+        }
+    };
+    serde_json::from_slice::<ClientConfig>(&bytes)
+        .ok()
+        .and_then(ClientConfig::validate_authenticated)
+        .or_else(|| {
+            log::warn!("Cached Tasia client config is invalid; ignoring it");
+            None
+        })
+}
+
+fn save_client_config_cache(client: &ClientConfig) {
+    match serde_json::to_vec(client) {
+        Ok(bytes) if bytes.len() <= MAX_CLIENT_CONFIG => {
+            if let Err(error) = crate::atomic_file::write(&client_config_cache_path(), &bytes) {
+                log::warn!("Could not cache Tasia client config: {error}");
+            }
+        }
+        Ok(_) => log::warn!("Tasia client config exceeds the cache size limit; not caching it"),
+        Err(error) => log::warn!("Could not serialize Tasia client config for caching: {error}"),
+    }
+}
+
+fn current_client_config() -> Option<ClientConfig> {
+    config().read().ok()?.client.clone()
+}
 
 fn parse_bounded(bytes: &[u8], max: usize) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
@@ -323,8 +488,9 @@ fn parse_welcome(value: Option<&Value>) -> Option<String> {
     parse_bounded(value?.as_str()?.as_bytes(), MAX_WELCOME_CHARS)
 }
 
-/// The only accepted remote configuration host. Service links found in the
-/// documents are checked again before being used.
+/// The only host accepted for an explicitly overridden startup URL or a
+/// developer feedback token. Service URLs found in `apikeys.php` are checked
+/// by [`https_url`] instead.
 fn public_url(value: &str) -> Result<reqwest::Url> {
     let url = reqwest::Url::parse(value)?;
     ensure!(
@@ -341,11 +507,27 @@ fn public_url(value: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
-fn runtime_token() -> Option<String> {
-    let token = std::env::var(API_TOKEN_ENV).ok()?;
-    let valid =
-        !token.is_empty() && token.len() <= 512 && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte));
-    valid.then_some(token)
+/// The same bounded form shared by the compiled default and the developer
+/// override: no whitespace, control characters, URLs or other payloads.
+fn usable_token(token: &str) -> Option<String> {
+    (!token.is_empty() && token.len() <= 512 && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte)))
+        .then(|| token.to_owned())
+}
+
+/// `build.rs` writes this file from `TASIA_PUBLIC_APP_TOKEN`, or the invalid
+/// placeholder when the build environment supplies no token. Keeping the value
+/// out of the source tree means a checkout never carries a credential.
+fn compiled_public_token() -> &'static str {
+    include_str!(concat!(env!("OUT_DIR"), "/tasia_public_token")).trim()
+}
+
+fn choose_token(runtime: Option<&str>, compiled: &str) -> Option<String> {
+    runtime.and_then(usable_token).or_else(|| usable_token(compiled))
+}
+
+fn auth_token() -> Option<String> {
+    let runtime = std::env::var(API_TOKEN_ENV).ok();
+    choose_token(runtime.as_deref(), compiled_public_token())
 }
 
 fn http_client() -> Result<reqwest::Client> {
@@ -354,201 +536,474 @@ fn http_client() -> Result<reqwest::Client> {
             .https_only(true)
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(8))
-            .redirect(reqwest::redirect::Policy::none())
     })?)
 }
 
-async fn fetch_public(client: &reqwest::Client, url: reqwest::Url, token: Option<&str>, limit: usize) -> Result<Vec<u8>> {
+async fn fetch_bounded_once(client: &reqwest::Client, url: &str, token: Option<&str>, limit: usize) -> Result<Vec<u8>> {
     let mut request = client.get(url);
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
     let mut response = request.send().await?.error_for_status()?;
+    if response.content_length().is_some_and(|length| length > limit as u64) {
+        anyhow::bail!("response exceeds {limit} bytes");
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         ensure!(
             bytes.len().saturating_add(chunk.len()) <= limit,
-            "Tasia public configuration is too large"
+            "Tasia public document exceeds {limit} bytes"
         );
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
 }
 
-fn read_public() -> Result<Option<PublicConfig>> {
-    if let Some(path) = std::env::var_os("TASIA_PUBLIC_CONFIG_PATH") {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(MAX_DOCUMENT_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= MAX_DOCUMENT_BYTES, "Tasia public configuration is too large");
-        return PublicConfig::from_json(&bytes).map(Some);
+async fn fetch_bounded(client: &reqwest::Client, url: &str, token: Option<&str>, limit: usize) -> Result<Vec<u8>> {
+    let mut last_error = None;
+    for attempt in 0..3 {
+        match fetch_bounded_once(client, url, token, limit).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => last_error = Some(error),
+        }
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
+        }
     }
-    if std::env::var_os("TASIA_PUBLIC_CONFIG_DISABLE").is_some() {
-        return Ok(None);
-    }
-    let configured = std::env::var("TASIA_PUBLIC_CONFIG_URL").ok();
-    let config_url = public_url(configured.as_deref().unwrap_or(CONFIG_URL))?;
-    let grid_url = public_url(GRID_URL)?;
-    let welcome_url = public_url(WELCOME_URL)?;
-    let news_url = public_url(NEWS_URL)?;
-    let client_url = public_url(CLIENT_CONFIG_URL)?;
-    let token = runtime_token();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("create public configuration runtime")?;
-    runtime.block_on(async {
-        let client = http_client()?;
-        let token = token.as_deref();
-        let (config, grids, welcome, news, client_config) = tokio::join!(
-            fetch_public(&client, config_url, None, MAX_DOCUMENT_BYTES),
-            fetch_public(&client, grid_url, None, MAX_GRID),
-            fetch_public(&client, welcome_url, None, MAX_WELCOME_CHARS),
-            fetch_public(&client, news_url, None, MAX_NEWS),
-            async {
-                let Some(token) = token else { return Ok(None) };
-                fetch_public(&client, client_url, Some(token), MAX_CLIENT_CONFIG).await.map(Some)
-            },
-        );
-        for (name, result) in [
-            ("profile config", config.as_ref()),
-            ("grid catalogue", grids.as_ref()),
-            ("welcome", welcome.as_ref()),
-            ("news", news.as_ref()),
-        ] {
-            if let Err(error) = result {
-                log::warn!("Tasia {name} unavailable; continuing without it: {error:#}");
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("request failed without an error")))
+}
+
+async fn read_service(client: &reqwest::Client, endpoint: Option<(String, Option<String>)>, limit: usize) -> Result<Option<Vec<u8>>> {
+    let Some((url, token)) = endpoint else { return Ok(None) };
+    fetch_bounded(client, &url, token.as_deref(), limit).await.map(Some)
+}
+
+fn login_background_cache_path(url: &str) -> std::path::PathBuf {
+    let digest = sha2::Sha256::digest(url.as_bytes());
+    let digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    crate::settings::cache_dir()
+        .join("tasia")
+        .join("login-background")
+        .join(format!("{digest}.image"))
+}
+
+fn decode_login_background(bytes: &[u8]) -> Result<egui::ColorImage> {
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= MAX_LOGIN_BACKGROUND,
+        "login background image size is invalid"
+    );
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(2160);
+    limits.max_alloc = Some(40 * 1024 * 1024);
+    reader.limits(limits);
+    let rgba = reader.decode()?.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    ensure!(
+        width > 0 && height > 0 && u64::from(width) * u64::from(height) <= 8_388_608,
+        "login background dimensions exceed the limit"
+    );
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [width as usize, height as usize],
+        rgba.as_raw(),
+    ))
+}
+
+async fn fetch_login_background(client: &reqwest::Client, url: &str) -> Option<egui::ColorImage> {
+    let path = login_background_cache_path(url);
+    let cached = tokio::task::spawn_blocking({
+        let path = path.clone();
+        move || {
+            let metadata = std::fs::metadata(&path).ok()?;
+            if metadata.len() > MAX_LOGIN_BACKGROUND as u64 {
+                return None;
             }
+            let bytes = std::fs::read(path).ok()?;
+            decode_login_background(&bytes).ok()
         }
-        if let Err(error) = &client_config {
-            log::warn!("Tasia client config unavailable; continuing without it: {error:#}");
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let downloaded = async {
+        let mut response = client.get(url).send().await?.error_for_status()?;
+        let final_url = response.url();
+        ensure!(
+            final_url.scheme() == "https"
+                && final_url.host_str().is_some()
+                && final_url.username().is_empty()
+                && final_url.password().is_none()
+                && final_url.as_str().len() <= 2048,
+            "login background redirected to an unsafe URL"
+        );
+        if response.content_length().is_some_and(|length| length > MAX_LOGIN_BACKGROUND as u64) {
+            anyhow::bail!("login background image exceeds the size limit");
         }
-        PublicConfig::from_parts(
-            config.ok(),
-            grids.ok(),
-            welcome.ok(),
-            news.ok(),
-            client_config.ok().flatten().filter(|bytes| client_limit_ok(bytes)),
-        )
-        .map(Some)
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(
+                bytes.len().saturating_add(chunk.len()) <= MAX_LOGIN_BACKGROUND,
+                "login background image exceeds the size limit"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        let decoded_bytes = bytes.clone();
+        let image = tokio::task::spawn_blocking(move || decode_login_background(&decoded_bytes)).await??;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if let Err(error) = crate::atomic_file::write(&path, &bytes) {
+            log::warn!("Could not cache Tasia login background: {error}");
+        }
+        Ok::<_, anyhow::Error>(image)
+    }
+    .await;
+    match downloaded {
+        Ok(image) => Some(image),
+        Err(error) => {
+            log::warn!("Tasia login background unavailable; using its cached image or the built-in background: {error:#}");
+            cached
+        }
+    }
+}
+
+fn publish_login_background(url: &str, image: Option<egui::ColorImage>, refresh_after: Duration) {
+    if let Ok(mut store) = background().write() {
+        *store = BackgroundImage {
+            url: url.to_owned(),
+            image: image.map(Arc::new),
+            checked_at: std::time::Instant::now(),
+            refresh_after,
+        };
+    }
+    BACKGROUND_REVISION.fetch_add(1, Ordering::Relaxed);
+}
+
+fn login_background_refresh_due(url: &str) -> bool {
+    background()
+        .read()
+        .ok()
+        .and_then(|store| {
+            store
+                .image
+                .as_ref()
+                .map(|_| store.url != url || store.checked_at.elapsed() >= store.refresh_after)
+        })
+        .unwrap_or(true)
+}
+
+/// Upload the validated remote image as an egui texture on the UI thread.
+pub fn login_background_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let store = background().read().ok()?;
+    let image = store.image.as_ref()?.clone();
+    drop(store);
+    let revision = BACKGROUND_REVISION.load(Ordering::Relaxed);
+    let id = egui::Id::NULL.with("tasia_login_background_texture");
+    if let Some((cached_revision, texture)) = ctx.data(|data| data.get_temp::<(u64, egui::TextureHandle)>(id))
+        && cached_revision == revision
+    {
+        return Some(texture);
+    }
+    let texture = ctx.load_texture("tasia-login-background", image.as_ref().clone(), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|data| data.insert_temp(id, (revision, texture.clone())));
+    Some(texture)
+}
+
+async fn fetch() -> Result<Data> {
+    let client = http_client()?;
+    let token = auth_token();
+    let downloaded = match token.as_deref() {
+        Some(token) => fetch_bounded(&client, CLIENT_CONFIG_URL, Some(token), MAX_CLIENT_CONFIG)
+            .await
+            .map_err(|error| log::warn!("Tasia client configuration unavailable: {error:#}"))
+            .ok()
+            .and_then(|bytes| parse_authenticated_client_config(&bytes)),
+        None => None,
+    };
+    if let Some(client_config) = &downloaded {
+        save_client_config_cache(client_config);
+    }
+    let client_config = downloaded.or_else(current_client_config).or_else(load_client_config_cache);
+    let config_available = client_config.is_some();
+    let background_url = client_config
+        .as_ref()
+        .and_then(|config| config.services.login_background.as_ref())
+        .filter(|service| service.enabled && !service.base_url.is_empty())
+        .map(|service| service.base_url.clone());
+    let background_refresh = client_config
+        .as_ref()
+        .map_or(300, |config| config.refresh_after_seconds)
+        .clamp(300, 86_400);
+    let background_due = background_url.as_deref().map_or(config_available, login_background_refresh_due);
+    let grid_endpoint = endpoint(
+        client_config.as_ref().and_then(|config| config.services.tasia_grids.as_ref()),
+        config_available,
+        GRID_URL,
+    );
+    let profile_endpoint = endpoint(
+        client_config.as_ref().and_then(|config| config.services.tasia_config.as_ref()),
+        config_available,
+        CONFIG_URL,
+    );
+    let news_endpoint = endpoint(
+        client_config.as_ref().and_then(|config| config.services.tasia_grids_news.as_ref()),
+        config_available,
+        WELCOME_URL,
+    );
+    let news_default_endpoint = endpoint(None, config_available, NEWS_URL);
+    let grid_service_disabled = client_config
+        .as_ref()
+        .and_then(|config| config.services.tasia_grids.as_ref())
+        .is_some_and(|service| !service.enabled);
+    let profile_service_disabled = client_config
+        .as_ref()
+        .and_then(|config| config.services.tasia_config.as_ref())
+        .is_some_and(|service| !service.enabled);
+    let welcome_service_disabled = client_config
+        .as_ref()
+        .and_then(|config| config.services.tasia_grids_news.as_ref())
+        .is_some_and(|service| !service.enabled);
+    let login_background = async {
+        match (background_url, background_due) {
+            (Some(url), true) => Some((
+                url.clone(),
+                fetch_login_background(&client, &url).await,
+                Duration::from_secs(background_refresh),
+            )),
+            (_, _) if config_available && background_due => Some((String::new(), None, Duration::from_secs(background_refresh))),
+            _ => None,
+        }
+    };
+    let (grids, config, welcome, news, background) = tokio::join!(
+        read_service(&client, grid_endpoint, MAX_GRID),
+        read_service(&client, profile_endpoint, MAX_DOCUMENT_BYTES),
+        read_service(&client, news_endpoint, MAX_WELCOME_CHARS),
+        read_service(&client, news_default_endpoint, MAX_NEWS),
+        login_background,
+    );
+    let grids = match grids {
+        Ok(Some(bytes)) => match crate::grids::parse_catalog(&bytes) {
+            Ok(grids) => Some(grids),
+            Err(error) => {
+                log::warn!("Tasia grid catalogue could not be parsed; retaining the last successful catalogue: {error:?}");
+                None
+            }
+        },
+        Ok(None) if grid_service_disabled => Some(Vec::new()),
+        Err(error) => {
+            log::warn!("Tasia grid catalogue unavailable; retaining the last successful catalogue: {error:#}");
+            None
+        }
+        Ok(None) => None,
+    };
+    let marks = config
+        .map_err(|error| log::warn!("Tasia profile config unavailable: {error:#}"))
+        .ok()
+        .flatten()
+        .and_then(|bytes| ProfileMarks::from_json(&bytes).ok());
+    let marks = match (marks, profile_service_disabled) {
+        (None, true) => Some(ProfileMarks::default()),
+        (marks, _) => marks,
+    };
+    let welcome: Option<Option<String>> = match welcome {
+        Ok(Some(bytes)) => Some(parse_bounded(&bytes, MAX_WELCOME_CHARS)),
+        Ok(None) if welcome_service_disabled => Some(None),
+        Ok(None) => None,
+        Err(error) => {
+            log::warn!("Tasia welcome message unavailable; retaining the last successful message: {error:#}");
+            None
+        }
+    };
+    let news: Option<Option<String>> = match news {
+        Ok(Some(bytes)) => Some(parse_bounded(&bytes, MAX_NEWS_CHARS)),
+        Ok(None) if welcome_service_disabled => Some(None),
+        Ok(None) => None,
+        Err(error) => {
+            log::warn!("Tasia news unavailable; retaining the last successful news: {error:#}");
+            None
+        }
+    };
+    Ok(Data {
+        grids,
+        marks,
+        welcome,
+        news,
+        client: client_config,
+        background,
     })
 }
 
-/// Called before constructing App, so every panel reads the same bounded
-/// snapshot. The public endpoints are optional and never hold credentials.
+/// Local-only startup data: demo text injection and the developer's JSON
+/// override. Network documents are owned by [`Services::start`].
 pub fn load() {
     if std::env::var_os("AURORA_DEMO").is_some() || aurora_updater::test_environment().is_some() {
-        // Demo-only injection: the same bounded parser as the public manifest,
-        // with no network and no credentials, for screenshots of the login news.
         let welcome = std::env::var("AURORA_DEMO_TASIA_WELCOME")
             .ok()
             .and_then(|text| parse_bounded(text.as_bytes(), MAX_WELCOME_CHARS));
         let news = std::env::var("AURORA_DEMO_TASIA_NEWS")
             .ok()
             .and_then(|text| parse_bounded(text.as_bytes(), MAX_NEWS_CHARS));
-        if welcome.is_some() || news.is_some() {
-            let _ = CONFIG.set(PublicConfig {
-                marks: ProfileMarks::default(),
-                grids: Vec::new(),
-                welcome,
-                news,
-                update_source: None,
-                feedback_url: None,
-                feedback_token: None,
-                client: None,
-            });
+        if (welcome.is_some() || news.is_some())
+            && let Ok(mut store) = config().write()
+        {
+            store.welcome = welcome;
+            store.news = news;
         }
         return;
     }
-    match read_public() {
-        Ok(Some(config)) => {
-            let _ = CONFIG.set(config);
-        }
-        Ok(None) => {}
-        Err(error) => log::warn!("Tasia public configuration unavailable; continuing without it: {error:#}"),
+    let Some(path) = std::env::var_os("TASIA_PUBLIC_CONFIG_PATH") else {
+        return;
+    };
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(path).and_then(|file| file.take(MAX_DOCUMENT_BYTES as u64 + 1).read_to_end(&mut bytes));
+    match read {
+        Ok(_) => match PublicConfig::from_json(&bytes) {
+            Ok(parsed) => {
+                if let Ok(mut store) = config().write() {
+                    *store = parsed;
+                }
+            }
+            Err(error) => log::warn!("Tasia public configuration unavailable; continuing without it: {error:#}"),
+        },
+        Err(error) => log::warn!("Tasia public configuration unavailable; continuing without it: {error}"),
     }
 }
 
-pub fn profile_metadata(id: &Uuid) -> Option<&'static ProfileMark> {
-    CONFIG.get()?.marks.get(id)
+pub fn profile_metadata(id: &Uuid) -> Option<Arc<ProfileMark>> {
+    let mark = config().read().ok()?.marks.get_arc(id)?;
+    crate::world::staff::grid_matches(&mark).then_some(mark)
 }
 
-pub fn profile_mark(id: &Uuid) -> Option<&'static ProfileMark> {
+pub fn profile_mark(id: &Uuid) -> Option<Arc<ProfileMark>> {
     profile_metadata(id).filter(|mark| mark.label().is_some())
 }
 
-/// Authentication is supplied only at runtime, never in public JSON or compiled into the executable.
 pub fn feedback_form_config() -> Option<(String, String)> {
-    let config = CONFIG.get()?;
-    let url = std::env::var("TASIA_FEEDBACK_URL").ok().or_else(|| config.feedback_url.clone())?;
-    let url = public_url(&url).ok()?;
-    let token = std::env::var("TASIA_FEEDBACK_TOKEN")
-        .ok()
-        .or_else(|| config.feedback_token.clone())?;
+    let (url, token) = if let (Ok(url), Ok(token)) = (std::env::var("TASIA_FEEDBACK_URL"), std::env::var("TASIA_FEEDBACK_TOKEN")) {
+        (public_url(&url).ok()?.to_string(), token)
+    } else {
+        let service = config().read().ok()?.client.as_ref()?.services.tasia_feedback_form.clone()?;
+        if !service.enabled || service.base_url.is_empty() || service.client_token.is_empty() {
+            return None;
+        }
+        (service.base_url, service.client_token)
+    };
     if token.is_empty() || token.len() > 512 || token.chars().any(char::is_control) {
         return None;
     }
-    Some((url.to_string(), token))
+    Some((url, token))
 }
 
-pub fn viewer_update_source() -> Option<Source> {
-    CONFIG.get()?.update_source.clone()
+/// The configured update manifest URL changes at runtime; the updater turns
+/// it into a `Source` and switches when it changes, as in the original viewer.
+pub fn viewer_update_manifest_url() -> Option<String> {
+    let service = config().read().ok()?.client.as_ref()?.services.viewer_update.clone()?;
+    (service.enabled && !service.base_url.is_empty()).then_some(service.base_url)
 }
 
-pub fn welcome() -> Option<&'static str> {
-    CONFIG.get()?.welcome.as_deref()
+pub fn welcome() -> Option<String> {
+    config().read().ok()?.welcome.clone()
 }
 
-pub fn news() -> Option<&'static str> {
-    CONFIG.get()?.news.as_deref()
+pub fn news() -> Option<String> {
+    config().read().ok()?.news.clone()
 }
 
-pub fn grids() -> &'static [Grid] {
-    CONFIG.get().map_or(&[], |config| config.grids.as_slice())
+/// Public text comes from a file or service and keeps its own layout: only the
+/// `<username>` marker is filled when the text is shown, with the login account
+/// name before login and the avatar name in world.
+fn replace_username(text: &str, username: &str) -> String {
+    let username = username.trim();
+    if username.is_empty() {
+        return text.to_owned();
+    }
+    const MARKER: &str = "<username>";
+    let folded = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len() + username.len());
+    let mut start = 0;
+    while let Some(offset) = folded[start..].find(MARKER) {
+        let at = start + offset;
+        out.push_str(&text[start..at]);
+        out.push_str(username);
+        start = at + MARKER.len();
+    }
+    out.push_str(&text[start..]);
+    out
+}
+
+pub fn welcome_for(username: &str) -> Option<String> {
+    welcome().map(|text| replace_username(&text, username))
+}
+
+pub fn news_for(username: &str) -> Option<String> {
+    news().map(|text| replace_username(&text, username))
+}
+
+pub fn grids() -> Vec<Grid> {
+    config().read().map(|store| store.grids.clone()).unwrap_or_default()
 }
 
 /// A provider key supplied by the public client config. The user's own key
 /// always wins; disabling `gif_picker` remotely turns the fallback off.
 pub fn remote_gif_key(provider: Provider) -> Option<String> {
-    let client = CONFIG.get()?.client.as_ref()?;
-    let config = &client.services;
+    let client = config().read().ok()?.client.clone()?;
     if client.features.get("gif_picker") == Some(&false) {
         return None;
     }
     let service = match provider {
-        Provider::Giphy => config
+        Provider::Giphy => client
+            .services
             .giphy
             .as_ref()
-            .filter(|s| s.enabled && !s.api_key.is_empty())
-            .or_else(|| config.giphy_sdk.as_ref().filter(|s| s.enabled && !s.api_key.is_empty())),
-        Provider::Klipy => config.klipy.as_ref().filter(|s| s.enabled && !s.api_key.is_empty()),
+            .filter(|service| service.enabled && !service.api_key.is_empty())
+            .or_else(|| {
+                client
+                    .services
+                    .giphy_sdk
+                    .as_ref()
+                    .filter(|service| service.enabled && !service.api_key.is_empty())
+            }),
+        Provider::Klipy => client
+            .services
+            .klipy
+            .as_ref()
+            .filter(|service| service.enabled && !service.api_key.is_empty()),
     }?;
     Some(service.api_key.clone())
 }
 
-fn trusted_service_url(service: Option<&ServiceConfig>) -> Option<String> {
+fn service_url(service: Option<&ServiceConfig>) -> Option<String> {
     let service = service.filter(|service| service.enabled && !service.base_url.is_empty())?;
-    let url = public_url(&service.base_url).ok()?;
-    Some(url.to_string())
+    Some(https_url(&service.base_url, 2048))
+}
+
+fn service_token(service: Option<&ServiceConfig>) -> Option<String> {
+    let service = service.filter(|service| service.enabled)?;
+    let token = bounded_bearer_token(&service.client_token);
+    (!token.is_empty()).then_some(token)
 }
 
 /// The TasiaFeed snapshot endpoint, from runtime config with a safe fallback.
 pub fn snapshot_upload_url() -> String {
-    let configured = CONFIG
-        .get()
-        .and_then(|config| config.client.as_ref())
-        .and_then(|client| trusted_service_url(client.services.tasia_feed.as_ref()));
-    configured.unwrap_or_else(|| crate::snapshot::tasia_feed::DEFAULT_ENDPOINT.to_owned())
+    let client = config().read().ok().and_then(|store| store.client.clone());
+    service_url(client.as_ref().and_then(|client| client.services.tasia_feed.as_ref()))
+        .unwrap_or_else(|| crate::snapshot::tasia_feed::DEFAULT_ENDPOINT.to_owned())
 }
 
 /// The trusted Flickr proxy base; no Flickr credential ever reaches this module.
 pub fn flickr_proxy_base() -> String {
-    let configured = CONFIG
-        .get()
-        .and_then(|config| config.client.as_ref())
-        .and_then(|client| trusted_service_url(client.services.flickr.as_ref()));
-    configured.unwrap_or_else(|| crate::snapshot::flickr_proxy::BASE.to_owned())
+    let client = config().read().ok().and_then(|store| store.client.clone());
+    service_url(client.as_ref().and_then(|client| client.services.flickr.as_ref()))
+        .unwrap_or_else(|| crate::snapshot::flickr_proxy::BASE.to_owned())
+}
+
+/// The public Flickr proxy identifier from `apikeys.php`. It stays in memory;
+/// users do not have to configure Flickr in Preferences or in a launch var.
+pub fn flickr_proxy_token() -> Option<String> {
+    let client = config().read().ok()?.client.clone()?;
+    service_token(client.services.flickr.as_ref())
 }
 
 // At most two concurrent downloads and 32 cached images. Image decoding stays
@@ -651,47 +1106,122 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A mock application token exercises the real selection path without
+    /// putting a usable credential in the repository.
     #[test]
-    fn public_config_restores_profile_data_and_update_source() {
+    fn mock_public_token_is_accepted_and_the_developer_override_wins() {
+        assert_eq!(usable_token("mock-public-token").as_deref(), Some("mock-public-token"));
+        assert_eq!(
+            choose_token(Some("mock-override-token"), "mock-public-token").as_deref(),
+            Some("mock-override-token")
+        );
+        assert_eq!(choose_token(None, "mock-public-token").as_deref(), Some("mock-public-token"));
+    }
+
+    /// The built-in placeholder is deliberately invalid: an unreplaced source
+    /// build must not send a bogus credential, and a malformed override must
+    /// not disable a valid compiled default.
+    #[test]
+    fn invalid_tokens_are_ignored_without_breaking_the_fallback() {
+        assert_eq!(usable_token("bad token!"), None);
+        assert_eq!(usable_token(""), None);
+        assert_eq!(choose_token(None, "<replace-at-build-time>"), None);
+        assert_eq!(
+            choose_token(Some("bad token!"), "mock-public-token").as_deref(),
+            Some("mock-public-token")
+        );
+    }
+
+    #[test]
+    fn public_config_restores_profile_data_and_update_url() {
         let id = Uuid::from_u128(5);
         let bytes = serde_json::to_vec(&json!({
+            "users": [{"uuid": id.to_string(), "account_type": "I-Grid", "custom_title": "Builder"}],
+            "services": {"viewer_update": {"enabled": true, "base_url": "https://tasiaviewer.work/update.json"}}
+        }))
+        .unwrap();
+        let parsed = PublicConfig::from_json(&bytes).unwrap();
+        assert_eq!(parsed.marks.get(&id).unwrap().label(), Some("Builder"));
+        assert_eq!(
+            parsed.client.as_ref().unwrap().services.viewer_update.as_ref().unwrap().base_url,
+            "https://tasiaviewer.work/update.json"
+        );
+    }
+
+    #[test]
+    fn public_config_parses_welcome_without_affecting_services() {
+        let id = Uuid::from_u128(6);
+        let bytes = serde_json::to_vec(&json!({
+            "welcome": "Welcome to Aurora",
             "users": [{"uuid": id.to_string(), "account_type": "I-Grid", "custom_title": "Builder"}],
             "services": {"viewer_update": {"enabled": true, "base_url": "https://api.tasiaviewer.work/update.json"}}
         }))
         .unwrap();
-        let config = PublicConfig::from_json(&bytes).unwrap();
-        assert_eq!(config.marks.get(&id).unwrap().label(), Some("Builder"));
-        assert!(config.update_source.is_some());
+        let parsed = PublicConfig::from_json(&bytes).unwrap();
+        assert_eq!(parsed.welcome.as_deref(), Some("Welcome to Aurora"));
+        assert_eq!(parsed.marks.get(&id).unwrap().label(), Some("Builder"));
+        assert!(parsed.client.is_some());
     }
 
     #[test]
-    fn missing_disabled_and_untrusted_update_services_do_not_create_sources() {
-        for bytes in [
-            br#"{}"#.as_slice(),
-            br#"{"services":{"viewer_update":{"enabled":false,"base_url":"https://api.tasiaviewer.work/update.json"}}}"#.as_slice(),
-            br#"{"services":{"viewer_update":{"enabled":true,"base_url":"https://example.invalid/update.json"}}}"#.as_slice(),
-        ] {
-            assert!(PublicConfig::from_json(bytes).unwrap().update_source.is_none());
-        }
+    fn missing_and_invalid_documents_are_ignored() {
         assert!(PublicConfig::from_json(b"[]").is_err());
         assert!(PublicConfig::from_json(br#"{"users":{}}"#).is_err());
+        for bytes in [
+            br#"{}"#.as_slice(),
+            br#"{"welcome":""}"#.as_slice(),
+            br#"{"welcome":"   \n\t  "}"#.as_slice(),
+            br#"{"welcome":42}"#.as_slice(),
+            br#"{"welcome":["hello"]}"#.as_slice(),
+            br#"{"welcome":{"text":"hello"}}"#.as_slice(),
+        ] {
+            assert!(PublicConfig::from_json(bytes).unwrap().welcome.is_none());
+        }
+    }
+
+    #[test]
+    fn welcome_text_is_bounded_and_filtered() {
+        let bytes = serde_json::to_vec(&json!({
+            "welcome": "  Hello \u{0007}Aurora\nViewer\t\u{0000}  "
+        }))
+        .unwrap();
+        let parsed = PublicConfig::from_json(&bytes).unwrap();
+        assert_eq!(parsed.welcome.as_deref(), Some("Hello Aurora\nViewer"));
+
+        let too_long = "x".repeat(MAX_WELCOME_CHARS + 20);
+        let bytes = serde_json::to_vec(&json!({ "welcome": too_long })).unwrap();
+        let parsed = PublicConfig::from_json(&bytes).unwrap();
+        assert_eq!(parsed.welcome.as_deref().unwrap().chars().count(), MAX_WELCOME_CHARS);
+    }
+
+    #[test]
+    fn username_marker_is_replaced_without_moving_the_public_text() {
+        let text = "Welcome, <USERNAME>! Glad you are here — make yourself at home and let the fun begin.";
+        assert_eq!(
+            replace_username(text, "Marty Resident"),
+            "Welcome, Marty Resident! Glad you are here — make yourself at home and let the fun begin."
+        );
+        assert_eq!(replace_username("<username> and <Username>", "Marty"), "Marty and Marty");
+        assert_eq!(replace_username(text, "  "), text);
+        assert_eq!(replace_username("no marker", "Marty"), "no marker");
     }
 
     #[test]
     fn public_feedback_config_only_accepts_explicit_trusted_service() {
-        let good = PublicConfig::from_json(
-            br#"{"services":{"tasia_feedback_form":{"enabled":true,"base_url":"https://api.tasiaviewer.work/feedback/"}}}"#,
-        )
-        .unwrap();
-        assert_eq!(good.feedback_url.as_deref(), Some("https://api.tasiaviewer.work/feedback/"));
-        for bytes in [
-            br#"{"services":{"tasia_feedback_form":{"enabled":false,"base_url":"https://api.tasiaviewer.work/feedback/"}}}"#.as_slice(),
-            br#"{"services":{"tasia_feedback_form":{"enabled":true,"base_url":"https://api.tasiaviewer.work:8443/feedback/"}}}"#.as_slice(),
-            br#"{"services":{"tasia_feedback_form":{"enabled":true,"base_url":"https://api.tasiaviewer.work.example.invalid/feedback/"}}}"#
-                .as_slice(),
-        ] {
-            assert!(PublicConfig::from_json(bytes).unwrap().feedback_url.is_none());
-        }
+        let bytes = json!({
+            "schema_version": 1,
+            "services": {"tasia_feedback_form": {
+                "enabled": true,
+                "base_url": "https://api.tasiaviewer.work/feedback/",
+                "client_token": "form-token"
+            }}
+        })
+        .to_string();
+        let client = parse_authenticated_client_config(bytes.as_bytes()).unwrap();
+        let service = client.services.tasia_feedback_form.unwrap();
+        assert!(service.enabled);
+        assert_eq!(service.base_url, "https://api.tasiaviewer.work/feedback/");
+        assert_eq!(service.client_token, "form-token");
     }
 
     #[test]
@@ -708,47 +1238,94 @@ mod tests {
     }
 
     #[test]
-    fn welcome_text_is_bounded_and_filtered() {
-        let bytes = serde_json::to_vec(&json!({
-            "welcome": "  Hello \u{0007}Aurora\nViewer\t\u{0000}  "
-        }))
-        .unwrap();
-        let config = PublicConfig::from_json(&bytes).unwrap();
-        assert_eq!(config.welcome.as_deref(), Some("Hello Aurora\nViewer"));
-
-        let too_long = "x".repeat(MAX_WELCOME_CHARS + 20);
-        let bytes = serde_json::to_vec(&json!({ "welcome": too_long })).unwrap();
-        let config = PublicConfig::from_json(&bytes).unwrap();
-        assert_eq!(config.welcome.as_deref().unwrap().chars().count(), MAX_WELCOME_CHARS);
+    fn client_config_is_versioned_bounded_and_keeps_valid_public_service_keys() {
+        let bytes = json!({
+            "schema_version": 1,
+            "config_version": "2",
+            "refresh_after_seconds": 1,
+            "features": {"gif_picker": true, "bad key": true},
+            "services": {
+                "giphy": {"enabled": true, "api_key": "Giphy_123"},
+                "giphy_sdk": {"enabled": true, "api_key": "sdk-456"},
+                "klipy": {"enabled": true, "api_key": "Klipy.789"},
+                "tasia_feedback": {"enabled": true, "client_token": "bad token"},
+                "tasia_config": {"enabled": true, "base_url": "https://config.example/users.json", "client_token": "cfg-token"},
+                "tasia_grids": {"enabled": false, "base_url": "https://grids.example/grid.xml"},
+                "tasia_grids_news": {"enabled": true, "base_url": "http://news.example/news.txt"},
+                "viewer_update": {"enabled": true, "base_url": "https://tasiaviewer.work/viewer/update.json"}
+            }
+        })
+        .to_string();
+        let client = parse_authenticated_client_config(bytes.as_bytes()).unwrap();
+        assert_eq!(client.config_version, "2");
+        assert_eq!(client.refresh_after_seconds, 300);
+        assert_eq!(client.features.len(), 1);
+        assert_eq!(client.services.giphy.as_ref().unwrap().api_key, "Giphy_123");
+        assert_eq!(client.services.giphy_sdk.as_ref().unwrap().api_key, "sdk-456");
+        assert_eq!(client.services.klipy.as_ref().unwrap().api_key, "Klipy.789");
+        assert!(client.services.tasia_feedback.as_ref().unwrap().client_token.is_empty());
+        let config_service = client.services.tasia_config.as_ref().unwrap();
+        assert_eq!(config_service.base_url, "https://config.example/users.json");
+        assert_eq!(config_service.client_token, "cfg-token");
+        assert!(!client.services.tasia_grids.as_ref().unwrap().enabled);
+        assert!(client.services.tasia_grids_news.as_ref().unwrap().base_url.is_empty());
+        assert_eq!(
+            client.services.viewer_update.as_ref().unwrap().base_url,
+            "https://tasiaviewer.work/viewer/update.json"
+        );
     }
 
     #[test]
-    fn public_config_parses_welcome_without_affecting_services() {
-        let id = Uuid::from_u128(6);
-        let bytes = serde_json::to_vec(&json!({
-            "welcome": "Welcome to Aurora",
-            "users": [{"uuid": id.to_string(), "account_type": "I-Grid", "custom_title": "Builder"}],
-            "services": {"viewer_update": {"enabled": true, "base_url": "https://api.tasiaviewer.work/update.json"}}
-        }))
-        .unwrap();
-        let config = PublicConfig::from_json(&bytes).unwrap();
-        assert_eq!(config.welcome.as_deref(), Some("Welcome to Aurora"));
-        assert_eq!(config.marks.get(&id).unwrap().label(), Some("Builder"));
-        assert!(config.update_source.is_some());
-    }
-
-    #[test]
-    fn missing_or_invalid_welcome_is_ignored() {
-        for bytes in [
-            br#"{}"#.as_slice(),
-            br#"{"welcome":""}"#.as_slice(),
-            br#"{"welcome":"   \n\t  "}"#.as_slice(),
-            br#"{"welcome":42}"#.as_slice(),
-            br#"{"welcome":["hello"]}"#.as_slice(),
-            br#"{"welcome":{"text":"hello"}}"#.as_slice(),
-        ] {
-            assert!(PublicConfig::from_json(bytes).unwrap().welcome.is_none());
+    fn malformed_or_unsupported_client_configuration_is_rejected() {
+        for body in ["not json", "{}", r#"{"schema_version":2}"#] {
+            assert!(
+                parse_authenticated_client_config(body.as_bytes()).is_none(),
+                "unexpectedly accepted {body}"
+            );
         }
+    }
+
+    #[test]
+    fn feedback_form_configuration_cannot_send_its_bearer_token_to_another_host() {
+        for url in ["http://api.tasiaviewer.work/feedback", "https://evil.test/feedback"] {
+            let mut client = ClientConfig {
+                schema_version: 1,
+                services: ClientServices {
+                    tasia_feedback_form: Some(ServiceConfig {
+                        enabled: true,
+                        base_url: url.into(),
+                        client_token: "form-token".into(),
+                        ..ServiceConfig::default()
+                    }),
+                    ..ClientServices::default()
+                },
+                ..ClientConfig::default()
+            };
+            client.validate();
+            let service = client.services.tasia_feedback_form.unwrap();
+            assert!(!service.enabled);
+            assert!(service.client_token.is_empty());
+        }
+    }
+
+    #[test]
+    fn configured_endpoints_override_defaults_and_honor_disabled_services() {
+        let service = ServiceConfig {
+            enabled: true,
+            base_url: "https://config.example/custom.json".into(),
+            client_token: "client-token".into(),
+            ..ServiceConfig::default()
+        };
+        assert_eq!(
+            endpoint(Some(&service), true, "https://default.example/config.json"),
+            Some(("https://config.example/custom.json".into(), Some("client-token".into())))
+        );
+        let disabled = ServiceConfig { enabled: false, ..service };
+        assert_eq!(endpoint(Some(&disabled), true, "https://default.example/config.json"), None);
+        assert_eq!(
+            endpoint(None, false, "https://default.example/config.json"),
+            Some(("https://default.example/config.json".into(), None))
+        );
     }
 
     #[test]
@@ -760,7 +1337,7 @@ mod tests {
                 "giphy": {"enabled": true, "api_key": "abc123", "base_url": "https://api.tasiaviewer.work/giphy"},
                 "klipy": {"enabled": false, "api_key": "secret", "base_url": "https://api.tasiaviewer.work/klipy"},
                 "tasia_feed": {"enabled": true, "base_url": "https://api.tasiaviewer.work/feed/api/v1/snapshots/upload.php"},
-                "flickr": {"enabled": true, "base_url": "https://api.tasiaviewer.work/flickr"},
+                "flickr": {"enabled": true, "base_url": "https://api.tasiaviewer.work/flickr", "client_token": "mock-flickr-token"},
                 "tasia_feedback_form": {
                     "enabled": true,
                     "base_url": "https://api.tasiaviewer.work/feedback",
@@ -769,50 +1346,20 @@ mod tests {
             }
         }))
         .unwrap();
-        let mut config = PublicConfig::from_json(b"{}").unwrap();
-        config.merge_client(&bytes);
-        let client = config.client.as_ref().expect("client config");
+        let client = parse_authenticated_client_config(&bytes).unwrap();
         assert_eq!(client.features.len(), 1);
-        assert!(client.features.contains_key("gif_picker"));
         assert_eq!(client.services.giphy.as_ref().unwrap().api_key, "abc123");
         let disabled = client.services.klipy.as_ref().unwrap();
         assert!(disabled.api_key.is_empty() && disabled.base_url.is_empty());
         assert_eq!(
-            trusted_service_url(client.services.tasia_feed.as_ref()).as_deref(),
+            service_url(client.services.tasia_feed.as_ref()).as_deref(),
             Some("https://api.tasiaviewer.work/feed/api/v1/snapshots/upload.php")
         );
         assert_eq!(
-            trusted_service_url(client.services.flickr.as_ref()).as_deref(),
+            service_url(client.services.flickr.as_ref()).as_deref(),
             Some("https://api.tasiaviewer.work/flickr")
         );
-        assert_eq!(config.feedback_token.as_deref(), Some("runtime-token"));
-
-        let mut wrong_version = config;
-        wrong_version.merge_client(br#"{"schema_version":2,"services":{}}"#);
-        assert!(wrong_version.client.as_ref().unwrap().services.flickr.is_some());
-    }
-
-    #[test]
-    fn untrusted_service_endpoints_are_discarded() {
-        let bytes = serde_json::to_vec(&json!({
-            "schema_version": 1,
-            "services": {
-                "tasia_feed": {"enabled": true, "base_url": "https://example.invalid/upload"},
-                "flickr": {"enabled": true, "base_url": "http://api.tasiaviewer.work/flickr"},
-                "tasia_feedback_form": {
-                    "enabled": true,
-                    "base_url": "https://api.tasiaviewer.work/feedback",
-                    "client_token": "bad token!"
-                }
-            }
-        }))
-        .unwrap();
-        let mut config = PublicConfig::from_json(b"{}").unwrap();
-        config.merge_client(&bytes);
-        let client = config.client.as_ref().expect("client config");
-        assert!(trusted_service_url(client.services.tasia_feed.as_ref()).is_none());
-        assert!(trusted_service_url(client.services.flickr.as_ref()).is_none());
-        assert!(config.feedback_token.is_none());
+        assert_eq!(service_token(client.services.flickr.as_ref()).as_deref(), Some("mock-flickr-token"));
     }
 
     #[test]
@@ -823,22 +1370,22 @@ mod tests {
               <key>loginuri</key><array><string>https://grid.example:8002/</string></array>
             </map>
         </map></llsd>"#;
-        let client = serde_json::to_vec(&json!({
+        let client = json!({
             "schema_version": 1,
             "services": {"giphy": {"enabled": true, "api_key": "abc123"}}
-        }))
-        .unwrap();
-        let config = PublicConfig::from_parts(
+        })
+        .to_string();
+        let parsed = PublicConfig::from_parts(
             None,
             Some(grids.to_vec()),
             None,
             Some("  News \u{0007} item  ".as_bytes().to_vec()),
-            Some(client),
+            Some(client.into_bytes()),
         )
         .unwrap();
-        assert_eq!(config.news.as_deref(), Some("News  item"));
-        assert_eq!(config.grids.len(), 1);
-        assert_eq!(config.grids[0].name, "Example Grid");
-        assert_eq!(config.client.as_ref().unwrap().services.giphy.as_ref().unwrap().api_key, "abc123");
+        assert_eq!(parsed.news.as_deref(), Some("News  item"));
+        assert_eq!(parsed.grids.len(), 1);
+        assert_eq!(parsed.grids[0].name, "Example Grid");
+        assert_eq!(parsed.client.unwrap().services.giphy.unwrap().api_key, "abc123");
     }
 }

@@ -265,6 +265,21 @@ pub fn draw_background(ui: &egui::Ui, p: &Palette) {
     let ctx = ui.ctx();
     let rect = ctx.content_rect();
     let painter = ctx.layer_painter(egui::LayerId::background());
+    if let Some(texture) = crate::tasia_public_config::login_background_texture(ctx) {
+        let [width, height] = texture.size();
+        let (texture_aspect, screen_aspect) = (width as f32 / height.max(1) as f32, rect.width().max(1.0) / rect.height().max(1.0));
+        let uv = if texture_aspect > screen_aspect {
+            let crop = screen_aspect / texture_aspect;
+            egui::Rect::from_min_max(egui::pos2(0.5 - crop * 0.5, 0.0), egui::pos2(0.5 + crop * 0.5, 1.0))
+        } else {
+            let crop = texture_aspect / screen_aspect;
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.5 - crop * 0.5), egui::pos2(1.0, 0.5 + crop * 0.5))
+        };
+        painter.image(texture.id(), rect, uv, widgets::PICTURE_TINT);
+        // A soft palette veil keeps login text legible over operator imagery.
+        painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(p.navy.r(), p.navy.g(), p.navy.b(), 72));
+        return;
+    }
     let t = ctx.input(|i| i.time) as f32;
     super::aurora_bg::paint(&painter, p, rect, t, 1.0, super::aurora_bg::snow::amount(ctx));
     // slow animation: ~30 images/s are plenty
@@ -711,12 +726,12 @@ fn version_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo
 const LINK_MARK: f32 = 13.0;
 
 /// News card, `height` tall whatever the number of news (the list scrolls).
-fn news_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, height: f32) {
+fn news_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, height: f32, username: &str) {
     const MARGIN: i8 = 16;
     card(ui, p, MARGIN, false, |ui| {
         ui.set_width(ui.available_width());
         ui.set_height(height - 2.0 * f32::from(MARGIN));
-        let welcome = crate::tasia_public_config::welcome();
+        let welcome = crate::tasia_public_config::welcome_for(username);
         if let Some(welcome) = welcome {
             widgets::section_header(ui, p, "info-circle-filled", aurora_i18n::tr!("ui-login-welcome"));
             ui.add(egui::Label::new(egui::RichText::new(welcome).size(12.5).color(p.muted)).wrap());
@@ -727,8 +742,8 @@ fn news_panel(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, h
             ui.painter().hline(r.x_range(), r.top(), line);
             ui.add_space(8.0);
         }
-        let tasia_news = crate::tasia_public_config::news();
-        if let Some(news) = tasia_news {
+        let tasia_news = crate::tasia_public_config::news_for(username);
+        if let Some(news) = &tasia_news {
             widgets::section_header(ui, p, "info-circle-filled", aurora_i18n::tr!("ui-login-tasia-news"));
             ui.add(egui::Label::new(egui::RichText::new(news).size(12.5).color(p.muted)).wrap());
             ui.add_space(8.0);
@@ -1160,7 +1175,7 @@ pub fn show(
 
     // ---- version + news (right)
     if wide {
-        if chrome::sidebar(&ctx, p, icons, info, login_card, 330.0, lowest) {
+        if chrome::sidebar(&ctx, p, icons, info, login_card, 330.0, lowest, settings.username.as_str()) {
             action = LoginAction::CheckUpdates;
         }
     } else if info.can_check_updates {
@@ -1178,7 +1193,7 @@ pub fn show(
             });
     }
 
-    let chrome_action = chrome::footer(&ctx, p, icons, info, wide, form);
+    let chrome_action = chrome::footer(&ctx, p, icons, info, wide, form, settings.username.as_str());
     if !matches!(chrome_action, LoginAction::None) {
         action = chrome_action;
     }
@@ -1754,7 +1769,7 @@ mod tests {
             for _ in 0..2 {
                 let mut output = ctx.run_ui(Default::default(), |ui| {
                     ui.set_width(330.0);
-                    used = ui.scope(|ui| news_panel(ui, &p, &icons, info, 400.0)).response.rect.width();
+                    used = ui.scope(|ui| news_panel(ui, &p, &icons, info, 400.0, "")).response.rect.width();
                 });
                 output.textures_delta.clear();
             }
