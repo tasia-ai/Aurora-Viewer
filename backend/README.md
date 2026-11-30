@@ -77,3 +77,18 @@ Example profile field:
 ```json
 {"uuid":"<avatar-uuid>","banner_url":"https://api.tasiaviewer.work/viewer/profile/banner.php?theme=aqua&variant=1"}
 ```
+
+## Shared weather
+
+`GET /viewer/weather/current.php` publishes a weather profile selected by
+grid, sim, parcel, group or people list from private JSON files. The grid slug
+is required, so the same region on another grid keeps its own weather. The
+JSON admin API lives at `/viewer/weather/admin.php` and the operator panel at
+`/viewer/weather/admin.html`; the HTTPS gateway must protect both admin paths,
+as no login code is included. See [the shared weather backend](../docs/WEATHER_BACKEND.md)
+for the data directory, schemas, scope order, deployment and the PHP tests.
+
+This service is a task-specific exception to the repository's shared-weather
+rule, authorised by the repository owner on 2026-11-30. It writes only to our
+own backend files: nothing is sent to a grid, hidden in an asset or seen by
+other viewers.

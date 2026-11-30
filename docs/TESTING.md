@@ -19,12 +19,13 @@ The logs are in `%LOCALAPPDATA%\Aurora\AuroraViewer\data\logs\`.
 The VR preferences can be inspected offline with `AURORA_DEMO_OPTIONS=vr`.
 Headset movement and resolution checks are listed in [VR.md](VR.md#movement-and-camera-preferences).
 
-For localisation, launch the same scenario with `--language en`, then
-`--language fr`. `AURORA_DEMO_OPTIONS=1` opens the interface preferences,
-with the language selector; `AURORA_DEMO_OPTIONS=extensions` opens
-Preferences › Extensions directly in the offline demo. Remove the argument to
-check the immediate change and the choice saved at the next launch. The details of the
-catalogues, dates and plurals are in [TRANSLATING.md](TRANSLATING.md).
+Tasia's interface is English-only. The old `--language` flag is accepted and
+ignored, so it cannot change a demo capture; there is no language selector in
+`AURORA_DEMO_OPTIONS=1`. `AURORA_DEMO_OPTIONS=extensions` opens
+Preferences › Extensions directly in the offline demo. Older scenario notes
+below that mention French or Japanese captures are upstream options and are
+not Tasia release checks. The Fluent catalogue details are in
+[TRANSLATING.md](TRANSLATING.md).
 
 **Unit tests**: always on the whole workspace, filtered by name if needed:
 `cargo test --workspace render_thread`, never `cargo test -p <crate>`. A
@@ -5028,6 +5029,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ENV_EDITOR=<mode>` | Sky, water and day cycle editors |
 | `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j` | World › Environment shortcut pressed (Ctrl+Shift + the letter) |
 | `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night` | Aurora Weather window open on a weather of its own |
+| `AURORA_DEMO_SHARED_WEATHER=1` | Offline shared-weather profile applied in demo mode (no network) |
+| `AURORA_WEATHER_URL=<https url>` | Public weather endpoint used by the viewer (HTTPS only) |
 | `AURORA_DEMO_DOF=<f>:<m>[:debug]` | Depth of field at this aperture and focus distance |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing changed at these frames, as Preferences would |
 | `AURORA_RAIN=<0..1>` | Rain of this strength until the Aurora Weather window is used |
@@ -5744,6 +5747,21 @@ both open states and the selection count. Capture at frame 620.
   foot's buttons take a row of their own when they no longer fit beside
   Quality; widened, up to five columns. The window follows the pointer both
   ways, at 127 % too, and never holds a width or a height of its own.
+- **`AURORA_DEMO_SHARED_WEATHER=1`**: the Aurora Weather window's "Shared weather"
+  switch starts on with the checked-in snowfall profile
+  (`tasia_shared_weather.rs`). No request leaves the viewer: the profile goes
+  through the same schema-2 parser as the public service. Capture the window
+  with `AURORA_DEMO_WEATHER_WINDOW=snow` and look for "Shared snowfall — region
+  · agni" under the summary; the ground shows settled snow and the window's
+  own sliders stay unchanged. Flip the switch off: the user's snowfall comes
+  back without a settings write.
+- **`AURORA_WEATHER_URL=<https url>`**: replaces the public read-only weather
+  endpoint for one launch; plain HTTP is refused. The real service is
+  `https://api.tasiaviewer.work/viewer/weather/current.php`. In world, the
+  viewer sends `grid`, `agent`, `region`, `parcel` and `group` when it has
+  them, sends no token, accepts an ETag `304`, and keeps the last good profile
+  on failure. AURORA_WEATHER_URL is not needed in demo mode; the offline
+  scenario above never contacts a server.
 - **`AURORA_DEMO_ENV_EDITOR=sky|clouds|clouds-picker|sun|beacons|water|item|item-save|day|day-play|day-edit|day-notrans|parcel|region|custom|custom-follow`**: sky,
   water and day cycle editors (`app/env_editor.rs`, `app/env_day_editor.rs`).
   `day`: the day cycle editor opens on the user's "my day cycle" (frame

@@ -149,7 +149,6 @@ def new_key(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--title", default="Test viewer-update")
-    parser.add_argument("--language", default="fr")
     parser.add_argument("--fps-limit", type=int)
     parser.add_argument(
         "--beta", action="store_true", help="serve the next version as a pre-release beta"
@@ -227,7 +226,6 @@ def main():
         json.dumps(
             {
                 "settings_version": 9,
-                "language": options.language,
                 "draw_distance": 300,
                 "update_channel": "Beta" if options.beta else "Stable",
             }
@@ -280,7 +278,7 @@ def main():
 
     environment = os.environ | {"AURORA_UPDATE_TEST_ROOT": str(root)}
     environment.pop("AURORA_DEMO", None)
-    arguments = [str(install / EXE), "--title", options.title, "--language", options.language]
+    arguments = [str(install / EXE), "--title", options.title]
     if options.fps_limit is not None:
         arguments += ["--fps-limit", str(options.fps_limit)]
     viewer = subprocess.Popen(arguments, cwd=install, env=environment)

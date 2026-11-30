@@ -452,8 +452,6 @@ pub fn command_line() -> i32 {
     #[cfg(windows)]
     attach_console();
     let settings = crate::settings::Settings::load();
-    // the saved language, unless the command line chose one
-    crate::language_file::select(&settings.language, settings.custom_language);
     let mut system = system::for_run();
     let current = Login {
         grid: settings.login_uri(),

@@ -28,28 +28,11 @@ fn supported() -> HashSet<String> {
 
 #[test]
 fn blender_live_window_stays_steady_at_reported_ui_scales() {
-    // Fluent's language is process-wide. Run the French layout alone so other
-    // tests keep their own language, including when the suite runs in parallel.
-    const ALONE: &str = "AURORA_TEST_LIVEMESH_SCALE_ALONE";
-    if std::env::var_os(ALONE).is_none() {
-        let path = concat!(module_path!(), "::blender_live_window_stays_steady_at_reported_ui_scales");
-        let (_, name) = path.split_once("::").expect("test module path");
-        let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([name, "--exact", "--test-threads=1"])
-            .env(ALONE, "1")
-            .output()
-            .expect("the isolated UI test starts");
-        let stdout = String::from_utf8_lossy(&result.stdout);
-        assert!(
-            result.status.success() && stdout.contains("1 passed"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        return;
-    }
-    for language in ["en", "fr"] {
-        aurora_i18n::select(language, None);
-        assert_eq!(aurora_i18n::language(), language);
+    // Tasia's interface is English-only: one layout check is enough.
+    aurora_i18n::select("en", None);
+    assert_eq!(aurora_i18n::language(), "en");
+    {
+        let language = "en";
         let header = aurora_i18n::tr!("blender-live-connection");
         let label = aurora_i18n::tr!("blender-live-clear");
         crate::ui::widgets::steady_tests::assert_window_steady_at_scales(

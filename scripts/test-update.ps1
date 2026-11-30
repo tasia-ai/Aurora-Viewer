@@ -8,7 +8,7 @@
     -Unsigned publishes the next version as a release made by hand on GitHub
     (no signature): the viewer must not offer it ("up to date").
 #>
-param([string]$Title = 'Test viewer-update', [Nullable[int]]$FpsLimit, [string]$Language = 'fr', [switch]$ClearCache, [switch]$ResetSettings, [switch]$Required, [switch]$Beta, [switch]$Unsigned)
+param([string]$Title = 'Test viewer-update', [Nullable[int]]$FpsLimit, [switch]$ClearCache, [switch]$ResetSettings, [switch]$Required, [switch]$Beta, [switch]$Unsigned)
 $ErrorActionPreference = 'Stop'
 # UTF-8 without a BOM in Windows PowerShell 5.1 too, which has no
 # Set-Content -Encoding utf8NoBOM.
@@ -74,7 +74,7 @@ $taskSettings = if ($ResetSettings) { '0.2.101' } else { $null }
 @{ schema = 1; version = $next; minimum_supported_version = $taskMinimum; cache_invalidation_before = $taskCache; settings_reset_before = $taskSettings } | ConvertTo-Json | Write-Utf8 -LiteralPath $taskPolicyPath
 & "$PSScriptRoot/sign-release.ps1" -Files "$zip.sha256", $taskPolicyPath -KeyFile $taskKey -PublicKey $taskPublic | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $taskRoot 'profile'), (Join-Path $taskRoot 'cache') | Out-Null
-@{ settings_version = 9; language = $Language; draw_distance = 300; update_channel = $(if ($Beta) { 'Beta' } else { 'Stable' }) } | ConvertTo-Json | Write-Utf8 -LiteralPath (Join-Path $taskRoot 'profile/settings.json')
+@{ settings_version = 9; draw_distance = 300; update_channel = $(if ($Beta) { 'Beta' } else { 'Stable' }) } | ConvertTo-Json | Write-Utf8 -LiteralPath (Join-Path $taskRoot 'profile/settings.json')
 'Isolated cache preservation proof' | Set-Content -LiteralPath (Join-Path $taskRoot 'cache/update-marker.txt')
 'Isolated profile preservation proof' | Set-Content -LiteralPath (Join-Path $taskRoot 'profile/update-marker.txt')
 $assets = @(
@@ -98,7 +98,7 @@ $taskPreviousDemo = $env:AURORA_DEMO
 try {
     $env:AURORA_UPDATE_TEST_ROOT = $taskRoot
     Remove-Item Env:AURORA_DEMO -ErrorAction SilentlyContinue
-    $arguments = @('--title', "`"$Title`"", '--language', $Language)
+    $arguments = @('--title', "`"$Title`"")
     if ($null -ne $FpsLimit) { $arguments += @('--fps-limit', $FpsLimit) }
     $viewer = Start-Process -FilePath (Join-Path $taskRoot 'install/aurora-viewer.exe') -WorkingDirectory (Join-Path $taskRoot 'install') -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $taskRoot 'viewer.stdout.log') -RedirectStandardError (Join-Path $taskRoot 'viewer.stderr.log')
 } finally {

@@ -845,6 +845,10 @@ pub struct App {
     rain_last: Option<Instant>,
     /// The weather settings as last saved (saved again when changed).
     weather_saved: crate::weather::WeatherSettings,
+    /// The token-free reader of our shared weather service. It is app-owned
+    /// so an in-world frame can poll it; its last accepted profile is drawn
+    /// locally and never written back to the grid.
+    shared_weather: Option<crate::tasia_shared_weather::Service>,
     /// The weather's wind, in gusts.
     weather_wind: crate::weather::Wind,
     /// How far the wind has carried the weather's fog (weather/fog.rs).
@@ -1861,7 +1865,6 @@ impl App {
         {
             settings.audio.mute_when_minimized = mode != "off";
         }
-        crate::language_file::select(&settings.language, settings.custom_language);
         if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_KEYBOARD").is_some() {
             // Exercise a first launch without changing the user's bindings.
             settings.keybinds = Default::default();
@@ -2220,6 +2223,7 @@ impl App {
             rain_sound_dt: Instant::now(),
             rain_last: None,
             weather_saved: Default::default(),
+            shared_weather: crate::tasia_shared_weather::Service::from_environment(),
             weather_wind: Default::default(),
             fog_drift: Default::default(),
             weather_now: Default::default(),
@@ -7206,8 +7210,61 @@ impl App {
     /// experience policy; AGENTS.md, "No data of our own in shared places").
     fn update_weather_now(&mut self) {
         // what the window's switches turn off is not drawn
-        let chosen = self.settings.weather.in_effect();
+        let chosen = self.weather_to_draw();
         rlva::rlva_hold_weather(&mut self.weather_now, chosen, self.world.rlva.has("setenv"));
+    }
+
+    /// The scope sent to the public weather service. Only identifiers the
+    /// viewer already knows are used, and nil ids are left out. The service
+    /// resolves our people lists from the agent, so no list id is sent.
+    fn shared_weather_scope(&self) -> Option<crate::tasia_shared_weather::Scope> {
+        use crate::settings::GridChoice;
+        use crate::tasia_shared_weather as shared;
+        let host = if matches!(self.settings.grid, GridChoice::Custom) {
+            crate::grids::authority(&self.settings.custom_login_uri)?
+        } else {
+            String::new()
+        };
+        let grid = shared::grid_slug(&self.settings.grid, &host)?;
+        Some(shared::Scope {
+            grid,
+            agent: shared::uuid_param(&self.world.agent_id),
+            region: self
+                .world
+                .main()
+                .and_then(|region| region.info.as_ref())
+                .and_then(|info| shared::uuid_param(&info.region_id)),
+            parcel: self
+                .world
+                .parcel
+                .as_ref()
+                .filter(|parcel| parcel.local_id > 0)
+                .map(|parcel| parcel.local_id.to_string()),
+            group: shared::uuid_param(&self.world.groups.active),
+        })
+    }
+
+    /// Poll the bounded channel and start one request when due. Nothing is
+    /// logged here: a failure keeps the last accepted profile and retries.
+    fn poll_shared_weather(&mut self) {
+        let scope = self.in_world().then(|| self.shared_weather_scope()).flatten();
+        let runtime = self.net.runtime().clone();
+        if let Some(service) = self.shared_weather.as_mut() {
+            service.tick(&runtime, scope);
+        }
+    }
+
+    /// A fetched profile wins over the window's own settings while its switch
+    /// is on. The settings are not overwritten or saved: turning the switch
+    /// off gives the user their own weather back at once.
+    fn weather_to_draw(&self) -> crate::weather::WeatherSettings {
+        if let Some(service) = &self.shared_weather
+            && service.enabled()
+            && let Some(profile) = &service.profile
+        {
+            return profile.weather.in_effect();
+        }
+        self.settings.weather.in_effect()
     }
 
     /// Where the footprints' map is centred: my avatar (zooming the camera
@@ -12032,6 +12089,7 @@ impl App {
         }
         self.update_native_movelock();
         self.update_movement();
+        self.poll_shared_weather();
         self.update_weather_now();
         if self.demo {
             crate::demo::snow_spin::weather(self.frame_count, &mut self.weather_now);
@@ -14520,7 +14578,6 @@ impl App {
         crate::ui::aurora_bg::snow::update(&self.egui_ctx, self.settings.reduce_motion);
         self.demo_gains_tick(Instant::now());
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
-            crate::language_file::select(&self.settings.language, self.settings.custom_language);
             crate::crash::update(&self.skin.theme, &self.settings);
             self.net
                 .set_agent_language(aurora_i18n::grid_language(), self.settings.language_is_public);
@@ -22693,6 +22750,11 @@ impl App {
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;
                 self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
+                self.env_ui.shared_weather_available = self.shared_weather.is_some();
+                if let Some(service) = &self.shared_weather {
+                    self.env_ui.shared_weather_enabled = service.enabled();
+                    self.env_ui.shared_weather_status = service.status();
+                }
                 let env_actions = self.env_ui.show_selector(
                     &ctx,
                     &p,
@@ -22704,6 +22766,11 @@ impl App {
                     &mut self.settings.weather,
                 );
                 self.panels.environment = open;
+                if let Some(enabled) = self.env_ui.shared_weather_toggle.take()
+                    && let Some(service) = self.shared_weather.as_mut()
+                {
+                    service.set_enabled(enabled);
+                }
                 // the weather saved once a slider is let go
                 if self.settings.weather != self.weather_saved && !ctx.input(|i| i.pointer.any_down()) {
                     self.weather_saved = self.settings.weather.clone();
@@ -27490,9 +27557,6 @@ pub fn restart_with_vr(mode: crate::camera::VrView) {
     }
     if let Some(fps) = cli.fps_limit {
         command.arg("--fps-limit").arg(fps.to_string());
-    }
-    if let Some(language) = &cli.language {
-        command.arg("--language").arg(language);
     }
     let mode = match mode {
         crate::camera::VrView::FirstPerson => "first-person",

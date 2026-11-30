@@ -28,6 +28,7 @@ Target locale: English only. Non-English catalogues are upstream compatibility d
 | Multiscreen / detached windows | no capability URL or window title used to carry Aurora-only data | commit `416ad7b16`; `outside.rs`, `window_display.rs` | Pass; human monitor validation pending |
 | World map live mask | viewer-local reconstruction only; no server writes, no hidden bits in names or assets | commit `362a7d163`; `ui/worldmap/live_mask.rs`, `planet.rs` | Pass; visual acceptance pending |
 | Protected-folder links and hidden keys | shared permission rule used in both interface styles; hidden suffix cannot be surfaced as a normal key | commit `ba16fe287`; `ui/inventory/replace_links.rs`, `settings/registry.rs` | Pass |
+| Shared weather backend | explicit owner exception on 2026-11-30; JSON files only in our private data dir outside the web root, no credential or login code, admin protected at the HTTPS gateway, no grid asset/name/chat/IM write and no hidden carrier; assignments are grid scoped, and the public payload never lists a people list's members | `backend/private/weather/store.php`, `backend/public/viewer/weather`, `docs/WEATHER_BACKEND.md`; PHP tests in `backend/tests/` | Pass for code; 53 PHP checks passed with a portable PHP 8.6 CLI, deployment and viewer integration pending |
 | Release artifacts | checksums, draft-only, no signing key or upload credential in the tree | `RELEASE_NOTES.md`, `artifacts/` | Pass for source artifacts; no binary release published |
 
 ## Extension audit details

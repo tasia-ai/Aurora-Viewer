@@ -72,7 +72,6 @@ mod interface_colors;
 mod joystick;
 mod keybinds;
 mod keywords;
-mod language_file;
 mod legacy_profile;
 mod link_preview;
 mod link_trust;
@@ -128,6 +127,7 @@ mod system_notify;
 mod tasia_feedback;
 mod tasia_gallery;
 mod tasia_public_config;
+mod tasia_shared_weather;
 mod text_validation;
 mod theme;
 mod tolerant;
@@ -213,7 +213,9 @@ fn main() -> anyhow::Result<()> {
     }
     // on screen at once, while the renderer prepares (splash/)
     splash::start();
-    aurora_i18n::select("default", cli::get().language.as_deref());
+    // Tasia ships an English-only interface; the catalogues stay on disk for
+    // upstream maintenance and are never selected by this build.
+    aurora_i18n::select("en", None);
     crash::start();
     logging::init();
     // #2970: a desktop's 1024 open files run out in a busy region
@@ -221,8 +223,6 @@ fn main() -> anyhow::Result<()> {
     // Preferences › Network › Proxy: before the first connection of the
     // viewer (LLStartUp::startLLProxy, at startup)
     proxy::install(&settings::Settings::load().proxy);
-    // the interface language file, read with the settings before the log
-    language_file::report();
     splash::settings();
     // started by an update: its helper waits while the start moves on
     splash::report_to_update();

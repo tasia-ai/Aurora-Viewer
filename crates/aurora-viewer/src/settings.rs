@@ -636,15 +636,16 @@ pub struct Settings {
     pub update_grace: Option<crate::updater::GraceStart>,
     pub area_search: area_search::AreaSearch,
     pub crash_reports: CrashReports,
-    /// Firestorm Language: default follows the OS.
+    /// Firestorm Language, kept for settings-file compatibility: Tasia's
+    /// interface is English-only and ignores it.
     pub language: String,
     /// Firestorm LanguageIsPublic, exposed through llGetAgentLanguage.
     pub language_is_public: bool,
-    /// The interface uses `custom_language_file` instead of `language`
-    /// (an Aurora addition, language_file.rs).
+    /// Upstream custom-catalog flag, kept for settings compatibility and
+    /// ignored: Tasia's interface is English-only.
     pub custom_language: bool,
-    /// The Fluent catalog file chosen for the interface, "" for none: read
-    /// at startup (language_file.rs). A path of this PC.
+    /// Upstream Fluent catalog path of this PC, kept for settings compatibility
+    /// and ignored.
     pub custom_language_file: String,
     /// The Legacy Viewer's FSBrowserHomePage: the page the built-in web browser (toolbar
     /// button) opens on (Preferences › Network and cache).
@@ -3147,27 +3148,6 @@ fn allow_overlays_in(file: Option<&[u8]>) -> bool {
         .unwrap_or(false)
 }
 
-/// `language` of a settings file's bytes ("default" for anything else),
-/// and its language file when its use is chosen.
-fn language_in(file: Option<&[u8]>) -> (String, Option<String>) {
-    let value = file.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok());
-    let language = value
-        .as_ref()
-        .and_then(|value| value.get("language").and_then(serde_json::Value::as_str).map(str::to_owned))
-        .unwrap_or_else(|| "default".into());
-    (language, value.as_ref().and_then(language_file_in))
-}
-
-/// The language file of a parsed settings file, when its use is chosen.
-fn language_file_in(value: &serde_json::Value) -> Option<String> {
-    let enabled = value.get("custom_language").and_then(serde_json::Value::as_bool).unwrap_or(false);
-    let file = value
-        .get("custom_language_file")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    crate::language_file::chosen(enabled, file).map(str::to_owned)
-}
-
 fn for_mode(dir: PathBuf) -> PathBuf {
     if std::env::var_os("AURORA_DEMO").is_some() {
         dir.join("demo")
@@ -3338,14 +3318,6 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    /// The saved language, read the same way for the startup splash
-    /// (`splash/`), which loads nothing else; "default" (the system's) when
-    /// the file or the field is missing. Also the language file, when its
-    /// use is chosen.
-    pub fn language_at_start() -> (String, Option<String>) {
-        language_in(std::fs::read(Self::path()).ok().as_deref())
-    }
-
     fn load_from(path: &Path) -> Settings {
         // what the file says of the window: nothing on a first launch
         let mut saved_window = (None, false);
@@ -3361,11 +3333,6 @@ impl Settings {
                     return None;
                 };
                 saved_window = saved_window_state(&value);
-                // Select before serde fills missing fields: default auto-replies
-                // must use the saved locale too, without replacing custom text.
-                let file = language_file_in(&value);
-                crate::language_file::start(file.as_deref());
-                crate::language_file::select(value["language"].as_str().unwrap_or("default"), file.is_some());
                 let (s, from_newer) = Self::read_document(value, path)?;
                 newer = from_newer;
                 Some(s)
@@ -5290,41 +5257,6 @@ mod tests {
         assert!(super::allow_overlays_in(Some(&saved)));
     }
 
-    /// The splash's early read of the language agrees with the settings.
-    #[test]
-    fn the_splash_reads_the_saved_language() {
-        let language = |file: Option<&[u8]>| super::language_in(file).0;
-        assert_eq!(language(Some(br#"{"draw_distance":96,"language":"fr"}"#)), "fr");
-        for file in [Some(&br#"{"language":7}"#[..]), Some(b"not json"), None] {
-            assert_eq!(language(file), "default", "{file:?}");
-        }
-        let saved = serde_json::to_vec(&super::Settings {
-            language: "ja".into(),
-            ..Default::default()
-        })
-        .expect("settings json");
-        assert_eq!(super::language_in(Some(&saved)), ("ja".into(), None));
-    }
-
-    /// The language file is read at startup only when its use is chosen.
-    #[test]
-    fn the_splash_reads_the_language_file_when_it_is_chosen() {
-        let saved = |on: bool, file: &str| {
-            serde_json::to_vec(&super::Settings {
-                language: "fr".into(),
-                custom_language: on,
-                custom_language_file: file.into(),
-                ..Default::default()
-            })
-            .expect("settings json")
-        };
-        let file = r"C:\translations\de.ftl";
-        assert_eq!(super::language_in(Some(&saved(true, file))), ("fr".into(), Some(file.into())));
-        assert_eq!(super::language_in(Some(&saved(false, file))).1, None, "not chosen");
-        assert_eq!(super::language_in(Some(&saved(true, ""))).1, None, "no file");
-        assert_eq!(super::language_in(Some(br#"{"custom_language":"yes"}"#)).1, None);
-    }
-
     /// The teleport history's zone: SLT by default (FSTPHistoryTZ), each
     /// choice kept, anything unknown back to SLT with the rest of the file.
     #[test]
@@ -6350,7 +6282,7 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_follow_the_os_and_saved_language_and_privacy_survive() {
+    fn old_language_fields_and_privacy_survive() {
         let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
         assert_eq!(old.language, "default");
         assert!(old.language_is_public);

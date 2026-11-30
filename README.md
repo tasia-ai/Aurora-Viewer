@@ -422,12 +422,9 @@ are planned or in progress: they are not in the viewer yet.
 - **Borderless fullscreen**: Alt+Enter fills the screen without a title bar
   or borders, at once and without a restart, and gives the window back
   exactly as it was (Preferences › Graphics).
-- **In fifteen languages with seventeen regional catalogues** (American, British and Australian English, French, Japanese, German, Spanish,
-  Italian, Brazilian and European Portuguese, Polish, Russian, Ukrainian,
-  Turkish, Norwegian Bokmål, Simplified and Traditional Chinese): the interface follows
-  your system language or your choice, applied at once. Japanese uses Second
-  Life's official Japanese terms (インベントリ, 区画, フレンド…), Japanese
-  interface fonts and Japanese dates ([details](#language)).
+- **English-only interface** for Tasia's users: no language picker, no system-language
+  switch and no translated interface files. The upstream Fluent catalogues stay in
+  the source tree for compatibility, but Tasia always selects English.
 - **Conversations made for today**: a Contacts tab, conversations you can
   reorder, group pictures, and nearby chat as cards with the speaker's
   picture. Unread conversations flash softly, three dots bounce on the
@@ -799,30 +796,13 @@ Manager) and, when you tick it, a 30-day MFA authorization.
 
 ### Language
 
-The viewer ships American, British and Australian English, French, Japanese (日本語), Simplified Chinese
-(简体中文), Traditional Chinese (繁體中文), Russian (Русский), German (Deutsch),
-Brazilian Portuguese (Português (Brasil)), Spanish (Español), Italian
-(Italiano), Polish (Polski), Turkish (Türkçe), European Portuguese (Português
-(Portugal)), Norwegian Bokmål (Norsk bokmål) and Ukrainian (Українська). It
-detects the system language
-by default. A choice saved in Preferences applies at once. English (US),
-English (UK) and English (AU) are available independently. New Zealand,
-Ireland, South Africa, India, Singapore, Hong Kong, Malaysia and Malta use
-British English by default; Canada uses American English. Existing explicit
-language choices are retained. Users following their system language may
-automatically switch to British or Australian English after updating.
-The Japanese translation covers every message, with the official Second Life
-Japanese terms; it draws with Japanese interface fonts (Meiryo UI, Yu Gothic
-UI or MS UI Gothic) and writes dates the Japanese way. The other languages
-use the Second Life terms of the Legacy Viewer's interface in that language,
-and Chinese draws with the system's Chinese fonts (Microsoft YaHei or
-Microsoft JhengHei on Windows). Fluent catalogues make it possible to add a
-language; see [the translation guide](docs/TRANSLATING.md).
-
-Find the language picker and the custom Fluent file option in
-**Preferences › Language and updates**. Untranslated messages appear in
-English. The "Language visible to scripts" setting is on by default, like
-the Legacy Viewer. The translations are in `crates/aurora-i18n/locales/`.
+Tasia's interface is English-only. Preferences has no language picker and no
+custom Fluent file option; the system language and any saved language value are
+ignored. The Fluent files in `crates/aurora-i18n/locales/` are kept for upstream
+compatibility, and [the translation guide](docs/TRANSLATING.md) documents that
+catalogue maintenance; selecting a catalogue is not a Tasia feature.
+The "Language visible to scripts" setting remains on by default, like the
+Legacy Viewer, and still controls what `llGetAgentLanguage` returns.
 
 ### Frame limiter
 
@@ -1321,7 +1301,6 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `--fps-limit <fps>` | Caps this instance at 1–500 fps without changing saved preferences |
 | `--vr-mode=first-person\|avatar\|flycam` | Starting camera mode when used with `--vr` |
 | `--vr` | Enters VR once the world shows, with a headset connected (Windows and Linux) |
-| `--language <code>` | Forces the language of this instance (`en`, `fr`, `ja`, or another language added to the catalogues), without changing the saved choice |
 | `--grid <name>` | Selects the login grid: `agni`, `aditi`, a saved grid name/nickname or a login URI (`--loginuri <uri>` too) |
 | `--login <first> <last> <password>` | Logs in with this account as soon as the login screen opens |
 | `<slurl>`, `--url <slurl>` | Starts at this place, or hands it to the viewer already running; must come last |
@@ -1335,8 +1314,9 @@ exe before publishing; the local build also writes it to `version.txt`.
   and online sessions; a lower user preference remains effective.
 - `--vr`: what the VR button's "Restart in VR" passes when the headset was
   connected after the viewer started (VR is set up at startup).
-- `--language`: also accepts `--language=fr`. An unavailable language falls
-  back to English; the argument is meant for demos and screenshots.
+- `--language`: the old `--language <code>` and `--language=<code>` forms are
+  still accepted so old launchers do not pass the value as a SLURL, but Tasia
+  ignores them and always uses English.
 - `<slurl>`: `secondlife://Region/x/y/z`, `hop://grid:port/Region/x/y/z`,
   `x-grid-location-info://grid:port/region/Region/x/y/z`, a `maps.secondlife.com` link or a
   `secondlife:///app/…` command (`-url` as the system's link handler passes

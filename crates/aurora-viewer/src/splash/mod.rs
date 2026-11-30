@@ -50,11 +50,7 @@ pub fn helper() -> anyhow::Result<bool> {
     if !std::env::args_os().any(|a| a == ARG) {
         return Ok(false);
     }
-    // the language of the viewer: its saved choice or language file, unless
-    // --language
-    let (language, file) = crate::settings::Settings::language_at_start();
-    crate::language_file::start(file.as_deref());
-    crate::language_file::select(&language, file.is_some());
+    aurora_i18n::select("en", None);
     window::run()?;
     Ok(true)
 }
@@ -81,14 +77,11 @@ fn wanted_here() -> bool {
 
 /// The splash process of this executable, its lines on its standard input;
 /// `shown`: its line back once on screen is read.
-fn spawn(title: Option<&str>, language: Option<&str>, shown: bool) -> std::io::Result<std::process::Child> {
+fn spawn(title: Option<&str>, shown: bool) -> std::io::Result<std::process::Child> {
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command.arg(ARG);
     if let Some(title) = title {
         command.arg("--title").arg(title);
-    }
-    if let Some(language) = language {
-        command.arg("--language").arg(language);
     }
     command
         .stdin(std::process::Stdio::piped())
@@ -129,7 +122,7 @@ impl UpdateWindow {
             }
             // no log yet in the helper: a missing window only leaves the
             // switch silent, as it was
-            self.child = spawn(None, None, false).ok();
+            self.child = spawn(None, false).ok();
             self.send(&Message::Version(version.to_owned()));
         }
         self.send(&Message::Step(Step::Update(step)));
@@ -273,7 +266,7 @@ pub fn close() {
 /// The splash process, then its steps until the viewer shows.
 fn feed(started: Instant) {
     let cli = crate::cli::get();
-    let mut child = match spawn(cli.title.as_deref(), cli.language.as_deref(), true) {
+    let mut child = match spawn(cli.title.as_deref(), true) {
         Ok(c) => c,
         Err(e) => {
             log::warn!("startup splash: not started ({e})");

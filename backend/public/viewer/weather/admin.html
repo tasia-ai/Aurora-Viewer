@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Tasia weather admin</title>
+  <style>
+    :root { color-scheme: dark; font: 14px/1.45 system-ui, sans-serif; }
+    body { margin: 0 auto; max-width: 1040px; padding: 24px; background: #14121d; color: #f4f2fa; }
+    h1 { margin: 0 0 4px; font-size: 22px; }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    p.note { margin: 0 0 20px; color: #c9c3dd; }
+    section { margin: 0 0 18px; padding: 16px; background: #1e1b2b; border-radius: 10px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
+    label { min-width: 110px; color: #c9c3dd; }
+    input, select, textarea { padding: 7px 9px; background: #100e18; color: #f4f2fa; border: 1px solid #46405c; border-radius: 6px; }
+    input, select { min-width: 190px; }
+    textarea { width: 100%; min-height: 250px; box-sizing: border-box; font: 12px/1.45 ui-monospace, monospace; }
+    button { padding: 7px 12px; background: #6c4de6; color: white; border: 0; border-radius: 6px; cursor: pointer; }
+    button.secondary { background: #3b3550; }
+    button.danger { background: #8f3550; }
+    ul { margin: 8px 0; padding-left: 20px; }
+    #status { min-height: 22px; color: #9be2bd; }
+    #status.bad { color: #ff9fb0; }
+    .small { color: #a9a2c2; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h1>Tasia weather admin</h1>
+  <p class="note">This page has no login code of its own. Protect it at the HTTPS gateway. It writes only our own JSON files; nothing here is sent to a grid.</p>
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <section>
+    <h2>Weather profiles</h2>
+    <div class="row">
+      <label for="profileSelect">Profile</label>
+      <select id="profileSelect"></select>
+      <button id="profileSave" class="secondary">Save</button>
+      <button id="profileDelete" class="danger">Delete</button>
+    </div>
+    <div class="row">
+      <label for="profileLabel">Label</label>
+      <input id="profileLabel" maxlength="80">
+    </div>
+    <label for="profileSettings" class="small">WeatherSettings JSON — every field is required, enum values match the viewer exactly</label>
+    <textarea id="profileSettings" spellcheck="false"></textarea>
+    <div class="row">
+      <label for="newProfileId">New profile id</label>
+      <input id="newProfileId" placeholder="storm" maxlength="64">
+      <button id="profileNew">Create from current</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Assignments</h2>
+    <p class="small">Most specific wins: agent, people list, group, parcel, region, grid, default. Every non-default assignment is keyed by grid, so the same region on another grid stays separate. Parcel keys are <code>&lt;region uuid&gt;:&lt;local id&gt;</code>.</p>
+    <div class="row">
+      <label for="assignScope">Scope</label>
+      <select id="assignScope">
+        <option value="default">default</option>
+        <option value="agent">agent</option>
+        <option value="people">people list</option>
+        <option value="group">group</option>
+        <option value="parcel">parcel</option>
+        <option value="region">region</option>
+        <option value="grid">grid</option>
+      </select>
+      <label for="assignGrid">Grid</label>
+      <input id="assignGrid" placeholder="agni" maxlength="127">
+      <input id="assignKey" placeholder="uuid, list id or region:local-id">
+      <select id="assignProfile"></select>
+      <button id="assignSave">Set</button>
+      <button id="assignRemove" class="danger">Remove</button>
+    </div>
+    <ul id="assignList"></ul>
+  </section>
+
+  <section>
+    <h2>People lists</h2>
+    <p class="small">Members are avatar UUIDs only: no names, e-mail addresses or account details are stored.</p>
+    <div class="row">
+      <label for="listSelect">List</label>
+      <select id="listSelect"></select>
+      <button id="listDelete" class="danger">Delete</button>
+    </div>
+    <div class="row">
+      <label for="newListId">New list id</label>
+      <input id="newListId" placeholder="event-crew" maxlength="64">
+      <input id="newListLabel" placeholder="Event crew" maxlength="80">
+      <button id="listCreate">Create</button>
+    </div>
+    <div class="row">
+      <label for="listLabel">Label</label>
+      <input id="listLabel" maxlength="80">
+      <button id="listLabelSave" class="secondary">Save label</button>
+    </div>
+    <div class="row">
+      <label for="memberInput">Add avatar UUID</label>
+      <input id="memberInput">
+      <button id="memberAdd">Add</button>
+    </div>
+    <ul id="memberList"></ul>
+    <div class="row">
+      <label for="listGrid">Grid for this list's weather</label>
+      <input id="listGrid" placeholder="agni" maxlength="127">
+      <label for="listProfile">Weather for this list</label>
+      <select id="listProfile"></select>
+      <button id="listProfileSave">Set</button>
+    </div>
+  </section>
+
+  <script>
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const state = { profiles: {}, assignments: {}, lists: {} };
+
+  function node(tag, text) {
+    const item = document.createElement(tag);
+    if (text !== undefined) item.textContent = String(text);
+    return item;
+  }
+  function note(message, bad) {
+    const line = $('status');
+    line.textContent = message;
+    line.classList.toggle('bad', Boolean(bad));
+  }
+  function clone(value) { return JSON.parse(JSON.stringify(value)); }
+  function idOk(value) { return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(value || ''); }
+  function gridOk(value) { return /^[a-z0-9][a-z0-9._-]{0,126}$/.test(value || ''); }
+  function uuidOk(value) { return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test((value || '').toLowerCase()); }
+  function parcelOk(value) {
+    const parts = (value || '').toLowerCase().split(':');
+    if (parts.length !== 2 || !/^[0-9]{1,10}$/.test(parts[1]) || !uuidOk(parts[0])) return false;
+    const local = Number(parts[1]);
+    return Number.isSafeInteger(local) && local <= 4294967295;
+  }
+
+  async function api(url, options) {
+    const reply = await fetch(url, Object.assign({ credentials: 'same-origin' }, options || {}));
+    let body = {};
+    try { body = await reply.json(); } catch (_) { body = {}; }
+    if (!reply.ok) throw new Error(body.error || ('HTTP ' + reply.status));
+    return body;
+  }
+  function putOptions(select, names, selected) {
+    select.replaceChildren();
+    for (const name of names) {
+      const option = node('option', name);
+      option.value = name;
+      select.append(option);
+    }
+    if (selected !== undefined && names.includes(selected)) select.value = selected;
+  }
+  function profileIds() { return Object.keys(state.profiles).sort(); }
+  function listIds() { return Object.keys(state.lists).sort(); }
+  function normalizeKey(scope, raw) {
+    const key = raw.trim().toLowerCase();
+    if (scope === 'parcel') {
+      const parts = key.split(':');
+      return parts[0] + ':' + Number(parts[1]);
+    }
+    return key;
+  }
+  function scopedKey(scope, grid, raw) {
+    return grid.trim().toLowerCase() + ':' + normalizeKey(scope, raw);
+  }
+
+  function profileDocument() {
+    return { schema_version: 2, profiles: clone(state.profiles) };
+  }
+  function assignmentDocument() {
+    return { schema_version: 2, assignments: clone(state.assignments) };
+  }
+  function listDocument() {
+    return { schema_version: 2, lists: clone(state.lists) };
+  }
+  async function save(kind, document) {
+    await api('admin.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', kind: kind, document: document })
+    });
+  }
+  async function deleteList(id) {
+    await api('admin.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete_list', id: id })
+    });
+  }
+
+  function renderProfiles() {
+    const ids = profileIds();
+    const chosen = $('profileSelect').value;
+    putOptions($('profileSelect'), ids, chosen);
+    putOptions($('assignProfile'), ids, $('assignProfile').value);
+    putOptions($('listProfile'), ids, $('listProfile').value);
+    showProfile();
+  }
+  function showProfile() {
+    const id = $('profileSelect').value;
+    const profile = state.profiles[id];
+    if (!profile) { $('profileLabel').value = ''; $('profileSettings').value = ''; return; }
+    $('profileLabel').value = profile.label;
+    $('profileSettings').value = JSON.stringify(profile.settings, null, 2);
+  }
+  function renderAssignments() {
+    const lines = $('assignList');
+    lines.replaceChildren();
+    lines.append(node('li', 'default: ' + (state.assignments.default || '(none)')));
+    for (const scope of ['agent', 'people', 'group', 'parcel', 'region', 'grid']) {
+      const map = state.assignments[scope] || {};
+      for (const key of Object.keys(map).sort()) lines.append(node('li', scope + ' ' + key + ': ' + map[key]));
+    }
+    const noKey = ['default', 'grid'].includes($('assignScope').value);
+    $('assignGrid').disabled = $('assignScope').value === 'default';
+    $('assignKey').disabled = noKey;
+  }
+  function renderLists() {
+    const ids = listIds();
+    putOptions($('listSelect'), ids, $('listSelect').value);
+    showList();
+  }
+  function showList() {
+    const id = $('listSelect').value;
+    const list = state.lists[id];
+    const members = $('memberList');
+    members.replaceChildren();
+    if (!list) {
+      $('listLabel').value = '';
+      $('listProfile').selectedIndex = -1;
+      return;
+    }
+    $('listLabel').value = list.label;
+    for (const member of list.members) {
+      const line = node('li');
+      line.append(node('span', member + ' '));
+      const remove = node('button', 'Remove');
+      remove.type = 'button';
+      remove.className = 'secondary';
+      remove.addEventListener('click', async () => {
+        let message = 'Member removed.', bad = false;
+        state.lists[id].members = state.lists[id].members.filter((item) => item !== member);
+        try { await save('lists', listDocument()); }
+        catch (error) { message = error.message; bad = true; }
+        await finish(message, bad);
+      });
+      line.append(remove);
+      members.append(line);
+    }
+    const grid = $('listGrid').value.trim().toLowerCase();
+    const assigned = gridOk(grid) ? (state.assignments.people || {})[grid + ':' + id] : undefined;
+    if (assigned) $('listProfile').value = assigned;
+    else $('listProfile').selectedIndex = -1;
+  }
+
+  async function reload() {
+    const data = await api('admin.php?action=load');
+    state.profiles = data.documents.profiles.profiles;
+    state.assignments = data.documents.assignments.assignments;
+    state.lists = data.documents.lists.lists;
+    renderProfiles();
+    renderAssignments();
+    renderLists();
+  }
+  async function finish(message, bad) {
+    // Always read back the saved documents: a failed save or a stale form
+    // must not leave optimistic state in the panel.
+    try { await reload(); }
+    catch (error) { message = error.message; bad = true; }
+    note(message, bad);
+  }
+
+  $('profileSelect').addEventListener('change', showProfile);
+  $('profileSave').addEventListener('click', async () => {
+    const id = $('profileSelect').value;
+    if (!state.profiles[id]) return note('No profile selected.', true);
+    let message = 'Profile saved.', bad = false;
+    try {
+      state.profiles[id].label = $('profileLabel').value.trim();
+      state.profiles[id].settings = JSON.parse($('profileSettings').value);
+      await save('profiles', profileDocument());
+    } catch (error) { message = error.message; bad = true; }
+    await finish(message, bad);
+  });
+  $('profileDelete').addEventListener('click', async () => {
+    const id = $('profileSelect').value;
+    if (!state.profiles[id]) return note('No profile selected.', true);
+    if (Object.keys(state.profiles).length === 1) return note('Keep at least one profile.', true);
+    const used = [state.assignments.default]
+      .concat(Object.values(state.assignments).filter((item) => item && typeof item === 'object').flatMap(Object.values));
+    if (used.includes(id)) return note('That profile is assigned; move the assignments first.', true);
+    delete state.profiles[id];
+    let message = 'Profile deleted.', bad = false;
+    try { await save('profiles', profileDocument()); }
+    catch (error) { message = error.message; bad = true; }
+    await finish(message, bad);
+  });
+  $('profileNew').addEventListener('click', async () => {
+    const raw = $('newProfileId').value.trim().toLowerCase();
+    if (!idOk(raw) || state.profiles[raw]) return note('Use a new lowercase id.', true);
+    const base = state.profiles[$('profileSelect').value];
+    state.profiles[raw] = { label: $('newProfileId').value.trim(), settings: clone(base ? base.settings : {}) };
+    let message = 'Profile created.', bad = false;
+    try {
+      await save('profiles', profileDocument());
+      $('newProfileId').value = '';
+    } catch (error) { message = error.message; bad = true; }
+    await finish(message, bad);
+  });
+
+  $('assignScope').addEventListener('change', renderAssignments);
+  $('assignGrid').addEventListener('input', renderAssignments);
+  $('assignSave').addEventListener('click', async () => {
+    const scope = $('assignScope').value;
+    const profile = $('assignProfile').value;
+    if (!state.profiles[profile]) return note('No profile selected.', true);
+    const grid = $('assignGrid').value.trim().toLowerCase();
+    if (scope !== 'default' && !gridOk(grid)) return note('Use a lowercase grid slug such as agni.', true);
+    let message = 'Assignment saved.', bad = false;
+    if (scope === 'default') {
+      state.assignments.default = profile;
+    } else if (scope === 'grid') {
+      state.assignments.grid = state.assignments.grid || {};
+      state.assignments.grid[grid] = profile;
+    } else {
+      const raw = $('assignKey').value.trim();
+      if (scope === 'people' && !idOk(raw.toLowerCase())) return note('People scopes need a list id.', true);
+      if (scope === 'parcel' && !parcelOk(raw)) return note('Parcel keys need <region uuid>:<local-id>.', true);
+      if (['agent', 'group', 'region'].includes(scope) && !uuidOk(raw)) return note('That scope needs an avatar, group or region UUID.', true);
+      state.assignments[scope][scopedKey(scope, grid, raw)] = profile;
+    }
+    try { await save('assignments', assignmentDocument()); }
+    catch (error) { message = error.message; bad = true; }
+    await finish(message, bad);
+  });
+  $('assignRemove').addEventListener('click', async () => {
+    const scope = $('assignScope').value;
+    if (scope === 'default') return note('The default cannot be removed.', true);
+    const grid = $('assignGrid').value.trim().toLowerCase();
+    if (!gridOk(grid)) return note('Use a lowercase grid slug such as agni.', true);
+    const key = scope === 'grid' ? grid : scopedKey(scope, grid, $('assignKey').value);
+    delete (state.assignments[scope] || {})[key];
+    let message = 'Assignment removed.', bad = false;
+    try { await save('assignments', assignmentDocument()); }
+    catch (error) { message = error.message; bad = true; }
+    await finish(message, bad);
+  });
+
+  $('listSelect').addEventListener('change', showList);
+  $('listGrid').addEventListener('input', showList);
+  $('listCreate').addEventListener('click', async () => {
+    const raw = $('newListId').value.trim().toLowerCase();
+    const label = $('newListLabel').value.trim();
+    if (!idOk(raw) || !label || state.lists[raw]) return note('Use a new lowercase id and a label.', true);
+    state.lists[raw] = { label: label, members: [] };
+    let message = 'List created.', bad = false;
+    try {
+      await save('lists', listDocument());
+      $('newListId').value = '';
+      $('newListLabel').value = '';
+    } catch (error) { message = error.message; bad = true; }
+    await finish(message, bad);
+  });
+  $('listDelete').addEventListener('click', async () => {
+    const id = $('listSelect').value;
+    if (!state.lists[id]) return note('No list selected.', true);
+    let message = 'List deleted.', bad = false;
+    // One server-side operation drops the list and its assignment together.
+    try { await deleteList(id); }
+    catch (error) { message = error.message; bad = true; }
+    await finish(message, bad);
+  });
+  $('listLabelSave').addEventListener('click', async () => {
+    const id = $('listSelect').value;
+    if (!state.lists[id]) return note('No list selected.', true);
+    state.lists[id].label = $('listLabel').value.trim();
+    let message = 'Label saved.', bad = false;
+    try { await save('lists', listDocument()); }
+    catch (error) { message = error.message; bad = true; }
+    await finish(message, bad);
+  });
+  $('memberAdd').addEventListener('click', async () => {
+    const id = $('listSelect').value;
+    const member = $('memberInput').value.trim().toLowerCase();
+    if (!state.lists[id]) return note('No list selected.', true);
+    if (!uuidOk(member) || state.lists[id].members.includes(member)) return note('Use a new avatar UUID.', true);
+    state.lists[id].members.push(member);
+    let message = 'Member added.', bad = false;
+    try {
+      await save('lists', listDocument());
+      $('memberInput').value = '';
+    } catch (error) { message = error.message; bad = true; }
+    await finish(message, bad);
+  });
+  $('listProfileSave').addEventListener('click', async () => {
+    const id = $('listSelect').value;
+    const profile = $('listProfile').value;
+    const grid = $('listGrid').value.trim().toLowerCase();
+    if (!state.lists[id] || !state.profiles[profile]) return note('Choose a list and a profile.', true);
+    if (!gridOk(grid)) return note('Use a lowercase grid slug such as agni.', true);
+    state.assignments.people[grid + ':' + id] = profile;
+    let message = 'List weather saved.', bad = false;
+    try { await save('assignments', assignmentDocument()); }
+    catch (error) { message = error.message; bad = true; }
+    await finish(message, bad);
+  });
+
+  reload().then(() => note('Loaded.')).catch((error) => note(error.message, true));
+  </script>
+</body>
+</html>

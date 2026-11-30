@@ -239,8 +239,9 @@ One or more lines of plain text.
   ignored). A click on the news item opens it in the browser.
 - **Limits**: the first 20 news items are displayed; a title is cut at 120
   characters, a text at 600. Remove the oldest ones from time to time.
-- **Languages**: write the news item in every file. An interface language
-  that has no file displays `en.md`.
+- **Languages**: write the news item in every upstream news file. Tasia's
+  English-only viewer displays `en.md`; upstream builds fall back to it when
+  their interface language has no file.
 
 Since `main` is protected, the change goes through a PR (label `docs`): the
 GitHub pencil on the file, then "Create a new branch and start a pull

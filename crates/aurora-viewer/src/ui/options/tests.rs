@@ -228,8 +228,7 @@ const BEFORE: &[&str] = &[
     "background_fps_limit",
     "background_gpu_pause",
     "gpu_recovery",
-    // Interface
-    "language",
+    // Interface. `language` is deliberately gone: Tasia is English-only.
     "language_is_public",
     "update_mode",
     "ui_scale",
