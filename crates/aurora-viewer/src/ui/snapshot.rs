@@ -48,6 +48,13 @@ pub struct SnapshotUi {
     pub tasia_feed_description: String,
     pub tasia_feed_visibility: usize,
     pub tasia_feed_maturity: usize,
+    /// Flickr post details of the verifier flow (not persisted).
+    pub flickr_title: String,
+    pub flickr_description: String,
+    /// The one-time verifier typed after the browser consent (not persisted).
+    pub flickr_verifier: String,
+    /// The user's own upload destination (not persisted).
+    pub endpoint: EndpointForm,
     /// The e-mail of a postcard (not kept either).
     pub postcard: PostcardForm,
     /// The quick light, for the photo only (never saved), set in the
@@ -74,6 +81,15 @@ pub struct SnapshotUi {
 }
 
 impl SnapshotUi {
+    /// The launch values: environment overrides first, then the endpoint
+    /// fields saved in settings (never its secret).
+    pub fn from_settings(settings: &crate::snapshot::Settings) -> Self {
+        Self {
+            endpoint: EndpointForm::from_settings(settings),
+            ..Self::default()
+        }
+    }
+
     /// The size of the panorama the shutter will take: the quality's for the
     /// disk, the texture's for the inventory.
     pub fn pano_output(&self, s: &Settings) -> (u32, u32) {
@@ -98,7 +114,7 @@ impl SnapshotUi {
             released = std::mem::take(&mut self.freeze);
             if matches!(
                 self.destination,
-                Destination::Profile | Destination::Email | Destination::TasiaFeed | Destination::Flickr
+                Destination::Profile | Destination::Email | Destination::TasiaFeed | Destination::Flickr | Destination::Endpoint
             ) {
                 self.pano_restore = Some(self.destination);
                 self.destination = Destination::Disk;
@@ -122,8 +138,10 @@ pub enum Destination {
     Email,
     /// TasiaFeed (Tasia Viewer 2026's snapshot feed).
     TasiaFeed,
-    /// Flickr through the viewer's trusted proxy (no direct Flickr credentials).
+    /// Flickr through the backend's OAuth proxy (no Flickr credentials stored).
     Flickr,
+    /// The user's own HTTP upload endpoint (per-session form).
+    Endpoint,
 }
 
 /// The e-mail of a postcard (panel_postcard_message.xml).
@@ -167,14 +185,120 @@ pub struct TasiaFeedView {
     pub size: (u32, u32),
 }
 
-/// A photo for Flickr, through the trusted proxy only.
+/// A photo for the user's own HTTP upload endpoint.
+pub struct EndpointView {
+    /// The form is usable (the endpoint and its credentials are valid).
+    pub configured: bool,
+}
+
+/// A photo for Flickr, through the backend's OAuth proxy.
 pub struct FlickrView {
-    /// `TASIA_FLICKR_PUBLIC_TOKEN` is present, or the demo mock is active.
+    /// Public Flickr configuration is present, or the demo mock is active.
     pub available: bool,
-    /// The proxy can be reached with the viewer token.
+    /// The proxy can be reached, or the user's OAuth pair is in the vault.
     pub connected: bool,
     /// The Flickr account name reported by the proxy.
     pub account: Option<String>,
+    /// The verifier flow is always used: no launch setting, application secret
+    /// in the viewer, or shared viewer token.
+    pub oauth: bool,
+    /// The request pair waits for the one-time browser verifier.
+    pub verifier_pending: bool,
+}
+
+/// The custom upload destination's form. The non-secret fields are saved in
+/// settings; the secret lives in the OS credential store, never in
+/// settings.json, a log or a debug representation.
+pub struct EndpointForm {
+    pub url: String,
+    pub field: String,
+    pub auth_mode: usize,
+    pub header: String,
+    pub user: String,
+    pub secret: String,
+    pub title: String,
+    pub description: String,
+}
+
+impl Default for EndpointForm {
+    fn default() -> Self {
+        let config = crate::snapshot::social_upload::EndpointConfig::from_env();
+        let auth_mode = match config.auth_mode {
+            crate::snapshot::social_upload::EndpointAuthMode::None => 0,
+            crate::snapshot::social_upload::EndpointAuthMode::Bearer => 1,
+            crate::snapshot::social_upload::EndpointAuthMode::Basic => 2,
+            crate::snapshot::social_upload::EndpointAuthMode::Header => 3,
+        };
+        Self {
+            url: config.url,
+            field: config.field,
+            auth_mode,
+            header: config.header,
+            user: config.user,
+            secret: config.secret,
+            title: String::new(),
+            description: String::new(),
+        }
+    }
+}
+
+impl EndpointForm {
+    /// Environment overrides win over the saved values, so a test launch can
+    /// point the form at a local server without touching shared settings.
+    pub fn from_settings(settings: &crate::snapshot::Settings) -> Self {
+        let mut form = Self::default();
+        let prefs = &settings.endpoint;
+        if std::env::var_os("AURORA_TASIA_UPLOAD_ENDPOINT").is_none() {
+            form.url = prefs.url.clone();
+        }
+        if std::env::var_os("AURORA_TASIA_UPLOAD_FIELD").is_none() {
+            form.field = prefs.field.clone();
+        }
+        if std::env::var_os("AURORA_TASIA_UPLOAD_AUTH").is_none() {
+            form.auth_mode = prefs.auth_mode;
+        }
+        if std::env::var_os("AURORA_TASIA_UPLOAD_HEADER").is_none() {
+            form.header = prefs.header.clone();
+        }
+        if std::env::var_os("AURORA_TASIA_UPLOAD_USER").is_none() {
+            form.user = prefs.user.clone();
+        }
+        // The secret comes back from the user's credential store; a launch
+        // override still wins (Self::default() already read it).
+        if std::env::var_os("AURORA_TASIA_UPLOAD_SECRET").is_none()
+            && let Some(saved) = crate::credentials::load_endpoint()
+        {
+            form.secret = saved;
+        }
+        form
+    }
+
+    pub fn prefs(&self) -> crate::snapshot::social_upload::EndpointPrefs {
+        crate::snapshot::social_upload::EndpointPrefs {
+            url: self.url.clone(),
+            field: self.field.clone(),
+            auth_mode: self.auth_mode,
+            header: self.header.clone(),
+            user: self.user.clone(),
+        }
+    }
+
+    pub fn config(&self) -> crate::snapshot::social_upload::EndpointConfig {
+        use crate::snapshot::social_upload::EndpointAuthMode;
+        crate::snapshot::social_upload::EndpointConfig {
+            url: self.url.clone(),
+            field: self.field.clone(),
+            auth_mode: match self.auth_mode {
+                1 => EndpointAuthMode::Bearer,
+                2 => EndpointAuthMode::Basic,
+                3 => EndpointAuthMode::Header,
+                _ => EndpointAuthMode::None,
+            },
+            header: self.header.clone(),
+            user: self.user.clone(),
+            secret: self.secret.clone(),
+        }
+    }
 }
 
 /// The environment under the photo's light, for its Light section.
@@ -228,14 +352,28 @@ pub struct View<'a> {
     pub profile_posted: bool,
     /// The destination is a postcard.
     pub email: Option<EmailView>,
-    /// The destination is TasiaFeed.
+    /// The destination is TasiaFeed. The form is shown only when selected;
+    /// this flag says whether the destination may be selected at all.
     pub tasia_feed: Option<TasiaFeedView>,
+    /// TasiaFeed can be chosen (a login, or demo mode).
+    pub tasia_feed_available: bool,
     /// The validated URL of a successful TasiaFeed post ("Open").
     pub tasia_feed_url: Option<&'a str>,
-    /// The destination is Flickr (the trusted proxy).
+    /// The destination is Flickr (the backend's OAuth proxy).
+    /// The form is shown only when selected; the flag below controls choice.
     pub flickr: Option<FlickrView>,
+    /// Flickr can always be chosen: Connect reports missing public
+    /// configuration instead of hiding the destination.
+    pub flickr_available: bool,
     /// A Flickr upload succeeded ("Open").
     pub flickr_posted: bool,
+    /// The destination is the user's own endpoint; the form is shown only
+    /// when selected.
+    pub endpoint: Option<EndpointView>,
+    /// The endpoint can always be chosen and configured for this session.
+    pub endpoint_available: bool,
+    /// An endpoint upload succeeded ("Open").
+    pub endpoint_posted: bool,
     /// Preferences' exposure, under the photo's own.
     pub exposure: f32,
     /// Preferences' shadow quality and ambient occlusion, under the
@@ -304,10 +442,17 @@ pub enum Action {
     OpenTasiaFeed(String),
     /// Open the Flickr photo in the browser.
     OpenFlickr(String),
-    /// Connect the Flickr proxy account.
+    /// Open the custom endpoint's answer in the browser.
+    OpenEndpoint(String),
+    /// Start Flickr's browser consent through the backend proxy.
     FlickrConnect,
-    /// Disconnect the Flickr proxy account.
+    /// Forget the Flickr OAuth pair.
     FlickrDisconnect,
+    /// The one-time verifier shown by Flickr after the browser consent.
+    FlickrVerifier(String),
+    /// The endpoint secret was edited: remember it in the user's credential
+    /// store (or remove it when the field was cleared).
+    RememberEndpointSecret,
     /// Open the personal lighting window.
     PersonalLighting,
     /// "Keep this light": the photo's environment becomes the user's.
@@ -621,7 +766,10 @@ impl SnapshotUi {
             // the button on the right, the text cut before it (a long file
             // name never widens the window)
             let line = Vec2::new(ui.available_width(), 26.0);
-            let shown = text.strip_prefix("FLICKR_URL:").unwrap_or(text);
+            let shown = text
+                .strip_prefix("FLICKR_URL:")
+                .or_else(|| text.strip_prefix("ENDPOINT_URL:"))
+                .unwrap_or(text);
             ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = match () {
                     _ if *error => None,
@@ -634,6 +782,11 @@ impl SnapshotUi {
                         .message
                         .and_then(|(m, _)| m.strip_prefix("FLICKR_URL:"))
                         .map(|url| (aurora_i18n::tr!("photo-flickr-open"), Action::OpenFlickr(url.to_owned()))),
+                    _ if view.endpoint_posted => view
+                        .message
+                        .and_then(|(m, _)| m.strip_prefix("ENDPOINT_URL:"))
+                        .filter(|url| !url.is_empty())
+                        .map(|url| (aurora_i18n::tr!("photo-endpoint-open"), Action::OpenEndpoint(url.to_owned()))),
                     _ => view
                         .last_saved
                         .map(|path| (aurora_i18n::tr!("photo-open"), Action::OpenPhoto(path.to_path_buf()))),
@@ -810,8 +963,9 @@ impl SnapshotUi {
         }
 
         section(ui, p, "send-filled", aurora_i18n::tr!("photo-section-destination"));
-        let feed_available = view.tasia_feed.is_some();
-        let flickr_available = view.flickr.is_some();
+        let feed_available = view.tasia_feed_available;
+        let flickr_available = view.flickr_available;
+        let endpoint_available = view.endpoint_available;
         let mut dest = match self.destination {
             Destination::Disk => 0,
             Destination::Inventory => 1,
@@ -819,11 +973,13 @@ impl SnapshotUi {
             Destination::Email => 3,
             Destination::TasiaFeed => 4,
             Destination::Flickr => 5,
+            Destination::Endpoint => 6,
         };
         // (a panorama goes to the disk or the inventory: the profile and the
         // postcard are dimmed, with their reason)
         let off = self.pano.then(|| aurora_i18n::tr!("photo-not-in-360"));
         let flickr_off = (!flickr_available).then(|| aurora_i18n::tr!("photo-flickr-unavailable"));
+        let endpoint_off = (!endpoint_available).then(|| aurora_i18n::tr!("photo-endpoint-unavailable"));
         if widgets::segmented_with_disabled(
             ui,
             p,
@@ -835,8 +991,9 @@ impl SnapshotUi {
                 (aurora_i18n::tr!("photo-destination-email"), true),
                 (aurora_i18n::tr!("photo-destination-tasia-feed"), feed_available),
                 (aurora_i18n::tr!("photo-destination-flickr"), flickr_available),
+                (aurora_i18n::tr!("photo-destination-endpoint"), endpoint_available),
             ],
-            &[None, None, off, off, off, off.or(flickr_off)],
+            &[None, None, off, off, off, off.or(flickr_off), off.or(endpoint_off)],
         ) {
             self.destination = match dest {
                 1 => Destination::Inventory,
@@ -844,13 +1001,21 @@ impl SnapshotUi {
                 3 => Destination::Email,
                 4 => Destination::TasiaFeed,
                 5 => Destination::Flickr,
+                6 => Destination::Endpoint,
                 _ => Destination::Disk,
             };
             out.push(Action::Changed);
         }
-        match (&view.email, &view.inventory, &view.profile, &view.tasia_feed, &view.flickr) {
-            (Some(mail), _, _, _, _) => self.postcard_form(ui, p, s, mail),
-            (None, _, Some(prof), _, _) => {
+        match (
+            &view.email,
+            &view.inventory,
+            &view.profile,
+            &view.tasia_feed,
+            &view.flickr,
+            &view.endpoint,
+        ) {
+            (Some(mail), _, _, _, _, _) => self.postcard_form(ui, p, s, mail),
+            (None, _, Some(prof), _, _, _) => {
                 if !prof.connected {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-profile-offline")).color(p.muted));
                 } else if !prof.ready {
@@ -869,7 +1034,7 @@ impl SnapshotUi {
                     widgets::switch(ui, p, &mut s.profile_location);
                 });
             }
-            (None, _, _, Some(feed), _) => {
+            (None, _, _, Some(feed), _, _) => {
                 if !feed.connected {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-profile-offline")).color(p.muted));
                 }
@@ -911,12 +1076,58 @@ impl SnapshotUi {
                     );
                 });
             }
-            (None, _, _, _, Some(flickr)) => {
+            (None, _, _, _, Some(flickr), _) => {
                 if !flickr.available {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-unavailable")).color(p.muted));
+                } else if !flickr.oauth {
+                    if !flickr.connected {
+                        ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-not-connected")).color(p.muted));
+                        if widgets::action_button(
+                            ui,
+                            p,
+                            "brand-flickr-filled",
+                            aurora_i18n::tr!("photo-flickr-connect"),
+                            ActionKind::Flat,
+                            Vec2::new(ui.available_width(), 28.0),
+                        )
+                        .clicked()
+                        {
+                            out.push(Action::FlickrConnect);
+                        }
+                    } else {
+                        let account = flickr
+                            .account
+                            .as_deref()
+                            .filter(|a| !a.is_empty())
+                            .unwrap_or_else(|| aurora_i18n::tr!("photo-flickr-account-unknown"));
+                        ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-connected-as", account = account)).color(p.ink));
+                        if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-flickr-disconnect")).clicked() {
+                            out.push(Action::FlickrDisconnect);
+                        }
+                    }
                 } else if !flickr.connected {
-                    ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-not-connected")).color(p.muted));
-                    if widgets::action_button(
+                    if flickr.verifier_pending {
+                        ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-connect-browser")).color(p.muted));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.flickr_verifier)
+                                .hint_text(aurora_i18n::tr!("photo-flickr-verifier-hint"))
+                                .char_limit(256)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if widgets::action_button_if(
+                            ui,
+                            p,
+                            "check-filled",
+                            aurora_i18n::tr!("photo-flickr-complete"),
+                            ActionKind::Primary,
+                            Vec2::new(ui.available_width(), 28.0),
+                            !self.flickr_verifier.trim().is_empty(),
+                        )
+                        .clicked()
+                        {
+                            out.push(Action::FlickrVerifier(std::mem::take(&mut self.flickr_verifier)));
+                        }
+                    } else if widgets::action_button(
                         ui,
                         p,
                         "brand-flickr-filled",
@@ -938,9 +1149,101 @@ impl SnapshotUi {
                     if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-flickr-disconnect")).clicked() {
                         out.push(Action::FlickrDisconnect);
                     }
+                    ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-title")).color(p.ink));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.flickr_title)
+                            .char_limit(255)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.label(RichText::new(aurora_i18n::tr!("photo-flickr-description")).color(p.ink));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.flickr_description)
+                            .char_limit(1000)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
                 }
             }
-            (None, Some(inv), None, None, None) => {
+            (None, _, _, _, _, Some(endpoint)) => {
+                if !endpoint.configured {
+                    ui.label(RichText::new(aurora_i18n::tr!("photo-endpoint-not-configured")).color(p.muted));
+                }
+                let form = &mut self.endpoint;
+                ui.label(RichText::new(aurora_i18n::tr!("photo-endpoint-url")).color(p.ink));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.url)
+                        .hint_text(aurora_i18n::tr!("photo-endpoint-url-hint"))
+                        .char_limit(2048)
+                        .desired_width(f32::INFINITY),
+                );
+                row(ui, p, aurora_i18n::tr!("photo-endpoint-field"), None, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.field)
+                            .hint_text(aurora_i18n::tr!("photo-endpoint-field-hint"))
+                            .char_limit(64)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+                row(ui, p, aurora_i18n::tr!("photo-endpoint-auth"), None, |ui| {
+                    widgets::segmented(
+                        ui,
+                        p,
+                        &mut form.auth_mode,
+                        &[
+                            (aurora_i18n::tr!("photo-endpoint-auth-none"), true),
+                            (aurora_i18n::tr!("photo-endpoint-auth-bearer"), true),
+                            (aurora_i18n::tr!("photo-endpoint-auth-basic"), true),
+                            (aurora_i18n::tr!("photo-endpoint-auth-header"), true),
+                        ],
+                    );
+                });
+                if form.auth_mode == 1 || form.auth_mode == 2 || form.auth_mode == 3 {
+                    if form.auth_mode == 2 {
+                        row(ui, p, aurora_i18n::tr!("photo-endpoint-user"), None, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.user)
+                                    .char_limit(256)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    }
+                    if form.auth_mode == 3 {
+                        row(ui, p, aurora_i18n::tr!("photo-endpoint-header-name"), None, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.header)
+                                    .char_limit(128)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    }
+                    let before_secret = form.secret.clone();
+                    row(ui, p, aurora_i18n::tr!("photo-endpoint-secret"), None, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.secret)
+                                .password(true)
+                                .char_limit(1024)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                    if form.secret != before_secret {
+                        out.push(Action::RememberEndpointSecret);
+                    }
+                }
+                ui.label(RichText::new(aurora_i18n::tr!("photo-endpoint-title")).color(p.ink));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.title)
+                        .char_limit(255)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(RichText::new(aurora_i18n::tr!("photo-endpoint-description")).color(p.ink));
+                ui.add(
+                    egui::TextEdit::multiline(&mut form.description)
+                        .char_limit(1000)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            (None, Some(inv), None, None, None, None) => {
                 let cost = match (inv.connected, inv.cost) {
                     (false, _) => aurora_i18n::tr!("photo-inventory-offline").to_string(),
                     (true, Some(cost)) => aurora_i18n::tr!("photo-upload-cost", cost = cost).to_string(),
@@ -948,14 +1251,14 @@ impl SnapshotUi {
                 };
                 ui.label(RichText::new(cost).color(p.ink));
             }
-            (None, None, None, None, None) if self.pano => {
+            (None, None, None, None, None, None) if self.pano => {
                 // (the Legacy Viewer's 360° picture: a JPEG at quality 95 with its
                 // panorama XMP block)
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-360-format")).color(p.ink));
                 });
             }
-            (None, None, None, None, None) => {
+            (None, None, None, None, None, None) => {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
                     let mut i = FileFormat::ALL.iter().position(|f| *f == s.format).unwrap_or(0);
                     let options: Vec<(&str, bool)> = FileFormat::ALL.iter().map(|f| (f.label(), true)).collect();
@@ -1157,6 +1460,8 @@ impl SnapshotUi {
                 widgets::switch(ui, p, &mut s.sound);
             });
         });
+        // Save the non-secret endpoint form with the other photo settings.
+        s.endpoint = self.endpoint.prefs();
     }
 
     /// The warning before "Photo quality" is first turned on: it raises
@@ -2274,9 +2579,14 @@ mod tests {
             profile_posted: false,
             email: None,
             tasia_feed: None,
+            tasia_feed_available: false,
             tasia_feed_url: None,
             flickr: None,
+            flickr_available: true,
             flickr_posted: false,
+            endpoint: None,
+            endpoint_available: true,
+            endpoint_posted: false,
             exposure: 0.0,
             shadow_quality: 0,
             ambient_occlusion: 0,

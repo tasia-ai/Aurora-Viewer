@@ -1980,6 +1980,7 @@ impl App {
         scene.surface_protection = settings.surface_protection();
         let update_demo = ui::update::UpdateDemo::from_env(&settings);
         let rlva_switch = crate::world::rlva::switch::Switch::new(settings.rlva_enabled);
+        let snapshots = snapshot::Snapshots::new(&settings.snapshot);
         Ok(Box::new(App {
             area_search_ui: ui::area_search::AreaSearchUi::from_saved(&settings.area_search),
             settings,
@@ -2306,7 +2307,7 @@ impl App {
             follow_recovery: None,
             report_abuse: Default::default(),
             dof_focus: Default::default(),
-            snapshots: Default::default(),
+            snapshots,
             capture_360: Default::default(),
             inspect_ui: Default::default(),
             sound_explorer_ui: Default::default(),

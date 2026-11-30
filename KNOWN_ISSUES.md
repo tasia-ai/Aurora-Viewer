@@ -33,7 +33,7 @@ They passed under the normal machine locale. The cause was in the test harness: 
 ## Deferred Tasia work
 
 - Tasia's startup splash override and host-side OpenSim bakes are not ported. Aurora's OpenSim parity and Admin Mode are already in the base and are preserved; only those Tasia-specific patches are deferred. Optional QUIC, tip thank-you replies, clipboard image import, MP3-to-Vorbis import, public autoconfiguration and the grid catalogue are implemented locally and pending human validation. Sources and status are recorded in `TASIA_FEATURE_MATRIX.md`.
-- Snapshot social upload is implemented as a TasiaFeed destination plus a proxy-only Flickr path with a public runtime token; the unmerged WIP's direct OAuth, Primfeed and custom-endpoint paths were not used. `apikeys.php` uses the public application token compiled from the release repository variable, with `TASIA_VIEWER_API_TOKEN` as a developer override; tracked sources carry only an invalid placeholder.
+- Snapshot social upload offers TasiaFeed, Flickr through the backend's OAuth pair and a custom endpoint. `apikeys.php` is token-free because it publishes only public configuration; the Flickr application secret stays in the backend's private config and the user's final pair in the OS credential store.
 - The isolated browser process for Tasia Chat handoff remains outside this release.
 
 ## Extension platform POC

@@ -67,32 +67,24 @@ query or fragment. System grids and protected Linden endpoints are rejected. A
 grid catalogue entry is used through its gatekeeper when a Hypergrid link
 targets it, including an unsaved public default.
 
-## Client configuration and public token scope
+## Client configuration and public key scope
 
-`apikeys.php` is fetched automatically with the public application token
-compiled by `build.rs` from `TASIA_PUBLIC_APP_TOKEN`. The release workflow reads
-the repository variable of the same name at build time; ordinary users need no
-launch setting. The value is written only into a generated file under `target/`
-and then into the compiled binary, never into a tracked source file, and the
-build script never prints it. When the variable is absent or malformed, the
-generated value is the deliberately invalid placeholder
-`<replace-at-build-time>`, so a clean source build skips authenticated
-configuration instead of sending a bogus credential. `TASIA_VIEWER_API_TOKEN`
-is an optional developer override and wins when valid. Both values use the same
-length and character validation and are passed only as a Bearer header to the
-trusted HTTPS endpoint; neither is written to settings, logs or tracked source.
-No hardcoded old token was copied. Live authenticated configuration needs a
-release build with the repository variable set; builds from a clean checkout
-fall back to the built-in trusted endpoints and the user's own keys.
+`apikeys.php` is fetched automatically over HTTPS with no token, build variable
+or launch setting: every published field is client-safe public configuration.
+The response is bounded and schema-checked; a clean checkout and a release
+build behave the same, and no hardcoded credential is copied into the source.
+Failures keep the last good document and the built-in trusted endpoints.
 
 `TASIA_FEEDBACK_URL` and `TASIA_FEEDBACK_TOKEN` are runtime overrides for the
-feedback form; the token may also come from the authenticated client document,
-never from public JSON. The client keys feed the GIF picker fallback (`giphy`,
+feedback form; the token may also come from the client document, never from
+public JSON. The client keys feed the GIF picker fallback (`giphy`,
 `giphy_sdk`, `klipy`, gated by `features.gif_picker`), the TasiaFeed snapshot
-upload endpoint, and the trusted Flickr proxy base and public identifier. The
-user's own GIF keys always win. `TASIA_FLICKR_PUBLIC_TOKEN` is only a developer
-override; ordinary users need no Flickr setting. No Flickr credential is stored
-or sent by this module; Flickr stays a proxy-only path.
+upload endpoint, and the Flickr OAuth proxy's public application key. The
+user's own GIF keys always win. The Flickr key is public configuration from
+`apikeys.php`; ordinary users need no Flickr setting. No Flickr credential is
+stored by this module: consent runs through the backend proxy, the user's final
+pair lives in the OS credential store, and the application secret stays in the
+backend.
 
 Profile marks remain cosmetic and grid-aware: the UUID is keyed together with
 `grid_url` and `grid_name`, with unset and Second Life aliases naming Second
@@ -106,12 +98,10 @@ are never changed.
 
 Run `cargo test --workspace public_config`, `cargo test --workspace grids::tests`,
 `cargo test --workspace profile_mark` and the complete repository checks. The
-public-config tests cover the mock application token, developer override
-precedence, rejection of the placeholder, the exact username substitution and
-refresh bounds. Demo mode covers the login news with
-`AURORA_DEMO_TASIA_NEWS`, snapshots with
+public-config tests cover the token-free schema check, bounded service keys, the
+exact username substitution and refresh bounds. Demo mode covers the login news
+with `AURORA_DEMO_TASIA_NEWS`, snapshots with
 `AURORA_DEMO_SNAPSHOT=tasia-feed|tasia-feed-fail` and Flickr with
-`AURORA_DEMO_SNAPSHOT=flickr|flickr-fail`. Live provider keys, the authenticated
-client document, the rotated login background and the Flickr proxy-token
-exchange still require a release build with the public token and a human at the
-keyboard.
+`AURORA_DEMO_SNAPSHOT=flickr|flickr-fail`. Live provider keys, the public client
+document, the rotated login background and the Flickr consent exchange still
+require a human at the keyboard; no build variable is involved.

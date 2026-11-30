@@ -406,8 +406,11 @@ fn next_destination(d: Destination, pano: bool) -> Destination {
         Destination::Inventory => Destination::Profile,
         Destination::Profile => Destination::Email,
         Destination::Email => Destination::TasiaFeed,
-        // a postcard/TasiaFeed/Flickr needs details in the panel
-        Destination::TasiaFeed | Destination::Flickr => Destination::Disk,
+        // a postcard/web upload needs details in the panel; the cycle still
+        // reaches both new destinations so their forms can be opened
+        Destination::TasiaFeed => Destination::Flickr,
+        Destination::Flickr => Destination::Endpoint,
+        Destination::Endpoint => Destination::Disk,
     }
 }
 
@@ -457,7 +460,7 @@ fn next_size(s: &mut Settings, destination: Destination, pano: bool) {
             let i = all.iter().position(|r| *r == s.profile_size).unwrap_or(0);
             s.profile_size = all[(i + 1) % all.len()];
         }
-        Destination::Flickr => {
+        Destination::Flickr | Destination::Endpoint => {
             let all = crate::snapshot::profile::ProfileSize::ALL;
             let i = all.iter().position(|r| *r == s.profile_size).unwrap_or(0);
             s.profile_size = all[(i + 1) % all.len()];
@@ -487,6 +490,7 @@ fn destination_label(d: Destination) -> &'static str {
         Destination::Email => aurora_i18n::tr!("photo-destination-email"),
         Destination::TasiaFeed => aurora_i18n::tr!("photo-destination-tasia-feed"),
         Destination::Flickr => aurora_i18n::tr!("photo-destination-flickr"),
+        Destination::Endpoint => aurora_i18n::tr!("photo-destination-endpoint"),
     }
 }
 
@@ -855,7 +859,7 @@ impl Viewfinder {
                             text_button(ui, p, FileFormat::Jpeg.label(), font.clone(), p.ink, "");
                             dot(ui, p);
                         }
-                        Destination::Flickr => {
+                        Destination::Flickr | Destination::Endpoint => {
                             text_button(ui, p, FileFormat::Jpeg.label(), font.clone(), p.ink, "");
                             dot(ui, p);
                         }
@@ -2402,7 +2406,7 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
             .inventory_size
             .side()
             .map_or_else(|| aurora_i18n::tr!("photo-resolution-window").to_owned(), |v| v.to_string()),
-        Destination::Profile | Destination::Email | Destination::TasiaFeed | Destination::Flickr => {
+        Destination::Profile | Destination::Email | Destination::TasiaFeed | Destination::Flickr | Destination::Endpoint => {
             let (w, h) = f.photo;
             format!("{w} × {h}")
         }
@@ -2673,5 +2677,26 @@ mod dial_tests {
             assert!(!dial_greyed(false, dial), "{dial:?}");
         }
         assert!(!dial_greyed(true, Dial::Exposure));
+    }
+}
+
+#[cfg(test)]
+mod destination_tests {
+    use super::*;
+
+    #[test]
+    fn the_destination_cycle_reaches_flickr_and_endpoint() {
+        for pano in [false, true] {
+            assert_eq!(next_destination(Destination::Disk, pano), Destination::Inventory);
+            assert_eq!(
+                next_destination(Destination::Inventory, pano),
+                if pano { Destination::Disk } else { Destination::Profile }
+            );
+        }
+        assert_eq!(next_destination(Destination::Profile, false), Destination::Email);
+        assert_eq!(next_destination(Destination::Email, false), Destination::TasiaFeed);
+        assert_eq!(next_destination(Destination::TasiaFeed, false), Destination::Flickr);
+        assert_eq!(next_destination(Destination::Flickr, false), Destination::Endpoint);
+        assert_eq!(next_destination(Destination::Endpoint, false), Destination::Disk);
     }
 }

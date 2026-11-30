@@ -4,7 +4,7 @@
 
 - Upstream baseline: `v0.9.14-beta.20261128.1` / `068846e2285c64f1cbc909095015a299f85ba583`.
 - Integration branch: `integration/tasia-viewer-20261128`, not pushed.
-- Code validation: the final local integration code on this branch, including the clipboard/MP3 import, QUIC, extension-trust, public autoconfiguration, grid catalogue, TasiaFeed, GIF fallback and proxy-only Flickr work; no push was made.
+- Code validation: the final local integration code on this branch, including the clipboard/MP3 import, QUIC, extension-trust, public autoconfiguration, grid catalogue, TasiaFeed, GIF fallback and Flickr OAuth proxy work; no push was made.
 - Backup refs: `refs/backup/pre-integration-20261128/...` in both clones; WIP snapshots under `.../wip/`.
 - Patch backups: a separate pre-integration backup folder outside the repository, not committed.
 - Target locale: **English only**. Other catalogues remain for upstream catalogue completeness, but no non-English locale is a release gate.
@@ -17,7 +17,7 @@
 | 2 Upstream PR review | Complete | `UPSTREAM_PR_REVIEW.md`; 157 open PRs catalogued, 63 priority PRs rechecked and classified once each |
 | 3 Integrate existing branches | Complete | 16 integration commits from baseline through `9946652d6`; accepted upstream `#5172` and `#5165` ported |
 | 4 Modular architecture / extension safety | Complete as hardened POC | `SECURITY_REVIEW.md`; gated, bounded, account-scoped, owner pins, rotation review, local blocklist, v1→v2 migration and rollback tests; fresh adversarial audit still open |
-| 5 Tasia-specific features | Complete / partial as listed | `TASIA_FEATURE_MATRIX.md`; QUIC, welcome text and proxy-only Flickr upload implemented locally; splash override and host bakes remain deferred with reasons |
+| 5 Tasia-specific features | Complete / partial as listed | `TASIA_FEATURE_MATRIX.md`; QUIC, welcome text, Flickr OAuth proxy and custom endpoint implemented locally; splash override and host bakes remain deferred with reasons |
 | 6 Regression testing | Complete locally; human validation pending | `TEST_REPORT.md`; full English-forced `check.ps1` green (`10970 passed; 0 failed; 22 ignored`), strict Clippy green, final demo captures including TasiaFeed and grid manager |
 | 7 Packaging and draft pre-release | Pending human decision | `RELEASE_NOTES.md`; no tag, release or publication has been created |
 | 8 Future sync workflow | Ready | described below |
@@ -33,7 +33,7 @@
 - Proxy-safe HTTP clients for all Tasia network paths; no credentials or capability URLs in the tree.
 - Optional tip thank-you replies with a ten-second throttle, and clipboard image / MP3 batch imports with a results notecard.
 - Optional QUIC transport with UDP fallback, proxy refusal and authenticated readiness; default off and no automatic reconnect.
-- Public client keys from authenticated `apikeys.php`, public-config welcome/news in the login panel, TasiaFeed snapshot upload and proxy-only Flickr upload; the public application token is compiled from the repository variable and never persisted in settings or source.
+- Public client keys from token-free `apikeys.php`, public-config welcome/news in the login panel, TasiaFeed snapshot upload, Flickr OAuth pair upload and a custom endpoint; no token is compiled, persisted in settings or kept in source.
 
 ## Decisions
 

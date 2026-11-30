@@ -198,8 +198,6 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
 | `TASIA_PUBLIC_CONFIG_DISABLE=1` | Skips the public Tasia autoconfiguration fetches for this launch |
 | `TASIA_PUBLIC_CONFIG_PATH=<file>` | Reads a local public configuration JSON instead of fetching it |
-| `TASIA_PUBLIC_APP_TOKEN=<token>` | Build-time only: compiled default Bearer token for `apikeys.php`; absent or malformed values leave an invalid placeholder and skip authentication |
-| `TASIA_VIEWER_API_TOKEN=<token>` | Runtime developer override of the compiled Bearer token for `apikeys.php`; never stored |
 | `TASIA_UPDATE_MANIFEST_URL=<url>` | Runtime fallback update manifest URL when the public client document supplies none |
 | `TASIA_FEEDBACK_URL=<url>`, `TASIA_FEEDBACK_TOKEN=<token>` | Runtime overrides for the feedback form |
 
@@ -475,11 +473,8 @@ the background still applies outside screenshots.
 **Tasia public autoconfiguration.** At normal startup the login screen starts a
 background service that fetches the bounded public documents from
 `api.tasiaviewer.work`: profile marks, grid catalogue, welcome, news and the
-rotatable service endpoints and keys in `apikeys.php`. The latter uses the
-public application token compiled from `TASIA_PUBLIC_APP_TOKEN`; a clean source
-build carries an invalid placeholder and skips that one document, while a
-release build supplies the token at build time so users need no launch setting.
-`TASIA_VIEWER_API_TOKEN` overrides the compiled token for a developer run.
+rotatable service endpoints and keys in `apikeys.php`. The latter is public
+client configuration: no token, build variable or launch setting is needed.
 Requests retry three times, and a successful response publishes the refresh
 interval from the client document (300 to 86,400 seconds); the last good client
 document is cached. The service can rotate the update manifest and the login
@@ -508,11 +503,16 @@ settings, logs or tracked sources.
 | `AURORA_DEMO_XR_WORLD=1` | Sends the native demo world to OpenXR for a short stereo test |
 | `AURORA_DEMO_VR_CLOSED=<frame>` | As if the VR software (SteamVR) closed at that frame: the renderer is made again without it |
 | `AURORA_CAPTURE_LAYOUT=1` | The screenshot reloads the saved layout (`ui_layout.ron`) |
-| `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile or TasiaFeed, sent by e-mail, or uploaded to Flickr through the demo/proxy mock; the photo quality on a card short of video memory |
+| `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile or TasiaFeed, sent by e-mail, or uploaded to Flickr or a custom endpoint through the demo mock; the photo quality on a card short of video memory |
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
-| `TASIA_FLICKR_PUBLIC_TOKEN=<token>` | Optional developer override for the public Flickr proxy identifier; normally supplied automatically by `apikeys.php`, never stored in settings |
+| `AURORA_TASIA_UPLOAD_ENDPOINT=<url>` | Default destination URL filled into the photo window's Endpoint form |
+| `AURORA_TASIA_UPLOAD_FIELD=<name>` | Multipart file field name for the Endpoint destination (default `file`) |
+| `AURORA_TASIA_UPLOAD_AUTH=none\|bearer\|basic\|header` | Authentication mode for the Endpoint destination |
+| `AURORA_TASIA_UPLOAD_HEADER=<name>` | Header name sent with `header` authentication |
+| `AURORA_TASIA_UPLOAD_USER=<user>` | User name sent with `basic` authentication |
+| `AURORA_TASIA_UPLOAD_SECRET=<secret>` | Token, password or header value for the Endpoint destination; never persisted |
 | `AURORA_DEMO_TASIA_WELCOME=<text>` | In demo mode only, injects bounded public-config welcome text into the login news panel |
 | `AURORA_DEMO_TASIA_NEWS=<text>` | In demo mode only, injects bounded public-config news text into the login news panel |
 | `AURORA_DEMO_FREEZE_WORLD=1` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen |
@@ -880,6 +880,11 @@ window shows the connected demo account, then "Open on Flickr" with a
 validated `flickr.com` photo URL. `flickr-fail` exercises the same mock path
 but returns a failure, leaving the destination available with an error
 message.
+`endpoint` opens the window on the Endpoint destination and posts the photo at
+`AURORA_DEMO_SNAPSHOT_FRAME` through the offline upload mock: no request leaves
+the PC, and the window offers "Open uploaded photo" with a validated demo URL.
+`endpoint-fail` exercises the same path but returns a service refusal, leaving
+the destination available with an error message.
 `AURORA_DEMO_TASIA_WELCOME` and `AURORA_DEMO_TASIA_NEWS` use the public
 manifest's own bounded parser and show the text beside the login news without
 replacing the news or touching the network; a blank or control-character-only
@@ -16926,3 +16931,49 @@ divider to reset it. Shrinking the window fits both panes without discarding
 the preferred queue width.
 The human checks the same document in the online PBR importer and confirms
 the ordinary price/permission dialog before uploading.
+
+### Restored Flickr OAuth proxy and custom upload endpoint
+
+The photo window connects Flickr through the restored OAuth pair: "Connect
+Flickr" asks `backend/public/viewer/flickr/oauth.php` for a request token, opens
+Flickr's write-permission consent page in the system browser and shows a verifier
+field. Pasting the one-time verifier exchanges it for the user
+token pair through the same backend; the finalized pair goes into the OS
+credential store, keyed by avatar, and never into `settings.json`, a log or a
+debug output. Disconnect forgets the vault entry. Uploads then go to
+`backend/public/viewer/flickr/upload.php` with the per-avatar pair and the
+photo's title, description, visibility, maturity and region tag. The temporary
+request pair and verifier expire after ten minutes. PHP is not installed in the
+agents' build environment: the human tests the real PHP backend, while demo
+mode covers the UI and the offline upload mock.
+
+In the viewer the form is in the photo window's **Send** section. In the
+viewfinder, open the drawer with the sliders button on the right dock, then
+choose **Flickr** or **Endpoint** in the destination row; in the panel and the
+Legacy-style floater the same row is already visible. Both destinations are
+always offered so the form can be reached even before public configuration or
+an endpoint URL is available. The cycle button in the viewfinder's top bar and
+the quick menu's destination tile also reach both.
+
+The deployed `apikeys.php` publishes an enabled `services.flickr` with its
+public `api_key`; both proxy routes accept that key in `X-Flickr-API-Key`.
+Without that public configuration, the Flickr form stays reachable and
+"Connect Flickr" reports that the service configuration is missing. No launch
+setting or token is read from the environment.
+
+The photo window's Endpoint destination is the user's own HTTP server, not a
+viewer service. Its URL, file field, title, description and optional `None`,
+`Bearer`, `Basic` or custom-header credentials are filled by the
+`AURORA_TASIA_UPLOAD_*` overrides and can then be edited in the photo window.
+The URL, field, auth mode, header name and user name are saved in settings.
+The secret is kept in the operating system's credential store (Windows
+Credential Manager, macOS Keychain, Secret Service on Linux), protected by the
+user's session; it is never written to settings.json, a log or an exported
+file, and clearing the field removes the saved entry. Title and description
+stay in the session only. Environment overrides win over the saved values at
+launch. The image is sent as `multipart/form-data`; a
+successful answer may contain a link, which is validated before the "Open
+uploaded photo" button uses it. An answer without a link is still a successful
+upload. In demo mode with no URL filled in, the answer is mocked locally;
+configure a real URL in a demo only to test its authentication against a local
+server.

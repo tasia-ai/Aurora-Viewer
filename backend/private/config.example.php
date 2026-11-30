@@ -1,0 +1,40 @@
+<?php
+/**
+ * Copy to backend/private/config.php, outside the public web root.
+ * Client-safe provider keys are deliberately placeholders; no viewer token is
+ * needed by apikeys.php or the Flickr proxy.
+ */
+return [
+    // Flickr's API secret stays private; only the public API key is returned
+    // by apikeys.php. User OAuth tokens are supplied to the HTTPS upload proxy.
+    'flickr' => [
+        'api_key' => 'REPLACE_WITH_FLICKR_API_KEY',
+        'api_secret' => 'REPLACE_WITH_PRIVATE_FLICKR_API_SECRET',
+    ],
+    'client_config' => [
+        'config_version' => '1',
+        'refresh_after_seconds' => 3600,
+        'features' => [
+            'gif_picker' => true,
+            'gif_inline' => true,
+            'youtube_previews' => false,
+            'profile_banners' => true,
+            'profile_badges' => true,
+        ],
+        'services' => [
+            'giphy' => ['enabled' => true, 'api_key' => 'REPLACE_WITH_PUBLIC_GIPHY_API_KEY'],
+            'giphy_sdk' => ['enabled' => true, 'api_key' => 'REPLACE_WITH_PUBLIC_GIPHY_SDK_KEY'],
+            'klipy' => ['enabled' => true, 'api_key' => 'REPLACE_WITH_PUBLIC_KLIPY_KEY'],
+            'tasia_feedback' => ['enabled' => false, 'base_url' => '', 'client_token' => ''],
+            'tasia_feedback_form' => ['enabled' => false, 'base_url' => '', 'client_token' => ''],
+            'tasia_config' => ['enabled' => true, 'base_url' => 'https://api.tasiaviewer.work/viewer/config/config.json', 'client_token' => ''],
+            'tasia_grids' => ['enabled' => true, 'base_url' => 'https://api.tasiaviewer.work/viewer/config/grid.xml', 'client_token' => ''],
+            'tasia_grids_news' => ['enabled' => true, 'base_url' => 'https://api.tasiaviewer.work/viewer/config/news.txt', 'client_token' => ''],
+            'primfeed' => ['enabled' => true, 'api_key' => 'REPLACE_WITH_PUBLIC_PRIMFEED_VIEWER_CLIENT_ID'],
+            // apikeys.php publishes the public key from the private top-level
+            // flickr entry above; no shared viewer token is needed.
+            'flickr' => ['enabled' => true],
+            'viewer_update' => ['enabled' => false, 'url' => ''],
+        ],
+    ],
+];

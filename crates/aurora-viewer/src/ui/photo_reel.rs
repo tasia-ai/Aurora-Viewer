@@ -347,6 +347,7 @@ fn place_name(place: &Place) -> &'static str {
         Place::Email => aurora_i18n::tr!("photo-destination-email"),
         Place::TasiaFeed(_) => aurora_i18n::tr!("photo-destination-tasia-feed"),
         Place::Flickr(_) => aurora_i18n::tr!("photo-destination-flickr"),
+        Place::Endpoint(_) => aurora_i18n::tr!("photo-destination-endpoint"),
     }
 }
 
@@ -376,6 +377,7 @@ fn send_button(d: Destination) -> (&'static str, &'static str) {
         Destination::Email => ("mail-filled", aurora_i18n::tr!("photo-reel-email")),
         Destination::TasiaFeed => ("send-filled", aurora_i18n::tr!("photo-tasia-feed-upload")),
         Destination::Flickr => ("brand-flickr-filled", aurora_i18n::tr!("photo-reel-flickr")),
+        Destination::Endpoint => ("file-upload", aurora_i18n::tr!("photo-destination-endpoint")),
     }
 }
 

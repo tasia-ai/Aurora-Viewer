@@ -520,6 +520,7 @@ impl App {
             Destination::Email => self.photo_postcard((w, h), rgba, cutout),
             Destination::TasiaFeed => self.photo_post_tasia_feed((w, h), rgba, cutout),
             Destination::Flickr => self.photo_flickr_post((w, h), rgba, cutout),
+            Destination::Endpoint => self.photo_endpoint_post((w, h), rgba, cutout),
             // (the inventory: above; the profile takes the uploaded item)
             Destination::Inventory | Destination::Profile => {}
         }

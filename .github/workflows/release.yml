@@ -96,10 +96,6 @@ jobs:
       # (aurora-version refuses a tag that is not the checked-out commit's)
       - name: Build
         shell: pwsh
-        # Public application token, not a private credential: the repository
-        # variable is compiled into the exe by build.rs, never printed.
-        env:
-          TASIA_PUBLIC_APP_TOKEN: ${{ vars.TASIA_PUBLIC_APP_TOKEN }}
         run: |
           if ($env:TAG -ne 'dry-run') { $env:AURORA_VERSION_TAG = $env:TAG }
           # the OpenXR loader built in: the published exe needs nothing beside it
@@ -272,11 +268,8 @@ jobs:
       # debug info stays out of the binary, as the Windows exe leaves it in a
       # .pdb that is not published (the binary is about 490 MB with it)
       - name: Build
-        # Public application token, not a private credential: the repository
-        # variable is compiled into the binary by build.rs, never printed.
         env:
           CARGO_PROFILE_RELEASE_STRIP: debuginfo
-          TASIA_PUBLIC_APP_TOKEN: ${{ vars.TASIA_PUBLIC_APP_TOKEN }}
         run: |
           if [ "$TAG" != dry-run ]; then export AURORA_VERSION_TAG="$TAG"; fi
           cargo build --release --locked -p aurora-viewer
@@ -392,11 +385,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # (see the Linux job: the tag's version, no debug info in the binary)
       - name: Build
-        # Public application token, not a private credential: the repository
-        # variable is compiled into the binary by build.rs, never printed.
         env:
           CARGO_PROFILE_RELEASE_STRIP: debuginfo
-          TASIA_PUBLIC_APP_TOKEN: ${{ vars.TASIA_PUBLIC_APP_TOKEN }}
         run: |
           if [ "$TAG" != dry-run ]; then export AURORA_VERSION_TAG="$TAG"; fi
           cargo build --release --locked -p aurora-viewer

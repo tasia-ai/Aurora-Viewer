@@ -73,6 +73,8 @@ pub enum Secret {
     CrashReports,
     /// The SOCKS 5 proxy's user name and password.
     Proxy,
+    /// The custom photo upload endpoint's credential.
+    UploadEndpoint,
 }
 
 impl Secret {
@@ -83,6 +85,10 @@ impl Secret {
             Secret::CrashReports => (crate::crash::github::STORE_ENTRY.0, crate::crash::github::STORE_ENTRY.1.to_owned()),
             Secret::Proxy => {
                 let (service, account) = crate::credentials::proxy_store_entry();
+                (service, account.to_owned())
+            }
+            Secret::UploadEndpoint => {
+                let (service, account) = crate::credentials::endpoint_store_entry();
                 (service, account.to_owned())
             }
             Secret::Password(login) => {
@@ -166,6 +172,7 @@ pub fn plan(system: &dyn System, logins: &[Login]) -> Plan {
     }
     parts.push(Part::Secret(Secret::CrashReports));
     parts.push(Part::Secret(Secret::Proxy));
+    parts.push(Part::Secret(Secret::UploadEndpoint));
     parts.push(Part::BlenderAddon);
     Plan { parts }
 }
@@ -369,6 +376,7 @@ pub fn part_label(part: &Part) -> String {
         Part::Secret(Secret::CacheKey) => tr!("uninstall-cache-key").to_owned(),
         Part::Secret(Secret::CrashReports) => tr!("uninstall-crash-reports").to_owned(),
         Part::Secret(Secret::Proxy) => tr!("uninstall-proxy").to_owned(),
+        Part::Secret(Secret::UploadEndpoint) => tr!("uninstall-upload-endpoint").to_owned(),
         Part::Secret(Secret::Password(login)) => {
             tr!("uninstall-password", user = login.user.clone(), grid = grid_label(&login.grid)).to_owned()
         }

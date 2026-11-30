@@ -13,8 +13,10 @@ use super::App;
 use crate::snapshot::looks::{self, Placement, Resolved};
 use crate::snapshot::luts::{Imported, LutLibrary};
 use crate::snapshot::reel::Place;
-use crate::snapshot::{self, ContextPass, PausedPart, TilePass, flickr_proxy, gallery, inventory, profile, save, tasia_feed};
-use crate::ui::snapshot::{Action, Destination, EmailView, FlickrView, InventoryView, ProfileView, TasiaFeedView};
+use crate::snapshot::{
+    self, ContextPass, PausedPart, TilePass, flickr_proxy, gallery, inventory, profile, save, social_upload, tasia_feed,
+};
+use crate::ui::snapshot::{Action, Destination, EmailView, EndpointView, FlickrView, InventoryView, ProfileView, TasiaFeedView};
 use crate::ui_sound::UiSound;
 use aurora_net::NetCommand;
 use aurora_net::inventory::upload::{self as upload, Kind, Prices, Receipt};
@@ -52,8 +54,10 @@ pub(super) enum Purpose {
     Postcard,
     /// To the TasiaFeed snapshot gallery.
     TasiaFeed,
-    /// To Flickr through the trusted proxy.
+    /// To Flickr through the backend's OAuth proxy.
     Flickr,
+    /// To the user's own HTTP upload endpoint.
+    Endpoint,
     /// An outfit's picture, for the image request (#2716).
     Outfit(Uuid),
     /// The outfit's auto portrait or its square photo mode
@@ -109,10 +113,17 @@ enum Upload {
         rx: crossbeam_channel::Receiver<TasiaFeedStep>,
         encoded: bool,
     },
-    /// Encoded, then posted to Flickr through the trusted proxy.
+    /// Encoded, then posted to Flickr through the backend's OAuth proxy.
     Flickr {
         rx: crossbeam_channel::Receiver<FlickrStep>,
         /// The JPEG's size, once encoded.
+        bytes: Option<usize>,
+    },
+    /// Encoded, then posted through the restored OAuth proxy or the generic
+    /// endpoint (`snapshot::social_upload`).
+    Social {
+        rx: crossbeam_channel::Receiver<SocialStep>,
+        /// The image's size, once encoded.
         bytes: Option<usize>,
     },
 }
@@ -142,6 +153,26 @@ enum FlickrStep {
     ConnectDone(Result<flickr_proxy::ConnectOutcome, flickr_proxy::Error>),
     StatusDone(Result<Option<String>, flickr_proxy::Error>),
     DisconnectDone(Result<(), flickr_proxy::Error>),
+}
+
+/// Which restored upload API a social post used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SocialTarget {
+    Flickr,
+    Endpoint,
+}
+
+/// How a post through `snapshot::social_upload` goes.
+enum SocialStep {
+    Encoded(usize),
+    Done(SocialTarget, Result<String, social_upload::Error>),
+}
+
+/// How the opt-in Flickr OAuth pair is obtained. The request pair is temporary;
+/// only the final user pair is written to the OS credential store.
+enum FlickrAuthStep {
+    Request(Result<social_upload::FlickrRequest, social_upload::Error>),
+    Access(Result<social_upload::FlickrAuth, social_upload::Error>),
 }
 
 /// Pixels shared with an encoding worker without cloning the held photo.
@@ -278,12 +309,30 @@ pub(super) struct Snapshots {
     pub(super) message_profile: bool,
     /// The validated URL of a successful TasiaFeed post ("Open").
     pub(super) message_tasia_feed_url: Option<String>,
+    /// The validated URL of a successful endpoint post ("Open"). Its text is
+    /// `ENDPOINT_URL:…`.
+    pub(super) message_endpoint_url: Option<String>,
     /// The message tells of a Flickr post ("Open"). Its text is `FLICKR_URL:…`.
     pub(super) message_flickr: bool,
     /// Flickr account name known for this session (no secret kept).
     flickr_account: Option<String>,
     /// Pending Flickr authorization request id (no secret/token persisted).
     flickr_request_id: Option<String>,
+    /// Flickr uses the verifier flow by default; the application secret stays
+    /// in the backend and the user's pair stays in the OS credential store.
+    flickr_oauth: bool,
+    /// Avatar whose finalized OAuth pair was loaded from the credential store.
+    flickr_auth_avatar: Uuid,
+    /// The final user pair, in memory only (never serialized or logged).
+    flickr_auth: Option<social_upload::FlickrAuth>,
+    /// Temporary request pair waiting for the browser verifier.
+    flickr_request: Option<social_upload::FlickrRequest>,
+    /// The avatar the request belongs to (a switch invalidates the pair).
+    flickr_request_avatar: Option<Uuid>,
+    /// When the consent request started, so that it can expire.
+    flickr_request_started: Option<Instant>,
+    /// A request or verifier exchange on the network runtime.
+    flickr_auth_rx: Option<crossbeam_channel::Receiver<FlickrAuthStep>>,
     /// The photo quality waits since then for the textures in view.
     detail_wait: Option<Instant>,
     /// The wait is over: the next "Take" goes ahead.
@@ -416,6 +465,9 @@ struct DemoPhoto {
     /// AURORA_DEMO_SNAPSHOT=flickr | flickr-fail: posted through the Flickr
     /// proxy mock (no network); -fail returns an upload error.
     flickr: bool,
+    /// AURORA_DEMO_SNAPSHOT=endpoint | endpoint-fail: posted through the
+    /// offline upload mock (no network); -fail returns an upload error.
+    endpoint: bool,
     /// AURORA_DEMO_SNAPSHOT=dof | full-dof: the window's depth of field on,
     /// f/1.4, focused by hand on the own avatar (3.3 m).
     dof: bool,
@@ -503,6 +555,17 @@ impl Snapshots {
     }
 }
 
+impl Snapshots {
+    /// The photo window starts from saved settings, with launch overrides for
+    /// the endpoint form; no endpoint secret is ever read from settings.
+    pub(super) fn new(settings: &crate::snapshot::Settings) -> Self {
+        Self {
+            ui: crate::ui::snapshot::SnapshotUi::from_settings(settings),
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for Snapshots {
     fn default() -> Self {
         Snapshots {
@@ -539,9 +602,17 @@ impl Default for Snapshots {
             message_item: None,
             message_profile: false,
             message_tasia_feed_url: None,
+            message_endpoint_url: None,
             message_flickr: false,
             flickr_account: None,
             flickr_request_id: None,
+            flickr_oauth: true,
+            flickr_auth_avatar: Uuid::nil(),
+            flickr_auth: None,
+            flickr_request: None,
+            flickr_request_avatar: None,
+            flickr_request_started: None,
+            flickr_auth_rx: None,
             detail_wait: None,
             detail_ready: false,
             fit: None,
@@ -914,6 +985,7 @@ impl App {
             Purpose::Postcard => self.photo_postcard(job.size, job.pixels, job.cutout),
             Purpose::TasiaFeed => self.photo_post_tasia_feed(job.size, job.pixels, job.cutout),
             Purpose::Flickr => self.photo_flickr_post(job.size, job.pixels, job.cutout),
+            Purpose::Endpoint => self.photo_endpoint_post(job.size, job.pixels, job.cutout),
             Purpose::Outfit(request) => {
                 self.inventory_images.photo = None;
                 self.prepare_inventory_photo(request, job.size.0, job.size.1, job.pixels);
@@ -968,8 +1040,8 @@ impl App {
             Destination::Inventory => inventory::capture_size(s.aspect, s.inventory_size, window),
             Destination::Profile => profile::capture_size(s.aspect, s.profile_size, window),
             Destination::Email => profile::capture_size(s.aspect, s.postcard_size, window),
-            // TasiaFeed and Flickr: a web-sized JPEG, bounded like a profile post.
-            Destination::TasiaFeed | Destination::Flickr => profile::capture_size(s.aspect, s.profile_size, window),
+            // Web uploads: a web-sized JPEG, bounded like a profile post.
+            Destination::TasiaFeed | Destination::Flickr | Destination::Endpoint => profile::capture_size(s.aspect, s.profile_size, window),
         }
     }
 
@@ -1132,6 +1204,7 @@ impl App {
         self.snapshots.message_item = None;
         self.snapshots.message_profile = false;
         self.snapshots.message_tasia_feed_url = None;
+        self.snapshots.message_endpoint_url = None;
         self.snapshots.message_flickr = false;
         let demo = self.demo;
         let endpoint = crate::tasia_public_config::snapshot_upload_url();
@@ -1182,6 +1255,7 @@ impl App {
         self.snapshots.message_item = None;
         self.snapshots.message_profile = false;
         self.snapshots.message_tasia_feed_url = None;
+        self.snapshots.message_endpoint_url = None;
         self.snapshots.message_flickr = false;
         match result {
             Ok(url) => {
@@ -1194,6 +1268,7 @@ impl App {
             Err(e) => {
                 log::warn!("photo: TasiaFeed upload failed: {e}");
                 self.snapshots.message_tasia_feed_url = None;
+                self.snapshots.message_endpoint_url = None;
                 self.snapshots.reel.done(None, None);
                 let text = aurora_i18n::tr!("photo-tasia-feed-failed", error = e.to_string()).to_owned();
                 self.snapshots.message = Some((text.clone(), true));
@@ -1220,6 +1295,11 @@ impl App {
     }
 
     fn photo_flickr_status_poll(&mut self) {
+        // The verifier flow owns its request and never uses the legacy proxy's
+        // per-avatar request id.
+        if self.snapshots.flickr_oauth {
+            return;
+        }
         // Connect/upload/disconnect own the Flickr upload slot; only poll status
         // when waiting for browser authorization and nothing else is busy.
         if self.snapshots.upload.is_some() || self.snapshots.flickr_request_id.is_none() || self.photo_flickr_demo_mode().is_some() {
@@ -1238,16 +1318,28 @@ impl App {
     }
 
     fn photo_flickr_available(&self) -> bool {
+        if self.snapshots.flickr_oauth && self.photo_flickr_demo_mode().is_none() {
+            return social_upload::FlickrConfig::from_config().is_configured();
+        }
         self.photo_flickr_demo_mode().is_some() || flickr_proxy::public_token().is_some()
     }
 
     pub(super) fn photo_flickr_view(&self, window: (u32, u32)) -> FlickrView {
         let demo = self.photo_flickr_demo_mode().is_some();
+        let oauth = self.snapshots.flickr_oauth;
         let _ = window;
         FlickrView {
-            available: self.photo_flickr_available(),
-            connected: demo || (flickr_proxy::public_token().is_some() && self.snapshots.flickr_account.is_some()),
+            // Keep Connect reachable; the action reports missing public
+            // configuration instead of hiding the form.
+            available: true,
+            connected: if oauth && !demo {
+                self.snapshots.flickr_auth.is_some()
+            } else {
+                demo || (flickr_proxy::public_token().is_some() && self.snapshots.flickr_account.is_some())
+            },
             account: self.snapshots.flickr_account.clone(),
+            oauth,
+            verifier_pending: oauth && self.snapshots.flickr_request.is_some(),
         }
     }
 
@@ -1255,6 +1347,100 @@ impl App {
         let token = flickr_proxy::public_token()?.to_owned();
         let avatar = self.world.agent_id.to_string();
         Some((avatar, token))
+    }
+
+    /// The custom endpoint needs no account: its form is enough (in demo the
+    /// upload is answered locally, without leaving the machine).
+    pub(super) fn photo_endpoint_view(&self, window: (u32, u32)) -> EndpointView {
+        let _ = window;
+        EndpointView {
+            configured: self.demo || self.snapshots.ui.endpoint.config().is_configured(),
+        }
+    }
+
+    fn photo_to_endpoint(&mut self, renderer: &Renderer) {
+        if self.photo_busy() {
+            return;
+        }
+        if !self.demo && !self.snapshots.ui.endpoint.config().is_configured() {
+            self.snapshots.message = Some((aurora_i18n::tr!("photo-endpoint-not-configured").to_owned(), true));
+            return;
+        }
+        if let Some(held) = &self.snapshots.held {
+            let (size, rgba, cutout) = ((held.width, held.height), held.rgba.clone(), held.cutout);
+            self.photo_endpoint_post(size, rgba, cutout);
+            return;
+        }
+        self.photo_job(Purpose::Endpoint, renderer);
+    }
+
+    /// POST the photo to the user's own endpoint. The credential is read from
+    /// the form (restored from the user's credential store at launch) and goes
+    /// only into this request; it is never serialized or logged.
+    pub(super) fn photo_endpoint_post(&mut self, size: (u32, u32), rgba: Vec<u8>, cutout: bool) {
+        if self.photo_busy() {
+            return;
+        }
+        let form = self.snapshots.ui.endpoint.config();
+        if !self.demo && !form.is_configured() {
+            self.snapshots.message = Some((aurora_i18n::tr!("photo-endpoint-not-configured").to_owned(), true));
+            return;
+        }
+        let demo = self.demo;
+        let demo_fail = demo && std::env::var("AURORA_DEMO_SNAPSHOT").is_ok_and(|mode| mode == "endpoint-fail");
+        let title = {
+            let typed = self.snapshots.ui.endpoint.title.trim();
+            if typed.is_empty() {
+                aurora_i18n::tr!("photo-endpoint-default-title").to_owned()
+            } else {
+                typed.to_owned()
+            }
+        };
+        let metadata = social_upload::Metadata {
+            title,
+            description: self.snapshots.ui.endpoint.description.clone(),
+            visibility: "public".to_owned(),
+            maturity: "general".to_owned(),
+            location: self.world.region_name(),
+        };
+        let quality = self.settings.snapshot.jpeg_quality;
+        self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
+        self.snapshots.message_item = None;
+        self.snapshots.message_profile = false;
+        self.snapshots.message_tasia_feed_url = None;
+        self.snapshots.message_endpoint_url = None;
+        self.snapshots.message_flickr = false;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        self.net.runtime().spawn(async move {
+            let encoded = tokio::task::spawn_blocking(move || save::encode_jpeg(size.0, size.1, &rgba, quality)).await;
+            let jpeg = match encoded {
+                Ok(Ok(jpeg)) => jpeg,
+                Ok(Err(e)) => {
+                    log::warn!("photo: JPEG not encoded for the upload endpoint: {e}");
+                    let _ = tx.send(SocialStep::Done(SocialTarget::Endpoint, Err(social_upload::Error::InvalidResponse)));
+                    return;
+                }
+                Err(_) => return,
+            };
+            let _ = tx.send(SocialStep::Encoded(jpeg.len()));
+            let result = if demo_fail {
+                Err(social_upload::Error::Network)
+            } else if demo && form.url.trim().is_empty() {
+                // The offline demo answers itself; a configured endpoint in a
+                // demo still uses the real form so its auth can be checked.
+                Ok("https://uploads.example.test/photo/demo".to_owned())
+            } else {
+                match form.auth() {
+                    Ok(auth) => {
+                        social_upload::endpoint_upload(jpeg, snapshot::FileFormat::Jpeg, &form.url, &form.field, &metadata, auth).await
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+            let _ = tx.send(SocialStep::Done(SocialTarget::Endpoint, result));
+        });
+        self.snapshots.upload = Some(Upload::Social { rx, bytes: None });
+        self.photo_shutter();
     }
 
     fn photo_to_flickr(&mut self, renderer: &Renderer) {
@@ -1265,7 +1451,12 @@ impl App {
             self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-unavailable").to_owned(), true));
             return;
         }
-        if self.photo_flickr_demo_mode().is_none() && self.snapshots.flickr_account.is_none() {
+        let connected = if self.snapshots.flickr_oauth && self.photo_flickr_demo_mode().is_none() {
+            self.snapshots.flickr_auth.is_some()
+        } else {
+            self.snapshots.flickr_account.is_some()
+        };
+        if self.photo_flickr_demo_mode().is_none() && !connected {
             self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-not-connected").to_owned(), true));
             return;
         }
@@ -1275,6 +1466,141 @@ impl App {
             return;
         }
         self.photo_job(Purpose::Flickr, renderer);
+    }
+
+    /// Load the current avatar's finalized Flickr pair from the OS vault. The
+    /// pair never reaches settings.json, a log or a debug representation.
+    fn photo_flickr_oauth_refresh(&mut self) {
+        let avatar = self.world.agent_id;
+        if !self.snapshots.flickr_oauth || avatar.is_nil() || self.snapshots.flickr_auth_avatar == avatar {
+            return;
+        }
+        self.snapshots.flickr_auth_avatar = avatar;
+        self.snapshots.flickr_auth =
+            crate::credentials::load_flickr(avatar).map(|(token, secret)| social_upload::FlickrAuth { token, secret });
+        self.snapshots.flickr_request = None;
+        self.snapshots.flickr_request_avatar = None;
+        self.snapshots.flickr_request_started = None;
+        self.snapshots.flickr_auth_rx = None;
+        self.snapshots.flickr_account = None;
+    }
+
+    /// Ask the backend to sign Flickr's request-token exchange. Only the
+    /// temporary pair comes back; the application secret stays server-side.
+    fn photo_flickr_oauth_connect(&mut self) {
+        let config = social_upload::FlickrConfig::from_config();
+        if !config.is_configured() {
+            self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-config-missing").to_owned(), true));
+            return;
+        }
+        let avatar = self.world.agent_id;
+        if avatar.is_nil() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        self.snapshots.flickr_request = None;
+        self.snapshots.flickr_request_avatar = None;
+        self.snapshots.flickr_request_started = None;
+        self.snapshots.flickr_auth_rx = Some(rx);
+        self.net.runtime().spawn(async move {
+            let result = social_upload::flickr_begin_auth(&config).await;
+            let _ = tx.send(FlickrAuthStep::Request(result));
+        });
+    }
+
+    /// Exchange the browser's one-time verifier and keep the final pair in
+    /// the OS credential store, as the Tasia integration did.
+    fn photo_flickr_oauth_complete(&mut self, verifier: String) {
+        let verifier = verifier.trim().to_owned();
+        let avatar = self.world.agent_id;
+        let Some(request) = self.snapshots.flickr_request.clone() else {
+            return;
+        };
+        if avatar.is_nil()
+            || self.snapshots.flickr_request_avatar != Some(avatar)
+            || verifier.is_empty()
+            || verifier.len() > 256
+            || verifier.chars().any(char::is_control)
+        {
+            return;
+        }
+        let config = social_upload::FlickrConfig::from_config();
+        if !config.is_configured() {
+            self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-config-missing").to_owned(), true));
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        self.snapshots.flickr_auth_rx = Some(rx);
+        self.net.runtime().spawn(async move {
+            let result = async {
+                let pair = social_upload::flickr_complete_auth(&config, &request, &verifier).await?;
+                let saved = pair.clone();
+                let saved = tokio::task::spawn_blocking(move || crate::credentials::store_flickr(avatar, &saved.token, &saved.secret))
+                    .await
+                    .unwrap_or(false);
+                if saved {
+                    Ok(pair)
+                } else {
+                    Err(social_upload::Error::Authorization)
+                }
+            }
+            .await;
+            let _ = tx.send(FlickrAuthStep::Access(result));
+        });
+    }
+
+    /// Consume the background result of the consent or verifier exchange.
+    fn photo_flickr_oauth_poll(&mut self) {
+        if self
+            .snapshots
+            .flickr_request_started
+            .is_some_and(|started| started.elapsed() > Duration::from_secs(10 * 60))
+        {
+            self.snapshots.flickr_request = None;
+            self.snapshots.flickr_request_avatar = None;
+            self.snapshots.flickr_request_started = None;
+            self.snapshots.flickr_auth_rx = None;
+            self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-request-expired").to_owned(), true));
+        }
+        let Some(rx) = &self.snapshots.flickr_auth_rx else {
+            return;
+        };
+        let Ok(step) = rx.try_recv() else {
+            return;
+        };
+        self.snapshots.flickr_auth_rx = None;
+        match step {
+            FlickrAuthStep::Request(Ok(request)) => {
+                let avatar = self.world.agent_id;
+                self.snapshots.flickr_request_started = Some(Instant::now());
+                self.snapshots.flickr_request_avatar = Some(avatar);
+                self.snapshots.flickr_request = Some(request.clone());
+                self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-connect-browser").to_owned(), false));
+                self.open_web_link(request.authorize_url, Some(crate::link_trust::BrowserEntryPoint::ExplicitExternal));
+            }
+            FlickrAuthStep::Request(Err(e)) => {
+                log::warn!("photo: Flickr consent request failed: {e}");
+                let text = aurora_i18n::tr!("photo-flickr-connect-failed", error = e.to_string()).to_owned();
+                self.snapshots.message = Some((text, true));
+            }
+            FlickrAuthStep::Access(Ok(pair)) => {
+                self.snapshots.flickr_request = None;
+                self.snapshots.flickr_request_avatar = None;
+                self.snapshots.flickr_request_started = None;
+                self.snapshots.flickr_auth_avatar = self.world.agent_id;
+                self.snapshots.flickr_auth = Some(pair);
+                self.snapshots.flickr_account = None;
+                self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-connected").to_owned(), false));
+            }
+            FlickrAuthStep::Access(Err(e)) => {
+                log::warn!("photo: Flickr verifier exchange failed: {e}");
+                self.snapshots.flickr_request = None;
+                self.snapshots.flickr_request_avatar = None;
+                self.snapshots.flickr_request_started = None;
+                let text = aurora_i18n::tr!("photo-flickr-connect-failed", error = e.to_string()).to_owned();
+                self.snapshots.message = Some((text, true));
+            }
+        }
     }
 
     fn photo_flickr_connect(&mut self) {
@@ -1292,8 +1618,12 @@ impl App {
             self.snapshots.message_flickr = false;
             return;
         }
+        if self.snapshots.flickr_oauth {
+            self.photo_flickr_oauth_connect();
+            return;
+        }
         let Some((avatar, token)) = self.photo_flickr_headers() else {
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-unavailable").to_owned(), true));
+            self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-config-missing").to_owned(), true));
             return;
         };
         let http = self.net.caps_http();
@@ -1311,6 +1641,23 @@ impl App {
         }
         if self.photo_flickr_demo_mode().is_some() {
             self.snapshots.flickr_account = None;
+            self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-disconnected").to_owned(), false));
+            self.snapshots.message_flickr = false;
+            return;
+        }
+        if self.snapshots.flickr_oauth {
+            let avatar = self.world.agent_id;
+            if !avatar.is_nil() {
+                self.net.runtime().spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || crate::credentials::forget_flickr(avatar)).await;
+                });
+            }
+            self.snapshots.flickr_auth = None;
+            self.snapshots.flickr_account = None;
+            self.snapshots.flickr_request = None;
+            self.snapshots.flickr_request_avatar = None;
+            self.snapshots.flickr_request_started = None;
+            self.snapshots.flickr_auth_rx = None;
             self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-disconnected").to_owned(), false));
             self.snapshots.message_flickr = false;
             return;
@@ -1337,7 +1684,14 @@ impl App {
         }
         let demo_fail = self.photo_flickr_demo_mode().unwrap_or(false);
         let demo = self.photo_flickr_demo_mode().is_some();
-        if !demo && self.snapshots.flickr_account.is_none() {
+        let oauth = self.snapshots.flickr_oauth && !demo;
+        let auth = if oauth { self.snapshots.flickr_auth.clone() } else { None };
+        let connected = if oauth {
+            auth.is_some()
+        } else {
+            self.snapshots.flickr_account.is_some()
+        };
+        if !demo && !connected {
             self.snapshots.message = Some((aurora_i18n::tr!("photo-flickr-not-connected").to_owned(), true));
             return;
         }
@@ -1345,42 +1699,90 @@ impl App {
         self.snapshots.message_item = None;
         self.snapshots.message_profile = false;
         self.snapshots.message_tasia_feed_url = None;
+        self.snapshots.message_endpoint_url = None;
         self.snapshots.message_flickr = false;
         let quality = self.settings.snapshot.jpeg_quality;
         let headers = self.photo_flickr_headers();
         let http = self.net.caps_http();
-        let (tx, rx) = crossbeam_channel::unbounded();
-        self.net.runtime().spawn(async move {
-            let encoded = tokio::task::spawn_blocking(move || save::encode_jpeg(size.0, size.1, &rgba, quality)).await;
-            let jpeg = match encoded {
-                Ok(Ok(jpeg)) => jpeg,
-                Ok(Err(e)) => {
-                    log::warn!("photo: JPEG not encoded for Flickr: {e}");
-                    let _ = tx.send(FlickrStep::UploadDone(Err(flickr_proxy::Error::InvalidResponse)));
-                    return;
-                }
-                Err(_) => return,
-            };
-            let _ = tx.send(FlickrStep::Encoded(jpeg.len()));
-            let result = if demo {
-                if demo_fail {
-                    Err(flickr_proxy::Error::InvalidResponse)
-                } else {
-                    Ok(flickr_proxy::UploadResult {
-                        photo_url: "https://www.flickr.com/photos/demo/00000000001".to_owned(),
-                        account: Some("demo-flickr".to_owned()),
-                    })
-                }
-            } else {
-                let Some((avatar, token)) = headers else {
-                    let _ = tx.send(FlickrStep::UploadDone(Err(flickr_proxy::Error::MissingToken)));
+        let oauth_input = match (oauth, auth) {
+            (true, Some(auth)) => {
+                let title = {
+                    let typed = self.snapshots.ui.flickr_title.trim();
+                    if typed.is_empty() {
+                        aurora_i18n::tr!("photo-flickr-default-title").to_owned()
+                    } else {
+                        typed.to_owned()
+                    }
+                };
+                Some((
+                    social_upload::FlickrConfig::from_config(),
+                    auth,
+                    social_upload::Metadata {
+                        title,
+                        description: self.snapshots.ui.flickr_description.clone(),
+                        visibility: "public".to_owned(),
+                        maturity: "general".to_owned(),
+                        location: self.world.region_name(),
+                    },
+                ))
+            }
+            _ => None,
+        };
+        if oauth {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            self.net.runtime().spawn(async move {
+                let encoded = tokio::task::spawn_blocking(move || save::encode_jpeg(size.0, size.1, &rgba, quality)).await;
+                let jpeg = match encoded {
+                    Ok(Ok(jpeg)) => jpeg,
+                    Ok(Err(e)) => {
+                        log::warn!("photo: JPEG not encoded for Flickr: {e}");
+                        let _ = tx.send(SocialStep::Done(SocialTarget::Flickr, Err(social_upload::Error::InvalidResponse)));
+                        return;
+                    }
+                    Err(_) => return,
+                };
+                let _ = tx.send(SocialStep::Encoded(jpeg.len()));
+                let Some((config, auth, metadata)) = oauth_input else {
                     return;
                 };
-                flickr_proxy::upload(&http, &avatar, &token, jpeg).await
-            };
-            let _ = tx.send(FlickrStep::UploadDone(result));
-        });
-        self.snapshots.upload = Some(Upload::Flickr { rx, bytes: None });
+                let result = social_upload::flickr_upload(&config, jpeg, &metadata, &auth).await;
+                let _ = tx.send(SocialStep::Done(SocialTarget::Flickr, result));
+            });
+            self.snapshots.upload = Some(Upload::Social { rx, bytes: None });
+        } else {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            self.net.runtime().spawn(async move {
+                let encoded = tokio::task::spawn_blocking(move || save::encode_jpeg(size.0, size.1, &rgba, quality)).await;
+                let jpeg = match encoded {
+                    Ok(Ok(jpeg)) => jpeg,
+                    Ok(Err(e)) => {
+                        log::warn!("photo: JPEG not encoded for Flickr: {e}");
+                        let _ = tx.send(FlickrStep::UploadDone(Err(flickr_proxy::Error::InvalidResponse)));
+                        return;
+                    }
+                    Err(_) => return,
+                };
+                let _ = tx.send(FlickrStep::Encoded(jpeg.len()));
+                let result = if demo {
+                    if demo_fail {
+                        Err(flickr_proxy::Error::InvalidResponse)
+                    } else {
+                        Ok(flickr_proxy::UploadResult {
+                            photo_url: "https://www.flickr.com/photos/demo/00000000001".to_owned(),
+                            account: Some("demo-flickr".to_owned()),
+                        })
+                    }
+                } else {
+                    let Some((avatar, token)) = headers else {
+                        let _ = tx.send(FlickrStep::UploadDone(Err(flickr_proxy::Error::MissingToken)));
+                        return;
+                    };
+                    flickr_proxy::upload(&http, &avatar, &token, jpeg).await
+                };
+                let _ = tx.send(FlickrStep::UploadDone(result));
+            });
+            self.snapshots.upload = Some(Upload::Flickr { rx, bytes: None });
+        }
         self.photo_shutter();
     }
 
@@ -1448,6 +1850,7 @@ impl App {
             s.message_item = None;
             s.message_profile = false;
             s.message_tasia_feed_url = None;
+            s.message_endpoint_url = None;
             s.message_flickr = false;
             match result {
                 Ok(flickr_proxy::ConnectOutcome::Connected { account }) => {
@@ -1492,6 +1895,7 @@ impl App {
             s.message_item = None;
             s.message_profile = false;
             s.message_tasia_feed_url = None;
+            s.message_endpoint_url = None;
             s.message_flickr = false;
             match result {
                 Ok(()) => {
@@ -1509,6 +1913,64 @@ impl App {
                     };
                     s.message = Some((text.to_owned(), true));
                 }
+            }
+        }
+    }
+
+    /// Consume a post made through `snapshot::social_upload`: the Flickr
+    /// proxy and the user's own endpoint both return a link for the reel.
+    fn photo_social_poll(&mut self) {
+        let Some(Upload::Social { rx, bytes }) = &mut self.snapshots.upload else {
+            return;
+        };
+        let mut encoded = None;
+        let mut done = None;
+        while let Ok(step) = rx.try_recv() {
+            match step {
+                SocialStep::Encoded(n) => encoded = Some(n),
+                SocialStep::Done(target, result) => done = Some((target, result)),
+            }
+        }
+        if let Some(n) = encoded {
+            *bytes = Some(n);
+        }
+        let Some((target, result)) = done else {
+            return;
+        };
+        self.snapshots.upload = None;
+        let s = &mut self.snapshots;
+        s.message_item = None;
+        s.message_profile = false;
+        s.message_tasia_feed_url = None;
+        s.message_endpoint_url = None;
+        s.message_flickr = false;
+        match (target, result) {
+            (SocialTarget::Flickr, Ok(url)) => {
+                log::info!("photo: posted to Flickr through the OAuth proxy");
+                s.reel.done(Some(Place::Flickr(url.clone())), None);
+                s.message = Some((format!("FLICKR_URL:{url}"), false));
+                s.message_flickr = true;
+                self.photo_review_show();
+            }
+            (SocialTarget::Endpoint, Ok(url)) => {
+                log::info!("photo: posted to the upload endpoint");
+                if !url.is_empty() {
+                    s.message_endpoint_url = Some(url.clone());
+                }
+                s.reel.done(Some(Place::Endpoint(url.clone())), None);
+                s.message = Some((format!("ENDPOINT_URL:{url}"), false));
+                self.photo_review_show();
+            }
+            (target, Err(e)) => {
+                log::warn!("photo: {target:?} upload failed: {e}");
+                s.reel.done(None, None);
+                let text = match e {
+                    social_upload::Error::ImageTooLarge => aurora_i18n::tr!("photo-profile-too-big").to_owned(),
+                    _ if target == SocialTarget::Flickr => aurora_i18n::tr!("photo-flickr-failed").to_owned(),
+                    _ => aurora_i18n::tr!("photo-endpoint-failed", error = e.to_string()).to_owned(),
+                };
+                s.message = Some((text.clone(), true));
+                self.photo_vf_error(&text);
             }
         }
     }
@@ -1627,6 +2089,7 @@ impl App {
         s.message_item = None;
         s.message_profile = false;
         s.message_tasia_feed_url = None;
+        s.message_endpoint_url = None;
         s.message_flickr = false;
         match result {
             Ok(()) => {
@@ -1976,6 +2439,7 @@ impl App {
         self.snapshots.message_item = None;
         self.snapshots.message_profile = false;
         self.snapshots.message_tasia_feed_url = None;
+        self.snapshots.message_endpoint_url = None;
         self.snapshots.message_flickr = false;
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
         self.snapshots.saving = Some(save::Saving::start(save::Job {
@@ -1995,6 +2459,7 @@ impl App {
         let s = &self.snapshots;
         s.saving.is_some()
             || s.upload.is_some()
+            || s.flickr_auth_rx.is_some()
             || s.detail_wait.is_some()
             || s.job.as_ref().is_some_and(|j| !j.purpose.quiet())
             || self.capture_360.busy()
@@ -2174,6 +2639,7 @@ impl App {
                 self.snapshots.reel.done(Some(Place::Inventory(id)), None);
                 self.snapshots.message_profile = false;
                 self.snapshots.message_tasia_feed_url = None;
+                self.snapshots.message_endpoint_url = None;
                 self.photo_review_show();
             }
             Err(e) => {
@@ -2234,6 +2700,7 @@ impl App {
                 s.message = Some((text.to_owned(), true));
                 s.message_profile = false;
                 s.message_tasia_feed_url = None;
+                s.message_endpoint_url = None;
                 self.photo_vf_error(text);
             }
         }
@@ -2329,6 +2796,11 @@ impl App {
         self.photo_postcard_poll();
         self.photo_tasia_feed_poll();
         self.photo_flickr_poll();
+        self.photo_social_poll();
+        if self.snapshots.flickr_oauth {
+            self.photo_flickr_oauth_refresh();
+            self.photo_flickr_oauth_poll();
+        }
         self.photo_flickr_status_poll();
         self.photo_reel_update();
         let viewfinder = self.viewfinder_on();
@@ -2517,6 +2989,7 @@ impl App {
                     Destination::Email => self.photo_to_postcard(renderer),
                     Destination::TasiaFeed => self.photo_to_tasia_feed(renderer),
                     Destination::Flickr => self.photo_to_flickr(renderer),
+                    Destination::Endpoint => self.photo_to_endpoint(renderer),
                 }
             }
             Action::Confirm(yes) => {
@@ -2576,8 +3049,23 @@ impl App {
                     self.egui_ctx.open_url(egui::OpenUrl::new_tab(&url));
                 }
             }
+            Action::OpenEndpoint(url) => match social_upload::validated_upload_url(&url) {
+                Ok(url) => self.egui_ctx.open_url(egui::OpenUrl::new_tab(&url)),
+                Err(e) => log::warn!("photo: refused to open endpoint URL: {e}"),
+            },
             Action::FlickrConnect => self.photo_flickr_connect(),
             Action::FlickrDisconnect => self.photo_flickr_disconnect(),
+            Action::FlickrVerifier(code) => self.photo_flickr_oauth_complete(code),
+            Action::RememberEndpointSecret => {
+                let secret = self.snapshots.ui.endpoint.secret.clone();
+                if secret.is_empty() {
+                    self.net.runtime().spawn_blocking(crate::credentials::forget_endpoint);
+                } else {
+                    self.net.runtime().spawn_blocking(move || {
+                        let _ = crate::credentials::store_endpoint(&secret);
+                    });
+                }
+            }
             Action::SaveAs if self.snapshots.ui.pano => self.capture_360_ask_path(renderer),
             Action::SaveAs | Action::ChooseFolder => {
                 if self.snapshots.dialog.is_some() {
@@ -2903,8 +3391,12 @@ LUT_3D_SIZE {n}
                 Upload::Postcard { encoded: true, .. } => (0.85, aurora_i18n::tr!("photo-email-sending").to_owned()),
                 Upload::TasiaFeed { encoded: false, .. } => (0.6, aurora_i18n::tr!("photo-tasia-feed-encoding").to_owned()),
                 Upload::TasiaFeed { encoded: true, .. } => (0.85, aurora_i18n::tr!("photo-tasia-feed-uploading").to_owned()),
-                Upload::Flickr { bytes: None, .. } => (0.6, aurora_i18n::tr!("photo-flickr-encoding").to_owned()),
-                Upload::Flickr { bytes: Some(_), .. } => (0.85, aurora_i18n::tr!("photo-flickr-uploading").to_owned()),
+                Upload::Flickr { bytes: None, .. } | Upload::Social { bytes: None, .. } => {
+                    (0.6, aurora_i18n::tr!("photo-flickr-encoding").to_owned())
+                }
+                Upload::Flickr { bytes: Some(_), .. } | Upload::Social { bytes: Some(_), .. } => {
+                    (0.85, aurora_i18n::tr!("photo-flickr-uploading").to_owned())
+                }
             })
         } else {
             s.job.as_ref().filter(|j| !j.purpose.quiet()).map(|j| {
@@ -3016,6 +3508,7 @@ LUT_3D_SIZE {n}
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
             let tasia_feed = (self.snapshots.ui.destination == Destination::TasiaFeed).then(|| self.photo_tasia_feed_view(window));
             let flickr = (self.snapshots.ui.destination == Destination::Flickr).then(|| self.photo_flickr_view(window));
+            let endpoint = (self.snapshots.ui.destination == Destination::Endpoint).then(|| self.photo_endpoint_view(window));
             let tiles = self.photo_tiles(renderer, photo).len();
             let busy = self.photo_busy_line();
             if let Some((_, what)) = &busy {
@@ -3052,9 +3545,14 @@ LUT_3D_SIZE {n}
                 profile_posted: self.snapshots.message_profile,
                 email,
                 tasia_feed,
+                tasia_feed_available: self.demo || self.world.login.is_some(),
                 tasia_feed_url: tasia_feed_url.as_deref(),
                 flickr,
+                flickr_available: true,
                 flickr_posted: self.snapshots.message_flickr,
+                endpoint,
+                endpoint_available: true,
+                endpoint_posted: self.snapshots.message_endpoint_url.is_some(),
                 exposure: self.settings.exposure,
                 shadow_quality: self.settings.shadow_quality,
                 ambient_occlusion: self.settings.ssao,
@@ -3094,6 +3592,7 @@ LUT_3D_SIZE {n}
             let email = (self.snapshots.ui.destination == Destination::Email).then(|| self.photo_email_view(window));
             let tasia_feed = (self.snapshots.ui.destination == Destination::TasiaFeed).then(|| self.photo_tasia_feed_view(window));
             let flickr = (self.snapshots.ui.destination == Destination::Flickr).then(|| self.photo_flickr_view(window));
+            let endpoint = (self.snapshots.ui.destination == Destination::Endpoint).then(|| self.photo_endpoint_view(window));
             let mut state = std::mem::take(&mut self.snapshots.ui);
             let tiles = self.photo_tiles(renderer, photo).len();
             let s = &self.snapshots;
@@ -3117,8 +3616,12 @@ LUT_3D_SIZE {n}
                     Upload::Postcard { encoded: true, .. } => (0.85, aurora_i18n::tr!("photo-email-sending").to_owned()),
                     Upload::TasiaFeed { encoded: false, .. } => (0.6, aurora_i18n::tr!("photo-tasia-feed-encoding").to_owned()),
                     Upload::TasiaFeed { encoded: true, .. } => (0.85, aurora_i18n::tr!("photo-tasia-feed-uploading").to_owned()),
-                    Upload::Flickr { bytes: None, .. } => (0.6, aurora_i18n::tr!("photo-flickr-encoding").to_owned()),
-                    Upload::Flickr { bytes: Some(_), .. } => (0.85, aurora_i18n::tr!("photo-flickr-uploading").to_owned()),
+                    Upload::Flickr { bytes: None, .. } | Upload::Social { bytes: None, .. } => {
+                        (0.6, aurora_i18n::tr!("photo-flickr-encoding").to_owned())
+                    }
+                    Upload::Flickr { bytes: Some(_), .. } | Upload::Social { bytes: Some(_), .. } => {
+                        (0.85, aurora_i18n::tr!("photo-flickr-uploading").to_owned())
+                    }
                 })
             } else {
                 s.job.as_ref().filter(|j| !j.purpose.quiet()).map(|j| {
@@ -3151,9 +3654,14 @@ LUT_3D_SIZE {n}
                 profile_posted: s.message_profile,
                 email,
                 tasia_feed,
+                tasia_feed_available: self.demo || self.world.login.is_some(),
                 tasia_feed_url: s.message_tasia_feed_url.as_deref(),
                 flickr,
+                flickr_available: true,
                 flickr_posted: s.message_flickr,
+                endpoint,
+                endpoint_available: true,
+                endpoint_posted: s.message_endpoint_url.is_some(),
                 exposure: self.settings.exposure,
                 shadow_quality: self.settings.shadow_quality,
                 ambient_occlusion: self.settings.ssao,
@@ -3900,6 +4408,7 @@ LUT_3D_SIZE {n}
                 postcard: kind.starts_with("postcard"),
                 tasia_feed: kind.starts_with("tasia-feed"),
                 flickr: kind.starts_with("flickr"),
+                endpoint: kind.starts_with("endpoint"),
                 dof: kind.ends_with("dof") && kind != "prefs-dof",
                 prefs_dof: kind == "prefs-dof" || words.contains(&"prefsdof"),
                 quality: kind.ends_with("quality") || tight.is_some(),
@@ -3988,6 +4497,11 @@ LUT_3D_SIZE {n}
             if demo.flickr {
                 self.snapshots.ui.destination = Destination::Flickr;
                 self.snapshots.flickr_account = Some("demo-flickr".to_owned());
+            }
+            if demo.endpoint {
+                self.snapshots.ui.destination = Destination::Endpoint;
+                self.snapshots.ui.endpoint.title = aurora_i18n::tr!("demo-photo-caption").to_owned();
+                self.snapshots.ui.endpoint.description = "Demo endpoint upload".to_owned();
             }
             if let Some(v) = &demo.viewfinder {
                 let s = &mut self.settings.snapshot;

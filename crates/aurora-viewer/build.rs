@@ -22,7 +22,6 @@ fn main() {
         .unwrap_or_default();
     println!("cargo:rustc-env=AURORA_BUILD_PROFILE={dir}");
     dictionaries();
-    public_app_token();
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_resources();
@@ -35,35 +34,6 @@ fn main() {
             }
         }
     }
-}
-
-const PUBLIC_TOKEN_BUILD_VAR: &str = "TASIA_PUBLIC_APP_TOKEN";
-const PUBLIC_TOKEN_PLACEHOLDER: &str = "<replace-at-build-time>";
-
-/// The public application token is a build-time input, never a source file:
-/// a checkout carries only this deliberately invalid placeholder. Release
-/// builds set `TASIA_PUBLIC_APP_TOKEN` in their build environment, and the
-/// generated file in OUT_DIR is compiled into the executable. Nothing here
-/// prints the value.
-fn public_app_token() {
-    println!("cargo:rerun-if-env-changed={PUBLIC_TOKEN_BUILD_VAR}");
-    let out = Path::new(&std::env::var("OUT_DIR").expect("Cargo supplies OUT_DIR")).join("tasia_public_token");
-    let token = std::env::var(PUBLIC_TOKEN_BUILD_VAR)
-        .ok()
-        .filter(|token| valid_public_token(token))
-        .unwrap_or_else(|| {
-            if std::env::var_os(PUBLIC_TOKEN_BUILD_VAR).is_some() {
-                println!("cargo:warning={PUBLIC_TOKEN_BUILD_VAR} is invalid; using the placeholder");
-            }
-            PUBLIC_TOKEN_PLACEHOLDER.to_owned()
-        });
-    std::fs::write(out, token).expect("the build folder is writable");
-}
-
-/// The viewer applies the same rule to both the compiled default and the
-/// runtime developer override before putting either in a Bearer header.
-fn valid_public_token(token: &str) -> bool {
-    !token.is_empty() && token.len() <= 512 && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte))
 }
 
 /// The spelling dictionaries (assets/dictionaries/<name>/<name>.aff and

@@ -3,11 +3,9 @@
 //!
 //! Documents are bounded, optional and refreshed in the background: an
 //! offline start keeps working and a failed refresh keeps the last good data.
-//! The public application token used for `apikeys.php` is a build-time input
-//! (`TASIA_PUBLIC_APP_TOKEN`), optionally overridden for developers by
-//! `TASIA_VIEWER_API_TOKEN`. The repository carries only an invalid
-//! placeholder. Private credentials, grid authentication and avatar
-//! permissions never come from these endpoints.
+//! `apikeys.php` is fetched without a token, build variable or launch setting:
+//! its values are public client configuration. Private credentials, grid
+//! authentication and avatar permissions never come from these endpoints.
 
 use crate::gif_search::Provider;
 use crate::grids::Grid;
@@ -38,7 +36,6 @@ const MAX_WELCOME_CHARS: usize = 1000;
 const MAX_NEWS_CHARS: usize = 600;
 const MAX_CLIENT_CONFIG: usize = 64 * 1024;
 const MAX_LOGIN_BACKGROUND: usize = 8 * 1024 * 1024;
-const API_TOKEN_ENV: &str = "TASIA_VIEWER_API_TOKEN";
 
 #[derive(Default)]
 struct PublicConfig {
@@ -235,7 +232,7 @@ impl PublicConfig {
     /// unsupported schema leaves the last good configuration untouched.
     #[cfg(test)]
     fn merge_client(&mut self, bytes: &[u8]) {
-        let Some(client) = parse_authenticated_client_config(bytes) else {
+        let Some(client) = parse_client_config_document(bytes) else {
             return;
         };
         log::info!(
@@ -279,7 +276,7 @@ impl PublicConfig {
 
 impl ClientConfig {
     /// Bounds public values from either document; the schema check belongs to
-    /// the authenticated `apikeys.php` reader below.
+    /// the `apikeys.php` reader below.
     fn validate(&mut self) {
         self.config_version = bounded_string(&self.config_version, 80);
         self.generated_at = bounded_string(&self.generated_at, 40);
@@ -331,7 +328,7 @@ impl ClientConfig {
         }
     }
 
-    fn validate_authenticated(mut self) -> Option<Self> {
+    fn validate_schema(mut self) -> Option<Self> {
         if self.schema_version != 1 {
             return None;
         }
@@ -346,14 +343,15 @@ fn parse_client_config(document: &Value) -> Option<ClientConfig> {
     Some(client)
 }
 
-fn parse_authenticated_client_config(bytes: &[u8]) -> Option<ClientConfig> {
+/// The `apikeys.php` document is public: only its size and schema are checked.
+fn parse_client_config_document(bytes: &[u8]) -> Option<ClientConfig> {
     if bytes.len() > MAX_CLIENT_CONFIG {
         log::warn!("Tasia client configuration exceeds {MAX_CLIENT_CONFIG} bytes; ignoring it");
         return None;
     }
     serde_json::from_slice::<ClientConfig>(bytes)
         .ok()
-        .and_then(ClientConfig::validate_authenticated)
+        .and_then(ClientConfig::validate_schema)
 }
 
 fn bounded_string(value: &str, max: usize) -> String {
@@ -445,7 +443,7 @@ fn load_client_config_cache() -> Option<ClientConfig> {
     };
     serde_json::from_slice::<ClientConfig>(&bytes)
         .ok()
-        .and_then(ClientConfig::validate_authenticated)
+        .and_then(ClientConfig::validate_schema)
         .or_else(|| {
             log::warn!("Cached Tasia client config is invalid; ignoring it");
             None
@@ -505,29 +503,6 @@ fn public_url(value: &str) -> Result<reqwest::Url> {
         "untrusted Tasia public configuration URL"
     );
     Ok(url)
-}
-
-/// The same bounded form shared by the compiled default and the developer
-/// override: no whitespace, control characters, URLs or other payloads.
-fn usable_token(token: &str) -> Option<String> {
-    (!token.is_empty() && token.len() <= 512 && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte)))
-        .then(|| token.to_owned())
-}
-
-/// `build.rs` writes this file from `TASIA_PUBLIC_APP_TOKEN`, or the invalid
-/// placeholder when the build environment supplies no token. Keeping the value
-/// out of the source tree means a checkout never carries a credential.
-fn compiled_public_token() -> &'static str {
-    include_str!(concat!(env!("OUT_DIR"), "/tasia_public_token")).trim()
-}
-
-fn choose_token(runtime: Option<&str>, compiled: &str) -> Option<String> {
-    runtime.and_then(usable_token).or_else(|| usable_token(compiled))
-}
-
-fn auth_token() -> Option<String> {
-    let runtime = std::env::var(API_TOKEN_ENV).ok();
-    choose_token(runtime.as_deref(), compiled_public_token())
 }
 
 fn http_client() -> Result<reqwest::Client> {
@@ -713,15 +688,11 @@ pub fn login_background_texture(ctx: &egui::Context) -> Option<egui::TextureHand
 
 async fn fetch() -> Result<Data> {
     let client = http_client()?;
-    let token = auth_token();
-    let downloaded = match token.as_deref() {
-        Some(token) => fetch_bounded(&client, CLIENT_CONFIG_URL, Some(token), MAX_CLIENT_CONFIG)
-            .await
-            .map_err(|error| log::warn!("Tasia client configuration unavailable: {error:#}"))
-            .ok()
-            .and_then(|bytes| parse_authenticated_client_config(&bytes)),
-        None => None,
-    };
+    let downloaded = fetch_bounded(&client, CLIENT_CONFIG_URL, None, MAX_CLIENT_CONFIG)
+        .await
+        .map_err(|error| log::warn!("Tasia client configuration unavailable: {error:#}"))
+        .ok()
+        .and_then(|bytes| parse_client_config_document(&bytes));
     if let Some(client_config) = &downloaded {
         save_client_config_cache(client_config);
     }
@@ -747,12 +718,14 @@ async fn fetch() -> Result<Data> {
         config_available,
         CONFIG_URL,
     );
+    // welcome.php is a public document with its own address; the rotatable
+    // grids/news service only controls the news card, not the welcome card.
+    let welcome_endpoint = endpoint(None, config_available, WELCOME_URL);
     let news_endpoint = endpoint(
         client_config.as_ref().and_then(|config| config.services.tasia_grids_news.as_ref()),
         config_available,
-        WELCOME_URL,
+        NEWS_URL,
     );
-    let news_default_endpoint = endpoint(None, config_available, NEWS_URL);
     let grid_service_disabled = client_config
         .as_ref()
         .and_then(|config| config.services.tasia_grids.as_ref())
@@ -761,7 +734,7 @@ async fn fetch() -> Result<Data> {
         .as_ref()
         .and_then(|config| config.services.tasia_config.as_ref())
         .is_some_and(|service| !service.enabled);
-    let welcome_service_disabled = client_config
+    let news_service_disabled = client_config
         .as_ref()
         .and_then(|config| config.services.tasia_grids_news.as_ref())
         .is_some_and(|service| !service.enabled);
@@ -779,8 +752,8 @@ async fn fetch() -> Result<Data> {
     let (grids, config, welcome, news, background) = tokio::join!(
         read_service(&client, grid_endpoint, MAX_GRID),
         read_service(&client, profile_endpoint, MAX_DOCUMENT_BYTES),
-        read_service(&client, news_endpoint, MAX_WELCOME_CHARS),
-        read_service(&client, news_default_endpoint, MAX_NEWS),
+        read_service(&client, welcome_endpoint, MAX_WELCOME_CHARS),
+        read_service(&client, news_endpoint, MAX_NEWS),
         login_background,
     );
     let grids = match grids {
@@ -809,7 +782,6 @@ async fn fetch() -> Result<Data> {
     };
     let welcome: Option<Option<String>> = match welcome {
         Ok(Some(bytes)) => Some(parse_bounded(&bytes, MAX_WELCOME_CHARS)),
-        Ok(None) if welcome_service_disabled => Some(None),
         Ok(None) => None,
         Err(error) => {
             log::warn!("Tasia welcome message unavailable; retaining the last successful message: {error:#}");
@@ -818,7 +790,7 @@ async fn fetch() -> Result<Data> {
     };
     let news: Option<Option<String>> = match news {
         Ok(Some(bytes)) => Some(parse_bounded(&bytes, MAX_NEWS_CHARS)),
-        Ok(None) if welcome_service_disabled => Some(None),
+        Ok(None) if news_service_disabled => Some(None),
         Ok(None) => None,
         Err(error) => {
             log::warn!("Tasia news unavailable; retaining the last successful news: {error:#}");
@@ -992,18 +964,28 @@ pub fn snapshot_upload_url() -> String {
         .unwrap_or_else(|| crate::snapshot::tasia_feed::DEFAULT_ENDPOINT.to_owned())
 }
 
-/// The trusted Flickr proxy base; no Flickr credential ever reaches this module.
+/// The base kept for the legacy trusted-proxy path; the default verifier flow
+/// uses the fixed backend routes. No Flickr credential reaches this module.
 pub fn flickr_proxy_base() -> String {
     let client = config().read().ok().and_then(|store| store.client.clone());
     service_url(client.as_ref().and_then(|client| client.services.flickr.as_ref()))
         .unwrap_or_else(|| crate::snapshot::flickr_proxy::BASE.to_owned())
 }
 
-/// The public Flickr proxy identifier from `apikeys.php`. It stays in memory;
-/// users do not have to configure Flickr in Preferences or in a launch var.
+/// The inert public marker from `apikeys.php`, kept in memory for the legacy
+/// proxy path; it is not user authentication or a launch setting.
 pub fn flickr_proxy_token() -> Option<String> {
     let client = config().read().ok()?.client.clone()?;
     service_token(client.services.flickr.as_ref())
+}
+
+/// The public Flickr application key from `apikeys.php`. It is client-safe and
+/// is passed to the OAuth/upload proxy; the application secret never leaves the
+/// backend. Environment values take precedence for local proxy deployments.
+pub fn flickr_api_key() -> Option<String> {
+    let client = config().read().ok()?.client.clone()?;
+    let service = client.services.flickr.as_ref().filter(|service| service.enabled)?;
+    (!service.api_key.is_empty()).then(|| service.api_key.clone())
 }
 
 // At most two concurrent downloads and 32 cached images. Image decoding stays
@@ -1106,30 +1088,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// A mock application token exercises the real selection path without
-    /// putting a usable credential in the repository.
+    /// A clean source build fetches the public client document: no build
+    /// variable, launch setting or Bearer header is part of that path.
     #[test]
-    fn mock_public_token_is_accepted_and_the_developer_override_wins() {
-        assert_eq!(usable_token("mock-public-token").as_deref(), Some("mock-public-token"));
-        assert_eq!(
-            choose_token(Some("mock-override-token"), "mock-public-token").as_deref(),
-            Some("mock-override-token")
-        );
-        assert_eq!(choose_token(None, "mock-public-token").as_deref(), Some("mock-public-token"));
-    }
-
-    /// The built-in placeholder is deliberately invalid: an unreplaced source
-    /// build must not send a bogus credential, and a malformed override must
-    /// not disable a valid compiled default.
-    #[test]
-    fn invalid_tokens_are_ignored_without_breaking_the_fallback() {
-        assert_eq!(usable_token("bad token!"), None);
-        assert_eq!(usable_token(""), None);
-        assert_eq!(choose_token(None, "<replace-at-build-time>"), None);
-        assert_eq!(
-            choose_token(Some("bad token!"), "mock-public-token").as_deref(),
-            Some("mock-public-token")
-        );
+    fn client_document_needs_no_token() {
+        let bytes = serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "services": {"flickr": {"enabled": true, "api_key": "public-flickr-key", "client_token": "public"}}
+        }))
+        .unwrap();
+        let client = parse_client_config_document(&bytes).unwrap();
+        assert_eq!(client.services.flickr.as_ref().unwrap().api_key, "public-flickr-key");
+        assert_eq!(service_token(client.services.flickr.as_ref()).as_deref(), Some("public"));
     }
 
     #[test]
@@ -1161,6 +1131,26 @@ mod tests {
         assert_eq!(parsed.welcome.as_deref(), Some("Welcome to Aurora"));
         assert_eq!(parsed.marks.get(&id).unwrap().label(), Some("Builder"));
         assert!(parsed.client.is_some());
+    }
+
+    #[test]
+    fn welcome_and_news_use_their_own_endpoints() {
+        let client = parse_client_config_document(
+            br#"{"schema_version":1,"services":{"tasia_grids_news":{"enabled":true,"base_url":"https://api.tasiaviewer.work/viewer/config/news.txt"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(endpoint(None, true, WELCOME_URL), Some((WELCOME_URL.to_owned(), None)));
+        assert_eq!(
+            endpoint(client.services.tasia_grids_news.as_ref(), true, NEWS_URL),
+            Some(("https://api.tasiaviewer.work/viewer/config/news.txt".to_owned(), None))
+        );
+
+        let disabled = parse_client_config_document(
+            br#"{"schema_version":1,"services":{"tasia_grids_news":{"enabled":false,"base_url":"https://api.tasiaviewer.work/viewer/config/news.txt"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(endpoint(None, true, WELCOME_URL), Some((WELCOME_URL.to_owned(), None)));
+        assert_eq!(endpoint(disabled.services.tasia_grids_news.as_ref(), true, NEWS_URL), None);
     }
 
     #[test]
@@ -1217,7 +1207,7 @@ mod tests {
             }}
         })
         .to_string();
-        let client = parse_authenticated_client_config(bytes.as_bytes()).unwrap();
+        let client = parse_client_config_document(bytes.as_bytes()).unwrap();
         let service = client.services.tasia_feedback_form.unwrap();
         assert!(service.enabled);
         assert_eq!(service.base_url, "https://api.tasiaviewer.work/feedback/");
@@ -1256,7 +1246,7 @@ mod tests {
             }
         })
         .to_string();
-        let client = parse_authenticated_client_config(bytes.as_bytes()).unwrap();
+        let client = parse_client_config_document(bytes.as_bytes()).unwrap();
         assert_eq!(client.config_version, "2");
         assert_eq!(client.refresh_after_seconds, 300);
         assert_eq!(client.features.len(), 1);
@@ -1279,7 +1269,7 @@ mod tests {
     fn malformed_or_unsupported_client_configuration_is_rejected() {
         for body in ["not json", "{}", r#"{"schema_version":2}"#] {
             assert!(
-                parse_authenticated_client_config(body.as_bytes()).is_none(),
+                parse_client_config_document(body.as_bytes()).is_none(),
                 "unexpectedly accepted {body}"
             );
         }
@@ -1337,7 +1327,7 @@ mod tests {
                 "giphy": {"enabled": true, "api_key": "abc123", "base_url": "https://api.tasiaviewer.work/giphy"},
                 "klipy": {"enabled": false, "api_key": "secret", "base_url": "https://api.tasiaviewer.work/klipy"},
                 "tasia_feed": {"enabled": true, "base_url": "https://api.tasiaviewer.work/feed/api/v1/snapshots/upload.php"},
-                "flickr": {"enabled": true, "base_url": "https://api.tasiaviewer.work/flickr", "client_token": "mock-flickr-token"},
+                "flickr": {"enabled": true, "api_key": "public-flickr-key", "base_url": "https://api.tasiaviewer.work/flickr", "client_token": "mock-flickr-token"},
                 "tasia_feedback_form": {
                     "enabled": true,
                     "base_url": "https://api.tasiaviewer.work/feedback",
@@ -1346,7 +1336,7 @@ mod tests {
             }
         }))
         .unwrap();
-        let client = parse_authenticated_client_config(&bytes).unwrap();
+        let client = parse_client_config_document(&bytes).unwrap();
         assert_eq!(client.features.len(), 1);
         assert_eq!(client.services.giphy.as_ref().unwrap().api_key, "abc123");
         let disabled = client.services.klipy.as_ref().unwrap();
@@ -1360,6 +1350,15 @@ mod tests {
             Some("https://api.tasiaviewer.work/flickr")
         );
         assert_eq!(service_token(client.services.flickr.as_ref()).as_deref(), Some("mock-flickr-token"));
+        assert_eq!(
+            client
+                .services
+                .flickr
+                .as_ref()
+                .and_then(|service| (!service.api_key.is_empty()).then(|| service.api_key.clone()))
+                .as_deref(),
+            Some("public-flickr-key")
+        );
     }
 
     #[test]

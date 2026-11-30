@@ -7,6 +7,9 @@
 
 const SERVICE: &str = "Aurora Viewer";
 const MFA_SERVICE: &str = "Aurora Viewer MFA";
+const FLICKR_SERVICE: &str = "Aurora Viewer Flickr";
+const ENDPOINT_SERVICE: &str = "Aurora Viewer Upload Endpoint";
+const ENDPOINT_ACCOUNT: &str = "custom";
 const MFA_LIFETIME: u64 = 30 * 24 * 60 * 60;
 
 /// Firestorm LLLoginInstance::saveMFAHash: separate protected map per user/grid.
@@ -219,6 +222,125 @@ pub fn forget(grid: &str, username: &str) {
     }
 }
 
+/// Flickr's per-avatar OAuth pair, restored from the Tasia integration's
+/// `credentials.rs`: the finalized user token pair lives in the OS credential
+/// store, never in settings.json, logs or reports. The application secret
+/// stays on the backend proxy.
+pub fn load_flickr(avatar: uuid::Uuid) -> Option<(String, String)> {
+    let entry = provider_entry(FLICKR_SERVICE, avatar)?;
+    let value = match entry.get_password() {
+        Ok(value) if value.len() <= 16 * 1024 => value,
+        Ok(_) | Err(keyring::Error::NoEntry) => return None,
+        Err(_) => {
+            log::warn!("Flickr authorization could not be read from the credential store");
+            return None;
+        }
+    };
+    let pair: (String, String) = serde_json::from_str(&value).ok()?;
+    (valid_provider_token(&pair.0) && valid_provider_token(&pair.1)).then_some(pair)
+}
+
+pub fn store_flickr(avatar: uuid::Uuid, token: &str, token_secret: &str) -> bool {
+    if !valid_provider_token(token) || !valid_provider_token(token_secret) {
+        return false;
+    }
+    let Some(entry) = provider_entry(FLICKR_SERVICE, avatar) else {
+        return false;
+    };
+    let Ok(value) = serde_json::to_string(&(token, token_secret)) else {
+        return false;
+    };
+    if entry.set_password(&value).is_err() {
+        log::warn!("Flickr authorization could not be saved to the credential store");
+        return false;
+    }
+    true
+}
+
+pub fn forget_flickr(avatar: uuid::Uuid) {
+    let Some(entry) = provider_entry(FLICKR_SERVICE, avatar) else {
+        return;
+    };
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(_) => log::warn!("Flickr authorization could not be removed from the credential store"),
+    }
+}
+
+/// The custom upload endpoint's credential: one per user, in the same OS
+/// credential store as the Flickr pair. It is protected by the user's session
+/// (Windows Credential Manager, macOS Keychain, Secret Service on Linux), not
+/// by a key written beside the ciphertext; no fallback file exists.
+pub fn load_endpoint() -> Option<String> {
+    let entry = endpoint_entry()?;
+    match entry.get_password() {
+        Ok(value) if valid_provider_token(&value) => Some(value),
+        Ok(_) | Err(keyring::Error::NoEntry) => None,
+        Err(_) => {
+            log::warn!("upload endpoint credential could not be read from the credential store");
+            None
+        }
+    }
+}
+
+/// Remember the endpoint secret; an empty value removes the saved entry.
+/// False when the value is malformed or the store refused it.
+#[must_use]
+pub fn store_endpoint(secret: &str) -> bool {
+    if secret.is_empty() {
+        forget_endpoint();
+        return true;
+    }
+    if !valid_provider_token(secret) {
+        return false;
+    }
+    let Some(entry) = endpoint_entry() else {
+        return false;
+    };
+    if entry.set_password(secret).is_err() {
+        log::warn!("upload endpoint credential could not be saved to the credential store");
+        return false;
+    }
+    true
+}
+
+pub fn forget_endpoint() {
+    let Some(entry) = endpoint_entry() else {
+        return;
+    };
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(_) => log::warn!("upload endpoint credential could not be removed from the credential store"),
+    }
+}
+
+/// (service, account) of this entry, for the removal from this computer.
+pub fn endpoint_store_entry() -> (&'static str, &'static str) {
+    (ENDPOINT_SERVICE, ENDPOINT_ACCOUNT)
+}
+
+fn endpoint_entry() -> Option<keyring::Entry> {
+    if aurora_updater::test_environment().is_some() {
+        return None;
+    }
+    keyring::Entry::new(ENDPOINT_SERVICE, ENDPOINT_ACCOUNT)
+        .map_err(|_| log::warn!("operating system credential store unavailable for the upload endpoint"))
+        .ok()
+}
+
+fn valid_provider_token(value: &str) -> bool {
+    !value.is_empty() && value == value.trim() && value.len() <= 4096 && !value.chars().any(char::is_control)
+}
+
+fn provider_entry(service: &str, avatar: uuid::Uuid) -> Option<keyring::Entry> {
+    if avatar.is_nil() || aurora_updater::test_environment().is_some() {
+        return None;
+    }
+    keyring::Entry::new(service, &avatar.to_string())
+        .map_err(|_| log::warn!("operating system credential store unavailable for social upload"))
+        .ok()
+}
+
 /// The SOCKS 5 proxy's user name and password (Preferences › Network ›
 /// Proxy), like the Legacy Viewer's "SOCKS5" credential of LLSecAPI
 /// (LLFloaterPreferenceProxy::onBtnOk): one entry of the credential store,
@@ -370,6 +492,25 @@ mod tests {
         assert!(!is_hash("hunter2"));
         assert!(!is_hash("$1$098f6bcd4621d373cade4e832627b4fZ"));
         assert_eq!(account(" Second Life ", " Prenom.Nom "), "Second Life|prenom.nom");
+    }
+
+    #[test]
+    fn flickr_tokens_are_bounded_before_they_reach_the_vault() {
+        assert!(valid_provider_token("synthetic-token"));
+        assert!(!valid_provider_token(""));
+        assert!(!valid_provider_token(" synthetic-token "));
+        assert!(!valid_provider_token(&"x".repeat(4097)));
+        assert!(!valid_provider_token("token\nsecret"));
+    }
+
+    #[test]
+    fn endpoint_secrets_are_bounded_before_they_reach_the_vault() {
+        assert!(valid_provider_token("synthetic-secret"));
+        assert!(!valid_provider_token(""));
+        assert!(!valid_provider_token(" synthetic-secret "));
+        assert!(!valid_provider_token(&"x".repeat(4097)));
+        assert!(!valid_provider_token("secret\nnext"));
+        assert_eq!(endpoint_store_entry(), ("Aurora Viewer Upload Endpoint", "custom"));
     }
 
     #[test]

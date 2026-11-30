@@ -7,8 +7,9 @@
 //! by `gallery` and the session's kept by `reel`, a photo for the inventory
 //! is prepared by `inventory`, one for the profile feed posted by
 //! `profile`, one for TasiaFeed posted by `tasia_feed`, one for Flickr through
-//! the fixed viewer proxy by `flickr_proxy`; what the photo shows is chosen by
-//! `isolate`; the window is `ui::snapshot`, the frames `app::snapshot`.
+//! the fixed viewer proxy by `flickr_proxy`, and the restored OAuth/upload API
+//! by `social_upload`; what the photo shows is chosen by `isolate`; the window
+//! is `ui::snapshot`, the frames `app::snapshot`.
 
 pub mod capture_360;
 pub mod flickr_proxy;
@@ -26,6 +27,8 @@ pub mod profile;
 pub mod quality;
 pub mod reel;
 pub mod save;
+// Restored Tasia OAuth/upload API: opt-in Flickr consent and the user's endpoint.
+pub mod social_upload;
 pub mod tasia_feed;
 pub mod viewfinder;
 
@@ -261,6 +264,9 @@ pub struct Settings {
     pub profile_size: profile::ProfileSize,
     /// The place in the profile post (SnapshotToProfileIncludeLocation).
     pub profile_location: bool,
+    /// The user's own upload endpoint, without its secret (the form's values
+    /// survive a restart; the credential does not).
+    pub endpoint: social_upload::EndpointPrefs,
     /// Size of a postcard (LastSnapshotToEmailResolution: 800 × 600).
     pub postcard_size: profile::ProfileSize,
     /// The window's depth of field (the Preferences' own is left alone).
@@ -328,6 +334,7 @@ impl Default for Settings {
             inventory_size: inventory::TextureSize::S512,
             profile_size: profile::ProfileSize::S640,
             profile_location: true,
+            endpoint: Default::default(),
             postcard_size: profile::ProfileSize::S800,
             dof: Default::default(),
             quality: false,

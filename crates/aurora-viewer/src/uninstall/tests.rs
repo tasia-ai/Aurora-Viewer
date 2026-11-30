@@ -94,6 +94,7 @@ fn the_plan_lists_only_what_is_ours_and_each_login_once() {
             Part::Secret(Secret::SecondFactor(login(ADITI, "Jane Resident"))),
             Part::Secret(Secret::CrashReports),
             Part::Secret(Secret::Proxy),
+            Part::Secret(Secret::UploadEndpoint),
             Part::BlenderAddon,
         ]
     );
@@ -124,6 +125,10 @@ fn the_store_entries_are_the_ones_the_viewer_writes() {
         ("Tasia Viewer crash feedback", "crash-reports".to_owned())
     );
     assert_eq!(Secret::Proxy.entry(), ("Aurora Viewer Proxy", "SOCKS5".to_owned()));
+    assert_eq!(
+        Secret::UploadEndpoint.entry(),
+        ("Aurora Viewer Upload Endpoint", "custom".to_owned())
+    );
 }
 
 #[test]
@@ -155,8 +160,9 @@ fn the_run_removes_every_part_and_reports_absent_and_failed_ones() {
             &Done::Removed,
             &Done::Failed("store locked".into()),
             &Done::Removed,
-            // never saved: the cache key, the crash reports' and the
-            // proxy's credentials
+            // never saved: the cache key, the crash reports', the proxy's
+            // and the upload endpoint's credentials
+            &Done::Absent,
             &Done::Absent,
             &Done::Absent,
             &Done::Absent,

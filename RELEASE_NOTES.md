@@ -15,7 +15,7 @@ This is a **draft pre-release**, not a stable release. It integrates the current
 - Inventory/BOM/OpenSim: upstream bake-on-mesh parity, OpenSim support and Admin Mode preserved; Tasia protected-folder link rule and local appearance arrival refresh added.
 - Optional tip thank-you replies in nearby chat, disabled by default with a ten-second throttle.
 - Clipboard image staging and MP3 batch upload with mono 44.1 kHz decode, bounded segments and a results notecard.
-- Optional QUIC transport, default off, with UDP fallback, proxy refusal and authenticated readiness; public client keys from a compiled application token with a runtime developer override; public welcome/news in login; TasiaFeed snapshot upload and proxy-only Flickr upload with a public runtime token that is never persisted.
+- Optional QUIC transport, default off, with UDP fallback, proxy refusal and authenticated readiness; public client keys from token-free `apikeys.php`; public welcome/news in login; TasiaFeed snapshot upload, Flickr upload through the backend's OAuth pair and a custom upload endpoint, with no viewer token or launch setting.
 - Upstream accepted PRs `#5172` (Build window parity) and `#5165` (ray-traced GI foliage sparkle) ported.
 
 ## Upstream review

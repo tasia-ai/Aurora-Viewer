@@ -26,6 +26,8 @@ pub enum Place {
     /// A TasiaFeed post, with its validated public URL.
     TasiaFeed(String),
     Flickr(String),
+    /// A post to the user's own endpoint, with its returned URL if any.
+    Endpoint(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,7 +229,7 @@ pub fn deletion(photo: &Photo) -> Deletion {
                     d.trash.push(*id);
                 }
             }
-            Place::Profile | Place::Email | Place::TasiaFeed(_) | Place::Flickr(_) => d.sent = true,
+            Place::Profile | Place::Email | Place::TasiaFeed(_) | Place::Flickr(_) | Place::Endpoint(_) => d.sent = true,
         }
     }
     d

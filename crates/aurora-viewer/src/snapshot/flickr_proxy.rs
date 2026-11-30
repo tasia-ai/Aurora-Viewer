@@ -3,7 +3,6 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub const BASE: &str = "https://api.tasiaviewer.work/viewer/flickr";
-pub const TOKEN_ENV: &str = "TASIA_FLICKR_PUBLIC_TOKEN";
 const MAX_TOKEN_CHARS: usize = 512;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -86,13 +85,9 @@ fn parse_public_token(token: &str) -> Option<String> {
     Some(token.to_owned())
 }
 
-/// The environment value remains a developer override. Normal users get the
-/// public identifier automatically from the authenticated `apikeys.php` document.
+/// The public identifier comes from `apikeys.php`; no launch setting is needed.
 pub fn public_token() -> Option<String> {
-    std::env::var(TOKEN_ENV)
-        .ok()
-        .and_then(|token| parse_public_token(&token))
-        .or_else(crate::tasia_public_config::flickr_proxy_token)
+    crate::tasia_public_config::flickr_proxy_token()
 }
 
 pub fn validated_photo_url(value: &str) -> Result<String, Error> {

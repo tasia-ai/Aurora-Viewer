@@ -6,7 +6,7 @@ Target locale: **English only**. French, Japanese and Polish catalogues are kept
 
 - Branch: `integration/tasia-viewer-20261128`.
 - Baseline: upstream `v0.9.14-beta.20261128.1` / `068846e2285c64f1cbc909095015a299f85ba583`.
-- Code validation: the final local integration code on this branch, after the clipboard/MP3 import, QUIC, extension-trust, welcome-text and proxy-only Flickr work.
+- Code validation: the final local integration code on this branch, after the clipboard/MP3 import, QUIC, extension-trust, welcome-text, Flickr OAuth proxy and custom endpoint work.
 - Build profile: default `dev`, no custom `CARGO_TARGET_DIR`.
 - Build gate and shared compiler cache from the repository `.cargo/config.toml`; `.cargo/` is untracked and is not part of the deliverable.
 
@@ -24,8 +24,8 @@ Target locale: **English only**. French, Japanese and Polish catalogues are kept
 | Optional QUIC transport | `cargo test -p aurora-net --offline quic --lib`, `circuit::tests`, `login::tests`, `quic_transport::tests`; `cargo clippy -p aurora-net --all-targets --locked --offline -- -D warnings` | Passed: 10, 21, 19 and 6 tests respectively; strict Clippy clean | shell output during QUIC integration |
 | Extension trust core | `cargo test -p aurora-extension-runtime --lib --locked` | Passed: `54 passed; 0 failed` | shell output after trust wiring |
 | Workspace compile after extension fixes | `cargo check --workspace --all-targets --offline` | Passed | `.scratch/integration/integration-check.log` |
-| Welcome and proxy-only Flickr wiring | focused `snapshot::flickr_proxy`, `flickr_demo_modes_are_bounded_and_off_by_default` and workspace `flickr` filters | Passed after the strict bounded-input fix: `12 passed; 0 failed`; demo success and failure captures added | `.scratch/integration/flickr-test-rerun.log` |
-| Tasia public autoconfiguration | `cargo test --workspace --locked public_config`, `profile_mark`, `grids::tests` | Passed: bounded `config.json`, `grid.xml`, welcome/news, background refresh bounds, cached client configuration, compiled-token selection and `apikeys.php` parsing; grid catalogue rejects system grids, protected endpoints and credentials; Hypergrid links use unsaved gatekeepers | shell output during the integration |
+| Welcome and Flickr OAuth wiring | focused `snapshot::social_upload`, `snapshot::flickr_proxy`, `flickr_demo_modes_are_bounded_and_off_by_default` and workspace `flickr` filters | Passed: bounded request/verifier parsing, token redaction, endpoint validation and demo success/failure captures | shell output during this change |
+| Tasia public autoconfiguration | `cargo test --workspace --locked public_config`, `profile_mark`, `grids::tests` | Passed: bounded `config.json`, `grid.xml`, welcome/news, background refresh bounds, cached client configuration, token-free `apikeys.php` schema; grid catalogue rejects system grids, protected endpoints and credentials; Hypergrid links use unsaved gatekeepers | shell output during the integration |
 | TasiaFeed snapshot upload | focused workspace `tasia_feed` and snapshot destination tests | Passed: bounded upload, endpoint/post URL validation, destination wiring and stale-state clears | shell output during the integration |
 | Strict workspace compile/lint after all wiring | included in the final English-forced `./scripts/check.ps1`, plus earlier `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` | Passed; `CLIPPY_EXIT=0` in the earlier run and zero-warning Clippy in the final gate | `.scratch/integration/final-clippy.log`, `.scratch/integration/check-final-en11.log` |
 | Cinematic world map, earlier feature validation | `cargo test --workspace worldmap`, `catalogue`, `theme_guard`, `planet_shader_is_valid` | Passed: 92 + 34 + 5 + 1 tests | previous world-map scratch logs |
@@ -55,4 +55,4 @@ The capture list was regenerated in demo mode from the final integration tree un
 
 ## Human validation
 
-Pending. The human must perform login/logout, Hypergrid travel, OpenSim bakes, NVIDIA/AMD rendering checks, final cinematic world-map acceptance, multiscreen monitor-change recovery, public autoconfiguration with the compiled application token from a release build, TasiaFeed upload, Flickr proxy-token exchange and the GIF fallback against the live provider. The agent never logs in or handles grid credentials.
+Pending. The human must perform login/logout, Hypergrid travel, OpenSim bakes, NVIDIA/AMD rendering checks, final cinematic world-map acceptance, multiscreen monitor-change recovery, public autoconfiguration from a clean build, TasiaFeed upload, Flickr browser consent and upload, the custom endpoint and the GIF fallback against the live provider. The agent never logs in or handles grid credentials.
