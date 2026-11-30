@@ -83,7 +83,9 @@ try {
         tasia_weather_respond(200, [
             'schema_version' => TASIA_WEATHER_SCHEMA,
             'generated_at' => gmdate('Y-m-d\TH:i:s\Z'),
-            'documents' => tasia_weather_load_all(),
+            // the maps stay JSON objects even when empty (a client would read
+            // an empty scope as a list otherwise)
+            'documents' => tasia_weather_documents_for_json(tasia_weather_load_all()),
         ]);
     }
 

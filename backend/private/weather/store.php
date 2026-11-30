@@ -114,6 +114,48 @@ function tasia_weather_file_path(string $kind): string
     return tasia_weather_data_dir() . '/' . $files[$kind];
 }
 
+/**
+ * A document as a client should read it: JSON objects and arrays share one
+ * PHP type, so an empty map would go out as `[]` and a client would take an
+ * assignment scope, the profile map or the list map for a list. Cast those
+ * maps back to objects when they are empty; the resolver keeps reading
+ * arrays, so this runs only where a document is encoded.
+ */
+function tasia_weather_document_for_json(array $document): array
+{
+    if (isset($document['profiles']) && is_array($document['profiles']) && $document['profiles'] === []) {
+        $document['profiles'] = new stdClass();
+    }
+    if (isset($document['lists']) && is_array($document['lists']) && $document['lists'] === []) {
+        $document['lists'] = new stdClass();
+    }
+    if (isset($document['assignments']) && is_array($document['assignments'])) {
+        $assignments = $document['assignments'];
+        if ($assignments === []) {
+            $document['assignments'] = new stdClass();
+        } else {
+            foreach (['agent', 'people', 'group', 'parcel', 'region', 'grid'] as $scope) {
+                if (isset($assignments[$scope]) && is_array($assignments[$scope]) && $assignments[$scope] === []) {
+                    $assignments[$scope] = new stdClass();
+                }
+            }
+            $document['assignments'] = $assignments;
+        }
+    }
+    return $document;
+}
+
+/** The three documents as the admin and resolver clients read them. */
+function tasia_weather_documents_for_json(array $documents): array
+{
+    foreach ($documents as $kind => $document) {
+        if (is_array($document)) {
+            $documents[$kind] = tasia_weather_document_for_json($document);
+        }
+    }
+    return $documents;
+}
+
 function tasia_weather_read_json(string $path, array $default): array
 {
     if (!@is_file($path)) {
@@ -136,6 +178,9 @@ function tasia_weather_read_json(string $path, array $default): array
 
 function tasia_weather_write_json(string $path, array $value): void
 {
+    // An empty map would go out as `[]`, which a client reads as a list.
+    $value = tasia_weather_document_for_json($value);
+
     try {
         $json = json_encode(
             $value,

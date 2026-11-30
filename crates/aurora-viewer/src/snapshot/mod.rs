@@ -215,7 +215,8 @@ impl Guide {
 /// them in its settings: LastSnapshotToDiskWidth / Height, KeepAspect-
 /// ForSnapshot, SnapshotFormat, SnapshotQuality, RenderUIInSnapshot,
 /// RenderHUDInSnapshot, AutoSnapshot, FSSnapshotLocalNamesWithTimestamps,
-/// FSRememberSnapshotPathSessions, PlayModeUISndSnapshot, SnapshotBaseDir).
+/// FSRememberSnapshotPathSessions, PlayModeUISndSnapshot, SnapshotBaseDir,
+/// FSLastSnapshotToFlickrResolution).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -262,6 +263,10 @@ pub struct Settings {
     pub inventory_size: inventory::TextureSize,
     /// Size of a photo for the profile feed (LastSnapshotToProfileResolution).
     pub profile_size: profile::ProfileSize,
+    /// Size of a photo for a web destination: TasiaFeed, Flickr and the
+    /// user's own endpoint (FSLastSnapshotToFlickrResolution: 1024 by
+    /// default, larger than the profile's).
+    pub web_size: profile::ProfileSize,
     /// The place in the profile post (SnapshotToProfileIncludeLocation).
     pub profile_location: bool,
     /// The user's own upload endpoint, without its secret (the form's values
@@ -333,6 +338,7 @@ impl Default for Settings {
             sound: true,
             inventory_size: inventory::TextureSize::S512,
             profile_size: profile::ProfileSize::S640,
+            web_size: profile::ProfileSize::S1024,
             profile_location: true,
             endpoint: Default::default(),
             postcard_size: profile::ProfileSize::S800,

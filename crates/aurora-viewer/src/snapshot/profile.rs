@@ -22,23 +22,48 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The sizes of panel_snapshot_profile.xml's combo (Current Window,
 /// 640x480, 800x600, 1024x768), as long sides with the chosen proportions
-/// (LastSnapshotToProfileResolution: 640 by default).
+/// (LastSnapshotToProfileResolution: 640 by default). The web destinations
+/// take more (FSLastSnapshotToFlickrResolution: 320x240 to 1600x1200, or
+/// the window), still as long sides with the chosen proportions.
+///
+/// Difference from the Legacy Viewer: its Flickr panel forces 4:3 on a
+/// preset resolution (LLFlickrPhotoPanel::checkAspectRatio, keep_aspect
+/// false); Aurora keeps the photo's proportions as the profile and the
+/// postcard do, and the chosen size is the long side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProfileSize {
-    Window,
+    S320,
     S640,
     S800,
     S1024,
+    S1280,
+    S1600,
+    Window,
 }
 
 impl ProfileSize {
+    /// The profile and the postcard (panel_snapshot_profile.xml and
+    /// panel_snapshot_postcard.xml).
     pub const ALL: [ProfileSize; 4] = [ProfileSize::S640, ProfileSize::S800, ProfileSize::S1024, ProfileSize::Window];
+    /// The web destinations (FSLastSnapshotToFlickrResolution's combo).
+    pub const WEB: [ProfileSize; 7] = [
+        ProfileSize::S320,
+        ProfileSize::S640,
+        ProfileSize::S800,
+        ProfileSize::S1024,
+        ProfileSize::S1280,
+        ProfileSize::S1600,
+        ProfileSize::Window,
+    ];
 
     pub fn side(self) -> Option<u32> {
         match self {
+            ProfileSize::S320 => Some(320),
             ProfileSize::S640 => Some(640),
             ProfileSize::S800 => Some(800),
             ProfileSize::S1024 => Some(1024),
+            ProfileSize::S1280 => Some(1280),
+            ProfileSize::S1600 => Some(1600),
             ProfileSize::Window => None,
         }
     }

@@ -678,6 +678,25 @@ fn profile_photos_take_firestorms_sizes() {
     assert_eq!(capture_size(Aspect::Window, ProfileSize::Window, (1600, 900)), (1600, 900));
 }
 
+/// The web destinations keep their own size, larger than the profile's by
+/// default (FSLastSnapshotToFlickrResolution is 1024x768, where
+/// LastSnapshotToProfileResolution is 640x480).
+#[test]
+fn web_photos_take_firestorms_flickr_sizes() {
+    use profile::{ProfileSize, capture_size};
+    let s = Settings::default();
+    assert_eq!(s.profile_size, ProfileSize::S640);
+    assert_eq!(s.web_size, ProfileSize::S1024);
+    assert_eq!(capture_size(Aspect::R4x3, s.web_size, (1600, 900)), (1024, 768));
+    assert_eq!(capture_size(Aspect::R16x9, ProfileSize::S1600, (1600, 900)), (1600, 900));
+    assert_eq!(capture_size(Aspect::Window, ProfileSize::Window, (1600, 900)), (1600, 900));
+    // the profile's own combo keeps its four entries; the web one has more
+    assert_eq!(ProfileSize::ALL.len(), 4);
+    assert_eq!(ProfileSize::WEB.len(), 7);
+    assert!(ProfileSize::WEB.contains(&ProfileSize::S320));
+    assert!(ProfileSize::WEB.contains(&ProfileSize::S1600));
+}
+
 #[test]
 fn the_profile_form_keeps_firestorms_fields_and_order() {
     let data = serde_json::json!({"key": "k", "AWSAccessKeyId": "id", "acl": "public-read", "Content-Type": "image/png",
