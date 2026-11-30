@@ -46,7 +46,9 @@ root.
 Create it with owner-only permissions (`0700` on Unix); the PHP process needs
 read and write access. The three JSON documents are written `0600`. The files
 are the source of truth: deleting them resets the service to its built-in
-`clear` profile and empty lists.
+`clear` profile and empty lists. Failures log only fixed codes such as
+`weather_data_dir_unavailable`, `weather_data_path_must_be_private` or
+`invalid_weather_document`; no path or submitted identifier is logged.
 
 Protect both admin paths at the HTTPS gateway:
 

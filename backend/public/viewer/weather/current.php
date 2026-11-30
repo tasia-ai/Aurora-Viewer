@@ -105,7 +105,8 @@ try {
     if ($e instanceof RuntimeException && $e->getMessage() === 'invalid_weather_query') {
         tasia_weather_public_error(400, 'invalid_query');
     }
-    // No submitted identifier or path is written to the log.
-    error_log('Tasia weather API: ' . get_class($e));
+    // Store errors are fixed codes; no submitted identifier or path is logged.
+    $detail = $e instanceof RuntimeException ? $e->getMessage() : get_class($e);
+    error_log('Tasia weather API: ' . $detail);
     tasia_weather_public_error(503, 'service_unavailable');
 }

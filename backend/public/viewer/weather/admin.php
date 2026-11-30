@@ -130,6 +130,8 @@ try {
         'missing_weather_document', 'unknown_weather_document',
     ];
     $status = in_array($e->getMessage(), $clientErrors, true) ? 400 : 503;
-    error_log('Tasia weather admin: ' . get_class($e));
+    // Store errors are fixed codes; no submitted identifier or path is logged.
+    $detail = $e instanceof RuntimeException ? $e->getMessage() : get_class($e);
+    error_log('Tasia weather admin: ' . $detail);
     tasia_weather_admin_error($status, $status === 400 ? 'invalid_document' : 'service_unavailable');
 }
