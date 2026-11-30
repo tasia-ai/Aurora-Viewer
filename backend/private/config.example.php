@@ -37,4 +37,12 @@ return [
             'viewer_update' => ['enabled' => false, 'url' => ''],
         ],
     ],
+    // Shared weather is optional. Leave both entries out to use the default
+    // private data directory and gateway-only admin protection. Set data_dir
+    // to an absolute path outside the web root when the host needs one; do not
+    // put a placeholder there, and never put a credential in this section.
+    // 'weather' => [
+    //     'data_dir' => '/absolute/private/path/weather-data',
+    //     'admin_ips' => ['203.0.113.10'],
+    // ],
 ];

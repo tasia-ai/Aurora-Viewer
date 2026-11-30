@@ -39,6 +39,9 @@
 .env
 .env.*
 
+# Shared weather documents: private operator data, never sources
+/backend/private/weather-data/
+
 # Editors and OS
 .vscode/
 .idea/

@@ -3,10 +3,9 @@
 Tasia Viewer restores the original viewer's public autoconfiguration as a
 background service. The login screen starts it once with the network runtime
 and polls its results; every document is optional, an unavailable refresh keeps
-the last good data, and an offline start keeps working. The public application
-token used for `apikeys.php` is a build-time input: release builds inject it,
-ordinary users configure nothing, and the source tree contains only an invalid
-placeholder.
+the last good data, and an offline start keeps working. `apikeys.php` is
+fetched without any token, build variable or launch setting: every field it
+returns is public client configuration.
 
 ## Sources
 
@@ -16,7 +15,7 @@ placeholder.
 | `grid.xml` | `https://api.tasiaviewer.work/viewer/config/grid.xml` | LLSD grid catalogue merged into the grid selector and resolver |
 | `welcome.php` | `https://api.tasiaviewer.work/viewer/welcome.php` | Login welcome text |
 | `news.txt` | `https://api.tasiaviewer.work/viewer/config/news.txt` | Login news beside the welcome text |
-| `apikeys.php` | `https://api.tasiaviewer.work/viewer/config/apikeys.php` | Service endpoints, keys and rotation interval, authenticated with the compiled application token or a developer override |
+| `apikeys.php` | `https://api.tasiaviewer.work/viewer/config/apikeys.php` | Service endpoints, public keys and rotation interval, fetched without any token |
 
 One successful `apikeys.php` response can replace the endpoints of the
 profile, grid, news, feedback, update, login-background, TasiaFeed and Flickr
