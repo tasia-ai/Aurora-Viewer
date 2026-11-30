@@ -19,11 +19,23 @@ Requires PHP 8.0+. Serve only `backend/public` as the document root; keep
 `backend/private` outside the web root, as for
 [the configuration endpoint](../backend/README.md).
 
+Both routes look for `store.php` next to the document root, in its parent's
+`private/weather`, and under `viewer/config/private/weather`. They also derive
+a candidate from the folder named by `TASIA_PRIVATE_CONFIG` or
+`TASIA_WEATHER_PRIVATE_CONFIG`, so a host that already serves `apikeys.php`
+finds the store without a new setting. If our private code lives elsewhere, set
+`TASIA_WEATHER_STORE` to the absolute path of `store.php`; both routes try it
+first.
+
 The data directory is absolute and private. Choose one of:
 
 - `TASIA_WEATHER_DATA_DIR` in the server environment;
 - `weather.data_dir` in `backend/private/config.php`;
 - the default, `backend/private/weather-data` (ignored by Git).
+
+If `store.php` is placed under `viewer/config/private`, the default data
+directory would be under the web root; set `TASIA_WEATHER_DATA_DIR` explicitly
+to a private path outside `DOCUMENT_ROOT`.
 
 The weather store reads the same `TASIA_PRIVATE_CONFIG` environment override
 as `apikeys.php` and the Flickr routes, plus a weather-specific

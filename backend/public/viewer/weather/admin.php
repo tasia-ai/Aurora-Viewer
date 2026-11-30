@@ -28,10 +28,25 @@ function tasia_weather_admin_error(int $status, string $error): void
 }
 
 $libraryCandidates = [];
+// Hosts that keep private code beside viewer/config can point at it directly.
+$storeEnv = getenv('TASIA_WEATHER_STORE');
+if (is_string($storeEnv) && $storeEnv !== '') {
+    $libraryCandidates[] = $storeEnv;
+}
+// apikeys.php already knows TASIA_PRIVATE_CONFIG on the same host; its folder
+// is also where our weather store lives when both are deployed together.
+foreach (['TASIA_PRIVATE_CONFIG', 'TASIA_WEATHER_PRIVATE_CONFIG'] as $configEnv) {
+    $configPath = getenv($configEnv);
+    if (is_string($configPath) && $configPath !== '') {
+        $libraryCandidates[] = dirname($configPath) . '/weather/store.php';
+    }
+}
 $docRoot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
 if ($docRoot !== '') {
     $libraryCandidates[] = dirname($docRoot) . '/private/weather/store.php';
     $libraryCandidates[] = $docRoot . '/private/weather/store.php';
+    $libraryCandidates[] = dirname($docRoot) . '/viewer/config/private/weather/store.php';
+    $libraryCandidates[] = $docRoot . '/viewer/config/private/weather/store.php';
 }
 $libraryCandidates[] = dirname(__DIR__, 3) . '/private/weather/store.php';
 $libraryCandidates[] = dirname(__DIR__, 2) . '/private/weather/store.php';
