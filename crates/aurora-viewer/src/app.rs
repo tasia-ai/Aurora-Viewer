@@ -1861,7 +1861,6 @@ impl App {
         {
             settings.audio.mute_when_minimized = mode != "off";
         }
-        crate::language_file::select(&settings.language, settings.custom_language);
         if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_KEYBOARD").is_some() {
             // Exercise a first launch without changing the user's bindings.
             settings.keybinds = Default::default();
@@ -14520,7 +14519,6 @@ impl App {
         crate::ui::aurora_bg::snow::update(&self.egui_ctx, self.settings.reduce_motion);
         self.demo_gains_tick(Instant::now());
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
-            crate::language_file::select(&self.settings.language, self.settings.custom_language);
             crate::crash::update(&self.skin.theme, &self.settings);
             self.net
                 .set_agent_language(aurora_i18n::grid_language(), self.settings.language_is_public);
@@ -27490,9 +27488,6 @@ pub fn restart_with_vr(mode: crate::camera::VrView) {
     }
     if let Some(fps) = cli.fps_limit {
         command.arg("--fps-limit").arg(fps.to_string());
-    }
-    if let Some(language) = &cli.language {
-        command.arg("--language").arg(language);
     }
     let mode = match mode {
         crate::camera::VrView::FirstPerson => "first-person",

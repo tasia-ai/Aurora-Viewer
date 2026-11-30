@@ -19,12 +19,13 @@ The logs are in `%LOCALAPPDATA%\Aurora\AuroraViewer\data\logs\`.
 The VR preferences can be inspected offline with `AURORA_DEMO_OPTIONS=vr`.
 Headset movement and resolution checks are listed in [VR.md](VR.md#movement-and-camera-preferences).
 
-For localisation, launch the same scenario with `--language en`, then
-`--language fr`. `AURORA_DEMO_OPTIONS=1` opens the interface preferences,
-with the language selector; `AURORA_DEMO_OPTIONS=extensions` opens
-Preferences › Extensions directly in the offline demo. Remove the argument to
-check the immediate change and the choice saved at the next launch. The details of the
-catalogues, dates and plurals are in [TRANSLATING.md](TRANSLATING.md).
+Tasia's interface is English-only. The old `--language` flag is accepted and
+ignored, so it cannot change a demo capture; there is no language selector in
+`AURORA_DEMO_OPTIONS=1`. `AURORA_DEMO_OPTIONS=extensions` opens
+Preferences › Extensions directly in the offline demo. Older scenario notes
+below that mention French or Japanese captures are upstream options and are
+not Tasia release checks. The Fluent catalogue details are in
+[TRANSLATING.md](TRANSLATING.md).
 
 **Unit tests**: always on the whole workspace, filtered by name if needed:
 `cargo test --workspace render_thread`, never `cargo test -p <crate>`. A

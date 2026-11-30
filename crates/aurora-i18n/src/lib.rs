@@ -1,12 +1,7 @@
 //! Shared UI language and Fluent messages, including network notifications.
-//! Selection follows LLUI::getUILanguage (indra/llui/llui.cpp): saved choice,
-//! system language, then English. Aurora has no separate installer language.
-//!
-//! Besides the bundled catalogs, the user may load a catalog file of their
-//! own (Preferences › Language and updates). It is read once at startup
-//! (`install_user_catalog`), so a new file applies at the next launch. The
-//! Legacy Viewer has no such choice: it is an Aurora addition, for
-//! translators and for the languages Aurora does not ship yet.
+//! Tasia ships an English-only interface: every selection path resolves to
+//! the bundled American English catalog. The other catalogs and the user
+//! catalog API stay for upstream catalogue maintenance, but are not selected.
 
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource};
@@ -309,35 +304,23 @@ pub fn system_language() -> &'static str {
     SYSTEM.get_or_init(|| sys_locale::get_locale().unwrap_or_else(|| "en".to_owned()))
 }
 
-/// The process override is for captures/tests and never changes preferences.
-pub fn select(preference: &str, process_override: Option<&str>) -> bool {
-    select_with(preference, false, process_override)
+/// Tasia is English-only: saved preferences, the system locale, a user
+/// catalog and process overrides are all ignored. The arguments stay so the
+/// upstream callers keep compiling without exposing another interface.
+pub fn select(_preference: &str, _process_override: Option<&str>) -> bool {
+    let next = english();
+    CURRENT.swap(next, Ordering::AcqRel) != next
 }
 
-/// `select`, with the user's catalog file instead of `preference` when
-/// `user` and the file is installed. A process override still wins, so
-/// captures and tests keep their language.
-pub fn select_with(preference: &str, user: bool, process_override: Option<&str>) -> bool {
-    let next = if user && process_override.is_none() && USER.get().is_some() {
-        USER_INDEX
-    } else {
-        let requested = process_override.unwrap_or(preference);
-        let code = if requested.is_empty() || requested == "default" {
-            system_language()
-        } else {
-            requested
-        };
-        index(code).unwrap_or_else(english)
-    };
-    CURRENT.swap(next, Ordering::AcqRel) != next
+/// `select` with the user-catalog flag accepted for source compatibility.
+pub fn select_with(_preference: &str, _user: bool, _process_override: Option<&str>) -> bool {
+    select("en", None)
 }
 
 fn current() -> &'static Catalog {
     let mut selected = CURRENT.load(Ordering::Acquire);
     if selected == usize::MAX {
-        // the system's language, unless a selection came in the meantime
-        let system = index(system_language()).unwrap_or_else(english);
-        let _ = CURRENT.compare_exchange(usize::MAX, system, Ordering::AcqRel, Ordering::Acquire);
+        let _ = CURRENT.compare_exchange(usize::MAX, english(), Ordering::AcqRel, Ordering::Acquire);
         selected = CURRENT.load(Ordering::Acquire);
     }
     match (selected, USER.get()) {
@@ -741,21 +724,18 @@ mod tests {
     }
 
     #[test]
-    fn switching_language_refreshes_plain_labels_and_cached_tables() {
+    fn selection_always_keeps_english_and_its_cached_table() {
         static LABELS: Localized<Vec<&str>> = Localized::new();
         select("en", None);
         assert_eq!(text("language-system"), "System language");
         let english = LABELS.get(|| vec![text("language-system")]);
-        select("fr", None);
-        assert_eq!(text("language-system"), "Langue du système");
-        let french = LABELS.get(|| vec![text("language-system")]);
-        assert_ne!(english[0], french[0]);
-        select("en", None);
-        assert!(std::ptr::eq(english, LABELS.get(Vec::new)));
+        for (preference, override_code) in [("fr", None), ("ja", Some("fr")), ("default", None)] {
+            select(preference, override_code);
+            assert_eq!(language(), "en");
+            assert_eq!(text("language-system"), "System language");
+            assert!(std::ptr::eq(english, LABELS.get(Vec::new)));
+        }
         assert_eq!(text("unknown-key"), "unknown-key");
-        select("fr", Some("en"));
-        assert_eq!(language(), "en");
-        select("default", None);
     }
 
     /// English interface text uses American spelling. Message IDs stay

@@ -379,14 +379,11 @@ respectively the information with the location unticked, a screenshot of
 the scene, a screenshot with the interface and the direct sending choice.
 The form opens after the scene has loaded (frame 550).
 `refresh` takes a screenshot without the interface then enables the option
-at frame 700 and disables it at frame 900. `language` switches the already
-open window to English at frame 700, then to French at frame 900, without
-changing the saved preferences. To test the language manually in
-Preferences, launch without the `--language` argument, which would force
-the language of the process.
+at frame 700 and disables it at frame 900. Tasia's interface is English-only,
+so the former `language` demo mode has been removed.
 Test the unticked fields, the copy, the export, an image with removal then
-re-adding, a screenshot with and without the interface, the resizing and
-both languages. Change the text, choose Picture or Data, close then reopen
+re-adding, a screenshot with and without the interface, and the resizing.
+Change the text, choose Picture or Data, close then reopen
 from Report a bug: check that the text, the checkboxes, the image and the
 tab are kept. Also test the entry from the login screen and the Help menu.
 

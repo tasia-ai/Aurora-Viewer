@@ -11,8 +11,6 @@ pub struct Cli {
     /// `--title <text>`: shown after the viewer's name and version
     /// and used to name the log, so parallel test windows can be told apart.
     pub title: Option<String>,
-    /// Process-only language override for demos and captures.
-    pub language: Option<String>,
     /// Additional cap for this process only, including captures and online tests.
     pub fps_limit: Option<u32>,
     /// `--vr`: enter VR once the world shows (the restart that the VR
@@ -77,13 +75,9 @@ static CLI: OnceLock<Cli> = OnceLock::new();
 pub fn get() -> &'static Cli {
     CLI.get_or_init(|| {
         let cli = parse(std::env::args().skip(1));
-        aurora_i18n::select("default", cli.language.as_deref());
+        aurora_i18n::select("en", None);
         if cli.help {
-            let languages = aurora_i18n::available_languages()
-                .map(|(code, _)| code)
-                .collect::<Vec<_>>()
-                .join(", ");
-            println!("{}", aurora_i18n::tr!("cli-help", languages = languages));
+            println!("{}", aurora_i18n::tr!("cli-help"));
             std::process::exit(0);
         }
         if cli.version {
@@ -104,11 +98,11 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
             cli.version = true;
         } else if a == "--uninstall" {
             cli.uninstall = true;
-        } else if let Some(value) = a.strip_prefix("--language=") {
-            cli.language = Some(value.to_owned());
-        } else if a == "--language" {
-            if args.peek().is_some_and(|value| !value.starts_with('-')) {
-                cli.language = args.next();
+        } else if a == "--language" || a.starts_with("--language=") {
+            // Tasia is English-only. The old flag is accepted and ignored so
+            // old launchers do not turn its value into a positional SLURL.
+            if a == "--language" && args.peek().is_some_and(|value| !value.starts_with('-')) {
+                let _ = args.next();
             }
         } else if let Some(v) = a.strip_prefix("--title=") {
             cli.title = Some(v.to_owned());
@@ -161,7 +155,6 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
         }
     }
     cli.title = cli.title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
-    cli.language = cli.language.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
     cli.url = cli.url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty());
     cli
 }
@@ -287,19 +280,19 @@ mod tests {
     }
 
     #[test]
-    fn language_forms_and_help_preserve_the_process_override() {
+    fn the_old_language_flag_is_accepted_and_ignored() {
         for arguments in [
-            vec!["--language", "en"],
+            vec!["--language", "fr"],
             vec!["--language=en"],
+            vec!["--language", "--title", "English test"],
             vec!["--help", "--language", " en "],
+            vec!["--language="],
         ] {
-            let cli = parse(arguments.into_iter().map(String::from));
-            assert_eq!(cli.language.as_deref(), Some("en"));
+            parse(arguments.into_iter().map(String::from));
         }
-        let cli = parse(["--language", "--title", "Translation test"].into_iter().map(String::from));
-        assert_eq!(cli.language, None);
-        assert_eq!(cli.title.as_deref(), Some("Translation test"));
-        assert_eq!(parse(["--language="].into_iter().map(String::from)).language, None);
+        let cli = parse(["--language", "--title", "English test"].into_iter().map(String::from));
+        assert_eq!(cli.title.as_deref(), Some("English test"));
+        assert_eq!(cli.url, None);
     }
 
     #[test]

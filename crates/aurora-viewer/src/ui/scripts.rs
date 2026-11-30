@@ -1486,34 +1486,11 @@ mod tests {
 
     #[test]
     fn search_moves_between_left_floating_and_inline_without_losing_fields_or_focus() {
-        // Whether the toolbar fits inline depends on the width of the labels,
-        // so on the interface language. That language is process-wide and
-        // follows the PC's by default: English in the CI, French on a French
-        // PC, where a 840 px window fitted one and not the other. Run alone and
-        // check each maintained catalogue, so every PC checks the same layouts.
-        const ALONE: &str = "AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE";
-        if std::env::var_os(ALONE).is_none() {
-            let path = concat!(
-                module_path!(),
-                "::search_moves_between_left_floating_and_inline_without_losing_fields_or_focus"
-            );
-            let (_, name) = path.split_once("::").expect("test module path");
-            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
-                .args([name, "--exact", "--test-threads=1"])
-                .env(ALONE, "1")
-                .output()
-                .expect("the test binary starts");
-            let stdout = String::from_utf8_lossy(&run.stdout);
-            let stderr = String::from_utf8_lossy(&run.stderr);
-            assert!(run.status.success(), "the run in each language failed:\n{stdout}\n{stderr}");
-            assert!(stdout.contains("1 passed"), "the run in each language ran this test:\n{stdout}");
-            return;
-        }
-        for language in ["en", "fr", "ja"] {
-            aurora_i18n::select(language, None);
-            assert_eq!(aurora_i18n::language(), language);
-            search_moves_between_left_floating_and_inline_in_the_current_language();
-        }
+        // Tasia's interface is English-only, so the layout is the same on
+        // every PC without an isolated run in another catalogue.
+        aurora_i18n::select("en", None);
+        assert_eq!(aurora_i18n::language(), "en");
+        search_moves_between_left_floating_and_inline_in_the_current_language();
     }
 
     fn search_moves_between_left_floating_and_inline_in_the_current_language() {

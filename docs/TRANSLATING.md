@@ -1,35 +1,39 @@
 # Translating the viewer
 
-Each language has a Fluent catalogue in `crates/aurora-i18n/locales/`.
-English is in `en.ftl`, French in `fr.ftl` and Japanese in `ja.ftl`, which
-are complete at every PR; the community catalogues (`de`, `es`, `it`, `nb`,
-`pl`, `pt-BR`, `pt-PT`, `ru`, `tr`, `uk`, `zh-Hans`, `zh-Hant`) catch up at
-each release (below). The
-files are embedded at build time; adding `de.ftl`, for example, adds a
-language to the Preferences without changing the Rust code. The file name
-must be a language identifier, such as `de` or `pt-BR`, and `language-name`
-holds the name that its speakers recognise.
+**Tasia's interface is English-only.** There is no language picker, no custom
+Fluent file picker and no runtime language switch: `aurora_i18n::select`
+always selects `en`. The Fluent catalogues are kept in
+`crates/aurora-i18n/locales/` for upstream compatibility and catalogue tests;
+they do not give Tasia users another interface language. The old `--language`
+command-line flag is accepted and ignored.
+
+The rest of this guide documents the upstream Fluent catalogues so their
+keys, variables and parity checks stay valid. Each language has a catalogue
+file. English is in `en.ftl`, French in `fr.ftl` and Japanese in `ja.ftl`,
+which upstream keeps complete at every PR; the community catalogues (`de`,
+`es`, `it`, `nb`, `pl`, `pt-BR`, `pt-PT`, `ru`, `tr`, `uk`, `zh-Hans`,
+`zh-Hant`) catch up at each release (below). The files are embedded at build
+time. The file name must be a language identifier, such as `de` or `pt-BR`,
+and `language-name` holds the name that its speakers recognise.
 The canonical English catalogue (`en.ftl`) is written in American English.
 British English (`en-GB.ftl`) contains spelling overrides of the canonical
 catalogue. Australian English (`en-AU.ftl`) inherits British English and
 contains only Australian-specific overrides.
 
-The embedded fonts only cover European scripts. Other scripts, Japanese
-included, are drawn by the system fallback fonts (Meiryo UI or Yu Gothic UI
-for Japanese on Windows, see `ui/fonts/fallback.rs`), found before the first
-frame. egui breaks Japanese and Chinese lines between characters. A date is
-a message with named components (`date-day-month`), never an order written
+The same writing rules apply when upstream maintains those catalogues. A date
+is a message with named components (`date-day-month`), never an order written
 in the code. Japanese has no plural: a plural select of the English becomes
 plain text (`{ $count }件`), while a select on anything else keeps its
 variants. Japanese uses the official Second Life terms of the Legacy
 Viewer's `xui/ja` interface (インベントリ, 区画, リージョン, 初期設定…).
 
-"System language" is the default and follows the OS. An explicit saved
-choice takes precedence. Preferences shows the system match first among
-bundled languages, then common choices and the rest by language code. Each
-entry uses its native name and the exact catalogue code, such as `日本語 (ja)`. The English variants are grouped together and
-displayed as English (US), English (UK) and English (AU), retaining their
-internal catalogue codes `en`, `en-GB` and `en-AU`.
+For upstream builds, "System language" is the default and follows the OS. An
+explicit saved choice takes precedence. Preferences shows the system match
+first among bundled languages, then common choices and the rest by language
+code. Each entry uses its native name and the exact catalogue code, such as
+`日本語 (ja)`. The English variants are grouped together and displayed as
+English (US), English (UK) and English (AU), retaining their internal
+catalogue codes `en`, `en-GB` and `en-AU`.
 
 Regional variants prefer the exact catalogue and then try less specific
 codes (`es-MX` reads `es`). `zh-CN` and `zh-SG` can use `zh-Hans`, while `zh-TW`, `zh-HK` and
@@ -81,10 +85,9 @@ So:
   their translator catches up, never a translation that says something else.
   A rewording that keeps the meaning keeps its key.
 
-Put each catalogue's native name on a single `language-name = …` line so the
-menu can display it before the catalogue is loaded. The same `.ftl` files can
-be copied out of the source tree and imported through the language file
-picker.
+Put each catalogue's native name on a single `language-name = …` line so an
+upstream language menu can display it before the catalogue is loaded. Tasia
+does not expose that menu or the file picker.
 
 For a release, save the previous and current English catalogues and run
 the delta report for each community language. Do not run this report
@@ -335,39 +338,27 @@ the PR itself:
 cargo test --workspace --test catalogs --test user_catalog --test user_catalog_regional
 ```
 
-## Trying a translation without building
+## Upstream: trying a translation without building
 
-Preferences › Language and updates › "Use a language file (.ftl)" loads a
-catalogue file of your own instead of the list's language, without building
-the viewer: start from a copy of `en.ftl`, name it after its language (`de.ftl`,
-`pt-BR.ftl`, which gives the plural rules), translate, choose it with
-Browse… and start the viewer again. The file is read at startup only. The
-texts it lacks are shown in English, and the line under the button counts
-the texts it holds and the entries Fluent could not read. The file must be
-UTF-8 (Notepad's byte order mark is accepted). To add the language to the
-viewer for everyone, put the file in `crates/aurora-i18n/locales/` as
-described above.
+Tasia does not have a runtime translation path: its selection is fixed to
+English, and the former "Use a language file (.ftl)" preference and
+`--language` flag no longer select a catalogue. Upstream builds still load a
+user catalogue at startup: start from a copy of `en.ftl`, name it after its
+language (`de.ftl`, `pt-BR.ftl`, which gives the plural rules), translate,
+choose it in the upstream Preferences and start that viewer again. The file
+must be UTF-8 (Notepad's byte order mark is accepted). To carry a language in
+upstream builds, put the file in `crates/aurora-i18n/locales/` as described
+above.
 
-For an in-progress language, keep only translated messages in the file.
-After a viewer update, new messages absent from the file use the English
-text shipped with that build. Invalid Fluent entries are skipped. If a
-translated message cannot be formatted (for example, it still uses a
+For an in-progress upstream language, keep only translated messages in the
+file. After a viewer update, new messages absent from the file use the
+English text shipped with that build. Invalid Fluent entries are skipped. If
+a translated message cannot be formatted (for example, it still uses a
 variable removed from the call), the viewer tries English with the same
 arguments. If English also has no usable message, the key is displayed.
 When updating a catalogue, review existing translations against changes to
 the English text, since an older entry can still render after its meaning
 changes.
 
-To compare the languages without changing the preferences:
-
-```powershell
-$env:AURORA_DEMO = '1'
-$env:AURORA_DEMO_OPTIONS = '1'
-cargo run -p aurora-viewer -- --language en --title "Test langue-viewer"
-cargo run -p aurora-viewer -- --language fr --title "Test langue-viewer"
-cargo run -p aurora-viewer -- --language ja --title "Test langue-viewer"
-```
-
-Remove `--language` to check the saved choice and its change while the
-viewer is running. Screenshots use the variables described in
-[TESTING.md](TESTING.md).
+Tasia's own checks use English only; screenshots use the variables described
+in [TESTING.md](TESTING.md).

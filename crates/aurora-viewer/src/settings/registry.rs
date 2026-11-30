@@ -32,6 +32,10 @@ const HIDDEN: &[&str] = &[
     "log_legacy_layout",
     "chat_log_accounts",
     "chat_log_legacy_default",
+    // Tasia is English-only: the saved catalog choice is ignored and must
+    // not be available through Debug Settings either.
+    "language",
+    "custom_language",
     "custom_language_file",
     "window_fullscreen",
     "new_profile",
@@ -293,7 +297,6 @@ mod tests {
         assert!(list.iter().all(|e| !e.changed()));
         assert_eq!(entry_of(&Settings::default(), "show_huds").kind, Kind::Bool);
         assert_eq!(entry_of(&Settings::default(), "camera.fov").kind, Kind::Float);
-        assert_eq!(entry_of(&Settings::default(), "language").kind, Kind::Text);
     }
 
     #[test]
@@ -323,6 +326,8 @@ mod tests {
             "log_legacy_layout",
             "chat_log_accounts",
             "chat_log_legacy_default",
+            "language",
+            "custom_language",
             "custom_language_file",
             "settings_version",
             "gifs.giphy_key",

@@ -273,9 +273,6 @@ impl BugReportUi {
                 self.include_ui = frame == 700;
                 self.capture_option_changed(true);
             }
-            Ok("language") => {
-                aurora_i18n::select(if frame == 700 { "en" } else { "fr" }, None);
-            }
             _ => {}
         }
     }
