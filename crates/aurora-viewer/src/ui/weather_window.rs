@@ -57,6 +57,17 @@ pub struct WeatherActions {
     pub clean: bool,
     /// The snow lies everywhere as deep as a long snowfall leaves it.
     pub fill: bool,
+    /// The shared weather switch was flipped; `Some` is the new value.
+    pub shared_weather: Option<bool>,
+}
+
+/// What the window shows of the app-owned shared weather service. It owns no
+/// state: the app keeps the client and the last accepted profile.
+#[derive(Debug, Clone, Copy)]
+pub struct SharedWeatherUi<'a> {
+    pub available: bool,
+    pub enabled: bool,
+    pub status: &'a str,
 }
 
 /// The window, at `pos`: resized by its edges, its body laid out in its
@@ -76,11 +87,12 @@ pub fn floater<'a>(pos: egui::Pos2) -> widgets::Floater<'a> {
 /// the foot at the bottom (`widgets::above_footer`, the foot's height as it
 /// was drawn), the cards scrolling between them in as many columns as its
 /// width holds.
-pub fn body(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) -> WeatherActions {
+pub fn body(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, shared: SharedWeatherUi<'_>) -> WeatherActions {
     let before = w.clone();
     let mut actions = WeatherActions::default();
     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
     summary(ui, p, w);
+    shared_row(ui, p, shared, &mut actions);
     ui.add_space(4.0);
     let one_row = foot_in_one_row(ui, w);
     let (mut list, footer) = widgets::above_footer(ui);
@@ -98,6 +110,25 @@ pub fn body(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) -> WeatherA
         w.touched = true;
     }
     actions
+}
+
+/// The opt-in beside the summary: no credential and no saved setting is
+/// involved. On, the last accepted profile is drawn instead of the window's
+/// own values; the window keeps those values for when it is switched off.
+fn shared_row(ui: &mut egui::Ui, p: &Palette, shared: SharedWeatherUi<'_>, actions: &mut WeatherActions) {
+    if !shared.available {
+        return;
+    }
+    let mut on = shared.enabled;
+    ui.horizontal(|ui| {
+        let response = widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("ui-weather-shared"));
+        if response.on_hover_text(aurora_i18n::tr!("ui-weather-shared-tip")).changed() {
+            actions.shared_weather = Some(on);
+        }
+        if shared.enabled {
+            ui.label(RichText::new(shared.status).size(ENDS_SIZE).color(p.muted));
+        }
+    });
 }
 
 /// The cards, in the order they stack.
@@ -1488,7 +1519,16 @@ mod tests {
                 let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), Vec2::new(width, height));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 child.set_min_size(rect.size());
-                body(&mut child, &p, &mut w);
+                body(
+                    &mut child,
+                    &p,
+                    &mut w,
+                    SharedWeatherUi {
+                        available: false,
+                        enabled: false,
+                        status: "",
+                    },
+                );
                 taken = child.min_rect().width();
             },
         );
@@ -1575,9 +1615,18 @@ mod resize_tests {
                     ..Default::default()
                 },
                 |ui| {
-                    floater(egui::pos2(100.0, 80.0))
-                        .silent()
-                        .show(ui.ctx(), &p, &mut true, |ui| body(ui, &p, weather));
+                    floater(egui::pos2(100.0, 80.0)).silent().show(ui.ctx(), &p, &mut true, |ui| {
+                        body(
+                            ui,
+                            &p,
+                            weather,
+                            SharedWeatherUi {
+                                available: false,
+                                enabled: false,
+                                status: "",
+                            },
+                        )
+                    });
                 },
             );
             out.textures_delta.clear();

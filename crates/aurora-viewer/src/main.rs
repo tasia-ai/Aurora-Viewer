@@ -127,6 +127,7 @@ mod system_notify;
 mod tasia_feedback;
 mod tasia_gallery;
 mod tasia_public_config;
+mod tasia_shared_weather;
 mod text_validation;
 mod theme;
 mod tolerant;

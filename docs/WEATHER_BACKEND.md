@@ -1,8 +1,9 @@
 # Shared weather backend
 
-This document describes the Tasia-owned PHP backend for shared weather. The
-viewer integration is a later task: this backend publishes JSON documents and
-an admin page; no viewer code reads them yet.
+This document describes the Tasia-owned PHP backend for shared weather and
+the read-only viewer client in `tasia_shared_weather.rs`. The backend publishes
+JSON documents and an admin page; the viewer applies an accepted profile
+locally and never writes one back to the grid.
 
 This is an explicit, task-specific exception to the repository's rule against
 shared weather. The owner authorised it on 2026-11-30 (`yes its my decision we
@@ -150,6 +151,12 @@ Errors are generic: `400 invalid_query`, `405 method_not_allowed`, `503
 service_unavailable`. The public payload carries only the matching scope id
 and its grid slug, never a people list's members; responses are cacheable by
 URL but contain no authentication state.
+
+The viewer reads this route from `tasia_shared_weather.rs` with its current
+grid, agent, region, parcel and active group. Its "Shared weather" switch
+applies the returned profile to this viewer's Aurora Weather drawing only:
+the saved window settings, EEP sky/water/day cycles, inventory, object fields,
+names, chat and IM are left alone, and nothing is sent back to the grid.
 
 ## Admin API
 

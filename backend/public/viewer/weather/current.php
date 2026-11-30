@@ -3,7 +3,7 @@
  * Public read route for Tasia's shared weather backend.
  * Requires PHP 8.0+. No token, credential or user input is logged.
  *
- * The viewer integration is a later task; this route only publishes the
+ * The viewer reads this route with its current scope; it only publishes the
  * JSON documents kept in our own private data directory.
  */
 declare(strict_types=1);

@@ -120,6 +120,15 @@ pub struct EnvironmentUi {
     /// Its snow-fill button was pressed (taken by the app: the snow lies
     /// everywhere as deep as a long snowfall leaves it).
     pub weather_fill: bool,
+    /// The shared weather client exists (it is absent only if HTTPS could
+    /// not be initialised).
+    pub shared_weather_available: bool,
+    /// Whether the shared weather service is currently applying a profile.
+    pub shared_weather_enabled: bool,
+    /// Its last accepted profile and scope, or a waiting/failure label.
+    pub shared_weather_status: String,
+    /// The shared weather switch was flipped (taken by the app).
+    pub shared_weather_toggle: Option<bool>,
     catalog: SettingsCatalog,
     /// Inventory generation, sort and A–Z choice the lists were built
     /// from, and when.
@@ -240,10 +249,18 @@ impl EnvironmentUi {
         // left of the Environment window, which it opens beside
         let left = screen.right() - 750.0 - super::weather_window::WINDOW_SIZE.x;
         let pos = egui::pos2(left.max(screen.left() + 10.0), screen.top() + 90.0);
-        let actions = super::weather_window::floater(pos).show(ctx, p, open, |ui| super::weather_window::body(ui, p, weather));
+        let shared = super::weather_window::SharedWeatherUi {
+            available: self.shared_weather_available,
+            enabled: self.shared_weather_enabled,
+            status: &self.shared_weather_status,
+        };
+        let actions = super::weather_window::floater(pos).show(ctx, p, open, |ui| super::weather_window::body(ui, p, weather, shared));
         if let Some(actions) = actions {
             self.weather_clean |= actions.clean;
             self.weather_fill |= actions.fill;
+            if let Some(enabled) = actions.shared_weather {
+                self.shared_weather_toggle = Some(enabled);
+            }
         }
     }
 
