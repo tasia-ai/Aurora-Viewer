@@ -90,6 +90,17 @@ try {
     ok(isset($docs['profiles']['profiles']['clear']), 'a default clear profile exists');
     same('clear', $docs['assignments']['assignments']['default'], 'default assignment');
 
+    // An empty map is a JSON object, never []: a client that read [] would
+    // take an assignment scope, the profile map or the list map for a list.
+    $encoded = json_encode(tasia_weather_documents_for_json($docs));
+    ok(is_string($encoded) && str_contains($encoded, '"agent":{}'), 'an empty assignment scope stays an object');
+    ok(str_contains($encoded, '"lists":{}'), 'an empty list map stays an object');
+    ok(str_contains($encoded, '"profiles":{"clear"'), 'the profile map stays an object');
+    $stored = file_get_contents($dir . '/assignments.json');
+    ok(is_string($stored) && str_contains($stored, '"agent": {}'), 'the stored document keeps the object too');
+    $storedLists = file_get_contents($dir . '/lists.json');
+    ok(is_string($storedLists) && str_contains($storedLists, '"lists": {}'), 'the stored list map keeps the object too');
+
     // The settings shape rejects unknown fields and out-of-slider values.
     $settings = tasia_weather_default_settings();
     $bad = $settings;

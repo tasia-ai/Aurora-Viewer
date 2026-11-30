@@ -126,6 +126,11 @@
     line.classList.toggle('bad', Boolean(bad));
   }
   function clone(value) { return JSON.parse(JSON.stringify(value)); }
+  // An empty map may arrive as [] from an older store (PHP's empty array);
+  // assigning into it then loses the entry when the document is saved.
+  function mapOf(value) {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  }
   function idOk(value) { return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(value || ''); }
   function gridOk(value) { return /^[a-z0-9][a-z0-9._-]{0,126}$/.test(value || ''); }
   function uuidOk(value) { return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test((value || '').toLowerCase()); }
@@ -257,9 +262,14 @@
 
   async function reload() {
     const data = await api('admin.php?action=load');
-    state.profiles = data.documents.profiles.profiles;
-    state.assignments = data.documents.assignments.assignments;
-    state.lists = data.documents.lists.lists;
+    const documents = data.documents || {};
+    state.profiles = mapOf((documents.profiles || {}).profiles);
+    const assignments = mapOf((documents.assignments || {}).assignments);
+    for (const scope of ['agent', 'people', 'group', 'parcel', 'region', 'grid']) {
+      assignments[scope] = mapOf(assignments[scope]);
+    }
+    state.assignments = assignments;
+    state.lists = mapOf((documents.lists || {}).lists);
     renderProfiles();
     renderAssignments();
     renderLists();
@@ -325,6 +335,7 @@
       state.assignments.grid = state.assignments.grid || {};
       state.assignments.grid[grid] = profile;
     } else {
+      state.assignments[scope] = mapOf(state.assignments[scope]);
       const raw = $('assignKey').value.trim();
       if (scope === 'people' && !idOk(raw.toLowerCase())) return note('People scopes need a list id.', true);
       if (scope === 'parcel' && !parcelOk(raw)) return note('Parcel keys need <region uuid>:<local-id>.', true);

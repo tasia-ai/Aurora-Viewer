@@ -68,6 +68,11 @@ proxy address lets every client behind it write.
 Gateway rate limits apply to every route. No route uses CORS, and no route
 logs a submitted identifier, path, address or document.
 
+A `GET /viewer/weather/admin.php?action=load` that answers `200` to an
+anonymous client means the gateway is not protecting the admin paths: anyone
+could then save or delete documents. Check it after every deployment and put
+the route behind the gateway (or the optional address check) before using it.
+
 ## Files
 
 | File | Source of truth for |
@@ -83,7 +88,11 @@ as `agni`, `aditi` or the viewer's login host. Every non-default assignment is
 keyed by grid: `agent`, `group` and `region` use `<grid>:<uuid>`, `people` uses
 `<grid>:<list id>`, `parcel` uses `<grid>:<region uuid>:<local parcel id>`, and
 `grid` uses the grid slug itself. The same region UUID on another grid is
-therefore a different assignment. Profiles, lists and assignments are all
+therefore a different assignment. The profile map, the list map and each
+assignment scope are JSON objects, written `{}` when empty (PHP's empty array
+would otherwise encode as `[]` and a client would read a map as a list); the
+admin panel also accepts a `[]` left by an older store. Profiles, lists and
+assignments are all
 validated before a save: an unknown profile, an unknown member list, a
 duplicate member, a malformed UUID or grid slug, or a value outside the
 viewer's slider range refuses the whole save. Schema 2 replaced the earlier
