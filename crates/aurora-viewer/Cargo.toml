@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "tasia-viewer"
+path = "src/main.rs"
+
 [dependencies]
 # Clipboard image import is available on every desktop platform.
 arboard = { version = "3.6.1", default-features = false, features = ["image-data", "wayland-data-control"] }

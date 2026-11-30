@@ -2,7 +2,7 @@
 //! window title ("Tasia Viewer <version> (Dev)"): cargo only exposes `debug` /
 //! `release` (PROFILE), while the profile's target directory names the
 //! custom ones (`debugging`, `ci`). On Windows it also embeds the resources
-//! of aurora-viewer.exe: its icon and its version block.
+//! of tasia-viewer.exe: its icon and its version block.
 
 use std::path::Path;
 
@@ -30,7 +30,7 @@ fn main() {
         // executable exports nothing on its own
         if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
             for symbol in ["NvOptimusEnablement", "AmdPowerXpressRequestHighPerformance"] {
-                println!("cargo:rustc-link-arg-bin=aurora-viewer=/EXPORT:{symbol},DATA");
+                println!("cargo:rustc-link-arg-bin=tasia-viewer=/EXPORT:{symbol},DATA");
             }
         }
     }
@@ -90,13 +90,13 @@ fn windows_resources() {
     res.set_icon(&icon.to_string_lossy())
         .set("ProductName", "Tasia Viewer")
         .set("FileDescription", "Tasia Viewer")
-        .set("OriginalFilename", "aurora-viewer.exe")
+        .set("OriginalFilename", "tasia-viewer.exe")
         .set("ProductVersion", &display)
         .set("FileVersion", &display)
         .set_version_info(winresource::VersionInfo::PRODUCTVERSION, packed)
         .set_version_info(winresource::VersionInfo::FILEVERSION, packed);
     // the viewer only: the test binaries of this crate need no resources
-    if let Err(error) = res.compile_for("aurora-viewer") {
-        panic!("Cannot embed the icon and version of aurora-viewer.exe (rc.exe of the Windows SDK): {error}");
+    if let Err(error) = res.compile_for("tasia-viewer") {
+        panic!("Cannot embed the icon and version of tasia-viewer.exe (rc.exe of the Windows SDK): {error}");
     }
 }
