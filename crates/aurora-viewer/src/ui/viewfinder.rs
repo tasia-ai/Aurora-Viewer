@@ -423,7 +423,8 @@ fn next_time(time: Option<u8>) -> Option<u8> {
 }
 
 /// The next size of the destination: the disk's resolutions (the typed
-/// one stays in the drawer), the inventory's textures, the profile's.
+/// one stays in the drawer), the inventory's textures, the profile's or the
+/// web destinations'.
 fn next_size(s: &mut Settings, destination: Destination, pano: bool) {
     if pano {
         // a panorama's disk size is its quality; the inventory's is fixed
@@ -455,15 +456,10 @@ fn next_size(s: &mut Settings, destination: Destination, pano: bool) {
             let i = all.iter().position(|r| *r == s.postcard_size).unwrap_or(0);
             s.postcard_size = all[(i + 1) % all.len()];
         }
-        Destination::TasiaFeed => {
-            let all = crate::snapshot::profile::ProfileSize::ALL;
-            let i = all.iter().position(|r| *r == s.profile_size).unwrap_or(0);
-            s.profile_size = all[(i + 1) % all.len()];
-        }
-        Destination::Flickr | Destination::Endpoint => {
-            let all = crate::snapshot::profile::ProfileSize::ALL;
-            let i = all.iter().position(|r| *r == s.profile_size).unwrap_or(0);
-            s.profile_size = all[(i + 1) % all.len()];
+        Destination::TasiaFeed | Destination::Flickr | Destination::Endpoint => {
+            let all = crate::snapshot::profile::ProfileSize::WEB;
+            let i = all.iter().position(|r| *r == s.web_size).unwrap_or(0);
+            s.web_size = all[(i + 1) % all.len()];
         }
     }
 }
@@ -704,6 +700,7 @@ impl Viewfinder {
                 || s.resolution != before.resolution
                 || s.inventory_size != before.inventory_size
                 || s.profile_size != before.profile_size
+                || s.web_size != before.web_size
                 || s.dof != before.dof
                 || s.huds != before.huds
                 || s.looks != before.looks

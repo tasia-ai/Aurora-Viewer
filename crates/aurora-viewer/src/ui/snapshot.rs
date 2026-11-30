@@ -945,16 +945,20 @@ impl SnapshotUi {
             }
         });
         section(ui, p, "dimensions", aurora_i18n::tr!("photo-section-resolution"));
-        match (&view.email, &view.inventory, &view.profile) {
-            (Some(mail), _, _) => long_sides(ui, p, &mut s.postcard_size, mail.size),
-            (None, _, Some(prof)) => long_sides(ui, p, &mut s.profile_size, prof.size),
-            (None, Some(_), None) if self.pano => {
+        // a web destination (TasiaFeed, Flickr, the user's endpoint) has its
+        // own sizes, the ones its upload is made at
+        let web = view.tasia_feed.is_some() || view.flickr.is_some() || view.endpoint.is_some();
+        match (&view.email, &view.inventory, &view.profile, web) {
+            (Some(mail), _, _, _) => long_sides(ui, p, &mut s.postcard_size, mail.size, &ProfileSize::ALL),
+            (None, _, Some(prof), _) => long_sides(ui, p, &mut s.profile_size, prof.size, &ProfileSize::ALL),
+            (None, _, None, true) => long_sides(ui, p, &mut s.web_size, view.photo, &ProfileSize::WEB),
+            (None, Some(_), None, false) if self.pano => {
                 let (w, h) = crate::snapshot::capture_360::INVENTORY_OUTPUT;
                 ui.label(RichText::new(aurora_i18n::tr!("photo-360-inventory-size", width = w, height = h)).color(p.ink));
             }
-            (None, Some(inv), None) => texture_sizes(ui, p, s, inv),
-            (None, None, None) if self.pano => pano_qualities(ui, p, s),
-            (None, None, None) => resolutions(ui, p, s, view),
+            (None, Some(inv), None, false) => texture_sizes(ui, p, s, inv),
+            (None, None, None, false) if self.pano => pano_qualities(ui, p, s),
+            (None, None, None, false) => resolutions(ui, p, s, view),
         }
         // the photo quality lowered for the video memory (the switch is
         // further down, often out of sight): with how the photo is drawn
@@ -2117,10 +2121,10 @@ fn strip_aperture(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof) 
 
 /// The profile feed's and the postcard's sizes (panel_snapshot_profile.xml's
 /// and panel_snapshot_postcard.xml's combos): long sides, or the window.
-fn long_sides(ui: &mut egui::Ui, p: &Palette, current: &mut ProfileSize, shown: (u32, u32)) {
+fn long_sides(ui: &mut egui::Ui, p: &Palette, current: &mut ProfileSize, shown: (u32, u32), all: &[ProfileSize]) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        for size in ProfileSize::ALL {
+        for &size in all {
             let label = match size.side() {
                 Some(side) => side.to_string(),
                 None => aurora_i18n::tr!("photo-resolution-window").to_string(),
@@ -2165,6 +2169,7 @@ fn changed(s: &Settings, before: &Settings, out: &mut Vec<Action>) {
             || s.custom != before.custom
             || s.inventory_size != before.inventory_size
             || s.profile_size != before.profile_size
+            || s.web_size != before.web_size
             || s.dof != before.dof
             || s.interface != before.interface
             || s.huds != before.huds
@@ -2279,6 +2284,10 @@ fn preview(ui: &mut egui::Ui, p: &Palette, s: &Settings, view: &View) -> bool {
         (None, _, Some(prof), _) => format!("{} × {} · PNG", prof.size.0, prof.size.1),
         (None, Some(inv), None, _) => aurora_i18n::tr!("photo-texture-size", width = inv.texture.0, height = inv.texture.1).to_string(),
         (None, None, None, Some(feed)) => format!("{} × {} · JPEG", feed.size.0, feed.size.1),
+        // Flickr and the user's endpoint upload a JPEG too, at the web size.
+        (None, None, None, None) if view.flickr.is_some() || view.endpoint.is_some() => {
+            format!("{} × {} · JPEG", view.photo.0, view.photo.1)
+        }
         (None, None, None, None) => format!("{} × {} · {}", view.photo.0, view.photo.1, s.format.label()),
     };
     let galley = ui.painter().layout_no_wrap(badge, egui::FontId::proportional(11.0), p.ink);
