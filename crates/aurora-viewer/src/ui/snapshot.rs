@@ -949,9 +949,9 @@ impl SnapshotUi {
         // own sizes, the ones its upload is made at
         let web = view.tasia_feed.is_some() || view.flickr.is_some() || view.endpoint.is_some();
         match (&view.email, &view.inventory, &view.profile, web) {
-            (Some(mail), _, _, _) => long_sides(ui, p, &mut s.postcard_size, mail.size, &ProfileSize::ALL),
-            (None, _, Some(prof), _) => long_sides(ui, p, &mut s.profile_size, prof.size, &ProfileSize::ALL),
-            (None, _, None, true) => long_sides(ui, p, &mut s.web_size, view.photo, &ProfileSize::WEB),
+            (Some(mail), _, _, _) => long_sides(ui, p, &mut s.postcard_size, &mut s.postcard_custom, mail.size, &ProfileSize::ALL),
+            (None, _, Some(prof), _) => long_sides(ui, p, &mut s.profile_size, &mut s.profile_custom, prof.size, &ProfileSize::ALL),
+            (None, _, None, true) => long_sides(ui, p, &mut s.web_size, &mut s.web_custom, view.photo, &ProfileSize::WEB),
             (None, Some(_), None, false) if self.pano => {
                 let (w, h) = crate::snapshot::capture_360::INVENTORY_OUTPUT;
                 ui.label(RichText::new(aurora_i18n::tr!("photo-360-inventory-size", width = w, height = h)).color(p.ink));
@@ -2120,20 +2120,38 @@ fn strip_aperture(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof) 
 }
 
 /// The profile feed's and the postcard's sizes (panel_snapshot_profile.xml's
-/// and panel_snapshot_postcard.xml's combos): long sides, or the window.
-fn long_sides(ui: &mut egui::Ui, p: &Palette, current: &mut ProfileSize, shown: (u32, u32), all: &[ProfileSize]) {
+/// and panel_snapshot_postcard.xml's combos): long sides, a typed size, or
+/// the window.
+fn long_sides(ui: &mut egui::Ui, p: &Palette, current: &mut ProfileSize, custom: &mut [u32; 2], shown: (u32, u32), all: &[ProfileSize]) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         for &size in all {
-            let label = match size.side() {
-                Some(side) => side.to_string(),
-                None => aurora_i18n::tr!("photo-resolution-window").to_string(),
+            let (label, sub): (String, Option<String>) = match size {
+                ProfileSize::Custom => (aurora_i18n::tr!("photo-resolution-custom").to_string(), None),
+                ProfileSize::Window => (aurora_i18n::tr!("photo-resolution-window").to_string(), None),
+                // "4K" over "3840", as the disk photo's chips; the Legacy
+                // Viewer's own sizes stay the numbers they are.
+                _ => match (size.short(), size.side()) {
+                    (Some(short), side) => (short.to_string(), side.map(|s| s.to_string())),
+                    (None, side) => (side.map(|s| s.to_string()).unwrap_or_default(), None),
+                },
             };
-            if chip(ui, p, &label, None, *current == size, true).clicked() {
+            if chip(ui, p, &label, sub.as_deref(), *current == size, true).clicked() {
+                if size == ProfileSize::Custom && *current != ProfileSize::Custom {
+                    // the typed size starts from the photo of the moment
+                    *custom = [shown.0, shown.1];
+                }
                 *current = size;
             }
         }
     });
+    if *current == ProfileSize::Custom {
+        ui.horizontal(|ui| {
+            let range = crate::snapshot::MIN_SIDE..=crate::snapshot::MAX_SIDE;
+            ui.add(egui::DragValue::new(&mut custom[0]).range(range.clone()).speed(4.0));
+            ui.add(egui::DragValue::new(&mut custom[1]).range(range).speed(4.0));
+        });
+    }
     let (w, h) = shown;
     ui.label(RichText::new(aurora_i18n::tr!("photo-size", width = w, height = h)).color(p.ink));
 }
@@ -2169,7 +2187,11 @@ fn changed(s: &Settings, before: &Settings, out: &mut Vec<Action>) {
             || s.custom != before.custom
             || s.inventory_size != before.inventory_size
             || s.profile_size != before.profile_size
+            || s.profile_custom != before.profile_custom
             || s.web_size != before.web_size
+            || s.web_custom != before.web_custom
+            || s.postcard_size != before.postcard_size
+            || s.postcard_custom != before.postcard_custom
             || s.dof != before.dof
             || s.interface != before.interface
             || s.huds != before.huds

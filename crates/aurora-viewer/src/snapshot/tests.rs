@@ -672,10 +672,25 @@ fn profile_posts_escape_their_caption_like_lluri() {
 #[test]
 fn profile_photos_take_firestorms_sizes() {
     use profile::{ProfileSize, capture_size};
-    assert_eq!(capture_size(Aspect::R4x3, ProfileSize::S640, (1600, 900)), (640, 480));
-    assert_eq!(capture_size(Aspect::R4x3, ProfileSize::S1024, (1600, 900)), (1024, 768));
-    assert_eq!(capture_size(Aspect::Window, ProfileSize::S800, (1600, 900)), (800, 450));
-    assert_eq!(capture_size(Aspect::Window, ProfileSize::Window, (1600, 900)), (1600, 900));
+    let typed = [1920, 1080];
+    assert_eq!(capture_size(Aspect::R4x3, ProfileSize::S640, typed, (1600, 900)), (640, 480));
+    assert_eq!(capture_size(Aspect::R4x3, ProfileSize::S1024, typed, (1600, 900)), (1024, 768));
+    assert_eq!(capture_size(Aspect::Window, ProfileSize::S800, typed, (1600, 900)), (800, 450));
+    assert_eq!(capture_size(Aspect::Window, ProfileSize::Window, typed, (1600, 900)), (1600, 900));
+    // the disk photo's larger presets and a typed size go past the Legacy
+    // Viewer's combos, which end at 1600
+    assert_eq!(capture_size(Aspect::R16x9, ProfileSize::Uhd, typed, (1600, 900)), (3840, 2160));
+    assert_eq!(capture_size(Aspect::R4x3, ProfileSize::K8, typed, (1600, 900)), (7680, 5760));
+    assert_eq!(
+        capture_size(Aspect::R16x9, ProfileSize::Custom, [3840, 2160], (1600, 900)),
+        (3840, 2160)
+    );
+    // a typed size is used as entered, made even and inside the bounds
+    assert_eq!(
+        capture_size(Aspect::R16x9, ProfileSize::Custom, [4001, 4001], (1600, 900)),
+        (4000, 4000)
+    );
+    assert_eq!(capture_size(Aspect::R16x9, ProfileSize::Custom, [8, 8], (1600, 900)), (32, 32));
 }
 
 /// The web destinations keep their own size, larger than the profile's by
@@ -687,14 +702,27 @@ fn web_photos_take_firestorms_flickr_sizes() {
     let s = Settings::default();
     assert_eq!(s.profile_size, ProfileSize::S640);
     assert_eq!(s.web_size, ProfileSize::S1024);
-    assert_eq!(capture_size(Aspect::R4x3, s.web_size, (1600, 900)), (1024, 768));
-    assert_eq!(capture_size(Aspect::R16x9, ProfileSize::S1600, (1600, 900)), (1600, 900));
-    assert_eq!(capture_size(Aspect::Window, ProfileSize::Window, (1600, 900)), (1600, 900));
-    // the profile's own combo keeps its four entries; the web one has more
-    assert_eq!(ProfileSize::ALL.len(), 4);
-    assert_eq!(ProfileSize::WEB.len(), 7);
+    assert_eq!(capture_size(Aspect::R4x3, s.web_size, s.custom, (1600, 900)), (1024, 768));
+    assert_eq!(capture_size(Aspect::R16x9, ProfileSize::S1600, s.custom, (1600, 900)), (1600, 900));
+    assert_eq!(
+        capture_size(Aspect::Window, ProfileSize::Window, s.custom, (1600, 900)),
+        (1600, 900)
+    );
+    // 4K is a preset of every photo, not only of the disk's
+    assert_eq!(capture_size(Aspect::R16x9, ProfileSize::Uhd, s.custom, (1600, 900)), (3840, 2160));
+    // the profile's combo keeps the Legacy Viewer's sizes first; the web one
+    // has more, and both end with the typed size and the window
+    assert_eq!(ProfileSize::ALL.len(), 10);
+    assert_eq!(ProfileSize::WEB.len(), 13);
+    assert!(ProfileSize::ALL.starts_with(&[ProfileSize::S640, ProfileSize::S800, ProfileSize::S1024]));
+    assert!(ProfileSize::WEB.starts_with(&[ProfileSize::S320, ProfileSize::S640, ProfileSize::S800, ProfileSize::S1024]));
+    assert_eq!(ProfileSize::ALL.last(), Some(&ProfileSize::Window));
+    assert_eq!(ProfileSize::WEB[ProfileSize::WEB.len() - 2], ProfileSize::Custom);
     assert!(ProfileSize::WEB.contains(&ProfileSize::S320));
     assert!(ProfileSize::WEB.contains(&ProfileSize::S1600));
+    assert!(ProfileSize::WEB.contains(&ProfileSize::Uhd));
+    assert_eq!(ProfileSize::Uhd.short(), Some("4K"));
+    assert_eq!(ProfileSize::S1024.short(), None);
 }
 
 #[test]

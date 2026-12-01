@@ -26,10 +26,14 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// take more (FSLastSnapshotToFlickrResolution: 320x240 to 1600x1200, or
 /// the window), still as long sides with the chosen proportions.
 ///
-/// Difference from the Legacy Viewer: its Flickr panel forces 4:3 on a
-/// preset resolution (LLFlickrPhotoPanel::checkAspectRatio, keep_aspect
-/// false); Aurora keeps the photo's proportions as the profile and the
-/// postcard do, and the chosen size is the long side.
+/// Difference from the Legacy Viewer: its combos stop at 1600 (plus a
+/// Custom entry) and its Flickr panel forces 4:3 on a preset
+/// (LLFlickrPhotoPanel::checkAspectRatio, keep_aspect false). Aurora keeps
+/// the photo's proportions with the chosen size as the long side, and it
+/// offers the disk photo's larger presets and a typed size too: the same
+/// viewer already captures at HD, QHD, 4K, 5K and 8K
+/// (panel_snapshot.xml's resolution combo), so capping a web upload at 1600
+/// would be an arbitrary limit rather than a rule of the grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProfileSize {
     S320,
@@ -38,24 +42,52 @@ pub enum ProfileSize {
     S1024,
     S1280,
     S1600,
+    Hd,
+    Qhd,
+    Uhd,
+    K5,
+    K8,
+    /// The typed size (`Settings::profile_custom`, `web_custom` or
+    /// `postcard_custom`), both sides as entered.
+    Custom,
+    /// The window's size.
     Window,
 }
 
 impl ProfileSize {
-    /// The profile and the postcard (panel_snapshot_profile.xml and
-    /// panel_snapshot_postcard.xml).
-    pub const ALL: [ProfileSize; 4] = [ProfileSize::S640, ProfileSize::S800, ProfileSize::S1024, ProfileSize::Window];
-    /// The web destinations (FSLastSnapshotToFlickrResolution's combo).
-    pub const WEB: [ProfileSize; 7] = [
+    /// The profile and the postcard: the Legacy Viewer's three sizes, then
+    /// the disk photo's larger ones, a typed size and the window.
+    pub const ALL: [ProfileSize; 10] = [
+        ProfileSize::S640,
+        ProfileSize::S800,
+        ProfileSize::S1024,
+        ProfileSize::Hd,
+        ProfileSize::Qhd,
+        ProfileSize::Uhd,
+        ProfileSize::K5,
+        ProfileSize::K8,
+        ProfileSize::Custom,
+        ProfileSize::Window,
+    ];
+    /// The web destinations (FSLastSnapshotToFlickrResolution's combo, then
+    /// the same larger ones as `ALL`).
+    pub const WEB: [ProfileSize; 13] = [
         ProfileSize::S320,
         ProfileSize::S640,
         ProfileSize::S800,
         ProfileSize::S1024,
         ProfileSize::S1280,
         ProfileSize::S1600,
+        ProfileSize::Hd,
+        ProfileSize::Qhd,
+        ProfileSize::Uhd,
+        ProfileSize::K5,
+        ProfileSize::K8,
+        ProfileSize::Custom,
         ProfileSize::Window,
     ];
 
+    /// The long side of a preset; None for the window and the typed size.
     pub fn side(self) -> Option<u32> {
         match self {
             ProfileSize::S320 => Some(320),
@@ -64,17 +96,43 @@ impl ProfileSize {
             ProfileSize::S1024 => Some(1024),
             ProfileSize::S1280 => Some(1280),
             ProfileSize::S1600 => Some(1600),
-            ProfileSize::Window => None,
+            ProfileSize::Hd => Some(1920),
+            ProfileSize::Qhd => Some(2560),
+            ProfileSize::Uhd => Some(3840),
+            ProfileSize::K5 => Some(5120),
+            ProfileSize::K8 => Some(super::MAX_SIDE),
+            ProfileSize::Custom | ProfileSize::Window => None,
+        }
+    }
+
+    /// "HD", "4K"… for the presets the disk photo names that way; the
+    /// Legacy Viewer's own numbers stay numbers.
+    pub fn short(self) -> Option<&'static str> {
+        match self {
+            ProfileSize::Hd => Some("HD"),
+            ProfileSize::Qhd => Some("QHD"),
+            ProfileSize::Uhd => Some("4K"),
+            ProfileSize::K5 => Some("5K"),
+            ProfileSize::K8 => Some("8K"),
+            _ => None,
         }
     }
 }
 
 /// The size of a photo for the profile: the preset as its long side with
-/// the proportions, or the window's size.
-pub fn capture_size(aspect: Aspect, size: ProfileSize, window: (u32, u32)) -> (u32, u32) {
-    match size.side() {
-        Some(long) => super::photo_size(aspect, super::Resolution::Custom, sides(aspect, long, window), window),
-        None => super::photo_size(aspect, super::Resolution::Window, [0, 0], window),
+/// the proportions, the typed size (`Settings::profile_custom` and its
+/// siblings), or the window's size.
+pub fn capture_size(aspect: Aspect, size: ProfileSize, custom: [u32; 2], window: (u32, u32)) -> (u32, u32) {
+    match size {
+        ProfileSize::Window => super::photo_size(aspect, super::Resolution::Window, [0, 0], window),
+        // Typed: both sides as they were entered (clamped, made even),
+        // whatever the proportions, like the disk photo's Custom without
+        // "Constrain proportions".
+        ProfileSize::Custom => super::photo_size(aspect, super::Resolution::Custom, custom, window),
+        _ => {
+            let long = size.side().unwrap_or(super::MAX_SIDE);
+            super::photo_size(aspect, super::Resolution::Custom, sides(aspect, long, window), window)
+        }
     }
 }
 
