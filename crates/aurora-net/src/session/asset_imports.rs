@@ -409,17 +409,19 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         let owner = self.agent_id();
         if upload.kind != Kind::Material {
-            let caps = self.main_cap("NewFileAgentInventory").zip(self.main_cap("FetchInventory2"));
-            if self.main_cap("NewFileAgentInventory").is_none() {
+            // The capability upload reads its item back through FetchInventory2
+            // (LLViewerAssetUpload::AssetInventoryUploadCoproc). A grid that
+            // offers the upload capability alone (an older OpenSim) gets the
+            // circuit upload instead, which confirms the item from
+            // CreateInventoryItem without that read-back.
+            let cap = self.main_cap("NewFileAgentInventory");
+            let fetch = self.main_cap("FetchInventory2");
+            let Some((cap, fetch)) = cap.zip(fetch) else {
                 self.legacy_import(request, upload);
                 return;
-            }
+            };
             tokio::spawn(async move {
-                let result = if let Some((cap, fetch)) = caps {
-                    crate::inventory::upload::upload(&http, &cap, &fetch, owner, upload).await
-                } else {
-                    Err(Error::Unavailable)
-                };
+                let result = crate::inventory::upload::upload(&http, &cap, &fetch, owner, upload).await;
                 let _ = events.send(NetEvent::AssetUploaded { request, result });
             });
             return;

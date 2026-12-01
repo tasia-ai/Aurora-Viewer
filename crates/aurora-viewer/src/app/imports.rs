@@ -34,12 +34,14 @@ impl App {
 
     /// The upload prices: the grid's, or the demo server's.
     fn import_prices(&self) -> Prices {
-        let prices = if self.demo {
-            self.imports.demo_prices()
-        } else {
-            self.world.login.as_ref().map(|l| Prices::from_login(&l.raw)).unwrap_or_default()
-        };
-        prices.with_fallback(self.world.upload_cost)
+        if self.demo {
+            return self.imports.demo_prices().with_fallback(self.world.upload_cost);
+        }
+        self.world
+            .login
+            .as_ref()
+            .map(|l| Prices::from_login(&l.raw).for_grid(self.world.upload_cost))
+            .unwrap_or_default()
     }
 
     pub(super) fn show_imports(&mut self, ctx: &egui::Context, palette: &Palette) {

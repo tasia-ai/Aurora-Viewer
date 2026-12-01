@@ -68,6 +68,22 @@ impl Prices {
         self.animation = self.animation.or(cost);
         self
     }
+    /// The prices of a logged-in grid: those it quotes, the economy's single
+    /// upload price, or zero. A grid that quotes none (an OpenSim grid with
+    /// its economy off sends neither `account_level_benefits` nor
+    /// EconomyData) still accepts uploads: the Legacy Viewer's benefits are
+    /// then zero, it sends the upload with a zero expected cost, and the
+    /// server's own `upload_price` confirms or raises the charge afterwards.
+    /// Keeping an unquoted grid "pending" would only disable its uploads.
+    /// Never call before login, where an unknown price must stay unknown.
+    pub fn for_grid(mut self, upload_cost: Option<i32>) -> Self {
+        self = self.with_fallback(upload_cost);
+        self.texture = self.texture.or(Some(0));
+        self.large_texture = self.large_texture.or(self.texture);
+        self.sound = self.sound.or(Some(0));
+        self.animation = self.animation.or(Some(0));
+        self
+    }
     pub fn from_login(raw: &Llsd) -> Self {
         let benefits = &raw["account_level_benefits"];
         let price = |key| match &benefits[key] {
@@ -389,6 +405,31 @@ mod tests {
         // a photo costs what a texture of its size does
         assert_eq!(prices.cost(Kind::Snapshot, (1024, 1024)), Some(10));
         assert_eq!(prices.cost(Kind::Snapshot, (2048, 1024)), Some(40));
+    }
+    #[test]
+    fn a_grid_that_quotes_no_price_uploads_with_a_zero_expected_cost() {
+        // An OpenSim grid with its economy off: the login carries no benefits
+        // and no EconomyData reaches the viewer. Its uploads are still accepted
+        // by NewFileAgentInventory, so an unknown price must not block them.
+        let prices = Prices::default().for_grid(None);
+        assert_eq!(prices.cost(Kind::Texture, (1024, 1024)), Some(0));
+        assert_eq!(prices.cost(Kind::Texture, (2048, 2048)), Some(0));
+        assert_eq!(prices.cost(Kind::Snapshot, (2048, 1024)), Some(0));
+        assert_eq!(prices.cost(Kind::Sound, (0, 0)), Some(0));
+        assert_eq!(prices.cost(Kind::Animation, (0, 0)), Some(0));
+        // A mesh keeps its own quote, and a quoted price is not overwritten.
+        assert_eq!(prices.cost(Kind::Mesh, (0, 0)), None);
+        let quoted = Prices {
+            sound: Some(3),
+            ..Default::default()
+        }
+        .for_grid(None);
+        assert_eq!(quoted.cost(Kind::Sound, (0, 0)), Some(3));
+        assert_eq!(quoted.cost(Kind::Texture, (1024, 1024)), Some(0));
+        // The economy's single price fills what the benefits do not.
+        assert_eq!(Prices::default().for_grid(Some(7)).cost(Kind::Animation, (0, 0)), Some(7));
+        // Before login the price stays unknown: no free upload is promised.
+        assert_eq!(Prices::default().cost(Kind::Texture, (1024, 1024)), None);
     }
 }
 

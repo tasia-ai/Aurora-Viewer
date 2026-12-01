@@ -338,11 +338,14 @@ pub fn show(
     imports.sync_destinations(prefs, world, inventory_prefs);
     imports.reconcile_active();
     let prices = if imports.demo_started {
-        imports.demo_prices()
+        imports.demo_prices().with_fallback(world.upload_cost)
     } else {
-        world.login.as_ref().map(|login| Prices::from_login(&login.raw)).unwrap_or_default()
+        world
+            .login
+            .as_ref()
+            .map(|login| Prices::from_login(&login.raw).for_grid(world.upload_cost))
+            .unwrap_or_default()
     };
-    let prices = prices.with_fallback(world.upload_cost);
     launcher::show(ctx, imports);
     inspector::show(ctx, p, imports, prefs, world, inventory_prefs, &prices, &mut actions);
     for choice in windows::TYPES {
