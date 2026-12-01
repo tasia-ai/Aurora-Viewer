@@ -222,7 +222,10 @@ impl Guide {
 pub struct Settings {
     pub aspect: Aspect,
     pub resolution: Resolution,
-    /// Typed size (Custom).
+    /// Typed size (Custom) of the disk photo; each destination has its own
+    /// under the same name (`profile_custom`, `web_custom`,
+    /// `postcard_custom`), as the Legacy Viewer keeps its width and height
+    /// settings apart per destination.
     pub custom: [u32; 2],
     /// "Constrain proportions": the typed size keeps the chosen aspect.
     pub keep_ratio: bool,
@@ -263,10 +266,16 @@ pub struct Settings {
     pub inventory_size: inventory::TextureSize,
     /// Size of a photo for the profile feed (LastSnapshotToProfileResolution).
     pub profile_size: profile::ProfileSize,
+    /// Typed size of a profile photo (Custom): its own pair, as the Legacy
+    /// Viewer keeps LastSnapshotToProfileWidth / Height apart from the disk
+    /// photo's, so that typing one does not change the other.
+    pub profile_custom: [u32; 2],
     /// Size of a photo for a web destination: TasiaFeed, Flickr and the
     /// user's own endpoint (FSLastSnapshotToFlickrResolution: 1024 by
     /// default, larger than the profile's).
     pub web_size: profile::ProfileSize,
+    /// Typed size of a web upload (Custom).
+    pub web_custom: [u32; 2],
     /// The place in the profile post (SnapshotToProfileIncludeLocation).
     pub profile_location: bool,
     /// The user's own upload endpoint, without its secret (the form's values
@@ -274,6 +283,8 @@ pub struct Settings {
     pub endpoint: social_upload::EndpointPrefs,
     /// Size of a postcard (LastSnapshotToEmailResolution: 800 × 600).
     pub postcard_size: profile::ProfileSize,
+    /// Typed size of a postcard (Custom).
+    pub postcard_custom: [u32; 2],
     /// The window's depth of field (the Preferences' own is left alone).
     pub dof: crate::dof::PhotoDof,
     /// "Photo quality": the graphics raised while the window is open
@@ -338,10 +349,13 @@ impl Default for Settings {
             sound: true,
             inventory_size: inventory::TextureSize::S512,
             profile_size: profile::ProfileSize::S640,
+            profile_custom: [640, 480],
             web_size: profile::ProfileSize::S1024,
+            web_custom: [1024, 768],
             profile_location: true,
             endpoint: Default::default(),
             postcard_size: profile::ProfileSize::S800,
+            postcard_custom: [800, 600],
             dof: Default::default(),
             quality: false,
             quality_warned: false,

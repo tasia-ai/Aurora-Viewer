@@ -1038,11 +1038,13 @@ impl App {
         match destination {
             Destination::Disk => s.size(window),
             Destination::Inventory => inventory::capture_size(s.aspect, s.inventory_size, window),
-            Destination::Profile => profile::capture_size(s.aspect, s.profile_size, window),
-            Destination::Email => profile::capture_size(s.aspect, s.postcard_size, window),
+            Destination::Profile => profile::capture_size(s.aspect, s.profile_size, s.profile_custom, window),
+            Destination::Email => profile::capture_size(s.aspect, s.postcard_size, s.postcard_custom, window),
             // Web uploads: a JPEG at the web destinations' own size, larger
             // than the profile's by default (FSLastSnapshotToFlickrResolution).
-            Destination::TasiaFeed | Destination::Flickr | Destination::Endpoint => profile::capture_size(s.aspect, s.web_size, window),
+            Destination::TasiaFeed | Destination::Flickr | Destination::Endpoint => {
+                profile::capture_size(s.aspect, s.web_size, s.web_custom, window)
+            }
         }
     }
 

@@ -10,6 +10,7 @@
 use super::snapshot::{self as panel, Action, Destination, SnapshotUi, View};
 use super::widgets;
 use crate::dof::PhotoFocus;
+use crate::snapshot::profile::ProfileSize;
 use crate::snapshot::viewfinder::{self as vf, AfArea, Autofocus, Display, Peaking, Phase, Sounds};
 use crate::snapshot::{Aspect, FileFormat, Guide, Resolution, Settings};
 use crate::theme::Palette;
@@ -447,21 +448,23 @@ fn next_size(s: &mut Settings, destination: Destination, pano: bool) {
             s.inventory_size = all[(i + 1) % all.len()];
         }
         Destination::Profile => {
-            let all = crate::snapshot::profile::ProfileSize::ALL;
-            let i = all.iter().position(|r| *r == s.profile_size).unwrap_or(0);
-            s.profile_size = all[(i + 1) % all.len()];
+            s.profile_size = next_profile_size(s.profile_size, &ProfileSize::ALL);
         }
         Destination::Email => {
-            let all = crate::snapshot::profile::ProfileSize::ALL;
-            let i = all.iter().position(|r| *r == s.postcard_size).unwrap_or(0);
-            s.postcard_size = all[(i + 1) % all.len()];
+            s.postcard_size = next_profile_size(s.postcard_size, &ProfileSize::ALL);
         }
         Destination::TasiaFeed | Destination::Flickr | Destination::Endpoint => {
-            let all = crate::snapshot::profile::ProfileSize::WEB;
-            let i = all.iter().position(|r| *r == s.web_size).unwrap_or(0);
-            s.web_size = all[(i + 1) % all.len()];
+            s.web_size = next_profile_size(s.web_size, &ProfileSize::WEB);
         }
     }
+}
+
+/// The size after `current`, the typed one left out like the disk's (it is
+/// typed, not cycled).
+fn next_profile_size(current: ProfileSize, all: &[ProfileSize]) -> ProfileSize {
+    let cycled: Vec<ProfileSize> = all.iter().copied().filter(|s| *s != ProfileSize::Custom).collect();
+    let i = cycled.iter().position(|r| *r == current).map_or(0, |i| i + 1);
+    cycled[i % cycled.len()]
 }
 
 fn time_label(time: Option<u8>) -> &'static str {
@@ -698,9 +701,14 @@ impl Viewfinder {
         if *s != before {
             let photo = s.aspect != before.aspect
                 || s.resolution != before.resolution
+                || s.custom != before.custom
                 || s.inventory_size != before.inventory_size
                 || s.profile_size != before.profile_size
+                || s.profile_custom != before.profile_custom
                 || s.web_size != before.web_size
+                || s.web_custom != before.web_custom
+                || s.postcard_size != before.postcard_size
+                || s.postcard_custom != before.postcard_custom
                 || s.dof != before.dof
                 || s.huds != before.huds
                 || s.looks != before.looks
