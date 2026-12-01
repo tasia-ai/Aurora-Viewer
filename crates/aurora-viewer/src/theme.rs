@@ -302,6 +302,8 @@ impl Theme {
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
         style.spacing.interact_size.y = 26.0;
         style.spacing.text_edit_width = 280.0;
+        #[cfg(target_os = "android")]
+        crate::mobile_input::apply_touch_spacing(&mut style);
         // never egui's floating bar, drawn over the content's right edge
         style.spacing.scroll = crate::ui::widgets::reserved_scroll_style();
         // egui makes every label selectable by default; like Firestorm's
