@@ -271,17 +271,30 @@ function tasia_weather_default_settings(): array
     ];
 }
 
+/** Complete viewer settings; sky lighting itself remains controlled by the viewer. */
+function tasia_weather_presets(): array
+{
+    $base = tasia_weather_default_settings();
+    $definitions = [
+        'clear' => ['Clear / sunny', []],
+        'overcast' => ['Overcast', ['enabled' => true, 'fog_on' => true, 'fog_density' => 0.18]],
+        'light-rain' => ['Light rain', ['enabled' => true, 'precipitation_on' => true, 'amount' => 0.25, 'wind_on' => true]],
+        'storm' => ['Storm', ['enabled' => true, 'precipitation_on' => true, 'amount' => 0.9, 'wind_on' => true, 'wind_min' => 0.5, 'wind_max' => 0.85, 'thunder' => true, 'fog_on' => true, 'fog_density' => 0.3]],
+        'snowfall' => ['Snowfall', ['enabled' => true, 'precipitation_on' => true, 'precipitation' => 'Snow', 'amount' => 0.6, 'wind_on' => true]],
+    ];
+    $profiles = [];
+    foreach ($definitions as $id => [$label, $overrides]) {
+        $profiles[$id] = ['label' => $label, 'settings' => array_replace($base, $overrides)];
+    }
+    return $profiles;
+}
+
 function tasia_weather_default_documents(): array
 {
     return [
         'profiles' => [
             'schema_version' => TASIA_WEATHER_SCHEMA,
-            'profiles' => [
-                'clear' => [
-                    'label' => 'Clear',
-                    'settings' => tasia_weather_default_settings(),
-                ],
-            ],
+            'profiles' => tasia_weather_presets(),
         ],
         'assignments' => [
             'schema_version' => TASIA_WEATHER_SCHEMA,
@@ -703,6 +716,36 @@ function tasia_weather_save_document(string $kind, array $document): void
         $documents[$kind] = $document;
         $valid = tasia_weather_validate_documents($documents);
         tasia_weather_write_json(tasia_weather_file_path($kind), $valid[$kind]);
+    } finally {
+        @flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
+/** Add only missing preset IDs while holding the same lock as ordinary saves. */
+function tasia_weather_install_presets(): array
+{
+    $lock = @fopen(tasia_weather_data_dir() . '/.lock', 'c');
+    if ($lock === false) {
+        throw new RuntimeException('weather_store_not_lockable');
+    }
+    try {
+        if (!@flock($lock, LOCK_EX)) {
+            throw new RuntimeException('weather_store_not_lockable');
+        }
+        $documents = tasia_weather_load_all();
+        $added = [];
+        foreach (tasia_weather_presets() as $id => $profile) {
+            if (!array_key_exists($id, $documents['profiles']['profiles'])) {
+                $documents['profiles']['profiles'][$id] = $profile;
+                $added[] = $id;
+            }
+        }
+        if ($added !== []) {
+            $valid = tasia_weather_validate_documents($documents);
+            tasia_weather_write_json(tasia_weather_file_path('profiles'), $valid['profiles']);
+        }
+        return $added;
     } finally {
         @flock($lock, LOCK_UN);
         fclose($lock);

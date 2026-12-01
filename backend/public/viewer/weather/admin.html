@@ -107,6 +107,14 @@
     td button { padding: 6px 9px; font-size: 12px; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); font-size: 11px; }
     .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .weather-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin: 14px 0; }
+    .weather-card { background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
+    .weather-card h3 { margin: 0 0 12px; color: var(--text); font-size: 14px; text-transform: none; letter-spacing: 0; }
+    .weather-control { display: flex; flex-direction: column; gap: 4px; margin: 9px 0; }
+    .weather-control.toggle { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+    .weather-control input[type=checkbox] { width: 20px; min-height: 20px; accent-color: var(--accent); }
+    .weather-control input[type=range] { padding: 0; min-height: 24px; accent-color: var(--accent); }
+    .weather-control output { float: right; color: var(--text); }
     details { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
     summary { cursor: pointer; color: var(--muted); font-weight: 600; }
     details .grid { margin-top: 12px; }
@@ -162,7 +170,7 @@
         <section id="view-profiles" class="view">
           <div class="card">
             <div class="card-head">
-              <div><h2>Weather profiles</h2><p>Every field is required; enum values match the viewer exactly.</p></div>
+              <div><h2>Weather profiles</h2><p>Configure the viewer's local weather effects. Saving a profile does not assign it or change the grid sky.</p></div>
             </div>
             <div class="row">
               <label for="profileSelect">Profile</label>
@@ -174,12 +182,18 @@
               <label for="profileLabel">Label</label>
               <input id="profileLabel" maxlength="80">
             </div>
-            <label for="profileSettings" class="small">WeatherSettings JSON</label>
-            <textarea id="profileSettings" spellcheck="false"></textarea>
+            <div id="weatherControls" class="weather-cards"></div>
+            <details>
+              <summary>Advanced WeatherSettings JSON</summary>
+              <p class="small">Changes here are reflected in the controls when you leave the editor. All fields are required.</p>
+              <label for="profileSettings" class="small">WeatherSettings JSON</label>
+              <textarea id="profileSettings" spellcheck="false"></textarea>
+            </details>
             <div class="row">
               <label for="newProfileId">New profile id</label>
               <input id="newProfileId" placeholder="storm" maxlength="64">
               <button id="profileNew" type="button" class="secondary">Create from current</button>
+              <button id="profilePresets" type="button" class="secondary">Add missing presets</button>
             </div>
           </div>
         </section>
@@ -490,12 +504,116 @@
     putOptions($('listProfile'), ids, $('listProfile').value);
     showProfile();
   }
+  // The field names and limits match the schema-2 store. Controls only change
+  // their own field in the JSON draft, leaving every other value intact.
+  const weatherFields = [
+    ['Weather', [
+      ['enabled', 'Weather enabled', 'bool'], ['quality', 'Quality', ['Low', 'Medium', 'High']]
+    ]],
+    ['Falling', [
+      ['precipitation_on', 'Falling', 'bool'], ['precipitation', 'Type', ['Rain', 'Snow']],
+      ['amount', 'Amount', 0, 1], ['snow_size', 'Flake size', 0, 1]
+    ]],
+    ['On the ground', [
+      ['puddles', 'Puddles', 'bool'], ['puddle_distance', 'Wet ground distance (m)', 10, 256],
+      ['snow_settles', 'Snow settles', 'bool'], ['snow_distance', 'Snow distance (m)', 20, 256],
+      ['snow_footprints', 'Footprints', 'bool'], ['snow_footprints_reach', 'Footprints kept (m)', 32, 64],
+      ['snow_on_avatars', 'Snow on avatars', 'bool'], ['ice', 'Ice on puddles', 'bool'],
+      ['snow_deep', 'Deep snow', 'bool'], ['snow_deep_reach', 'Deep snow reach (m)', 10, 40]
+    ]],
+    ['Fog', [
+      ['fog_on', 'Fog', 'bool'], ['fog_tier', 'Look', [['Height', 'Height'], ['Volumetric', 'Volume'], ['VolumetricLights', 'Volume + lights']]],
+      ['fog_density', 'Thickness', 0, 1], ['fog_height', 'Height (m)', 1, 60],
+      ['fog_drift', 'Drift', 0, 1], ['fog_anisotropy', 'Glow around lights', 0, 0.9],
+      ['fog_from_sky', 'Thicker under a hazy sky', 'bool'], ['fog_follow_sky', 'Color of the sky’s light', 'bool'],
+      ['fog_colour', 'Fog color (red, green, blue)', 'colour']
+    ]],
+    ['Wind', [
+      ['wind_on', 'Wind', 'bool'], ['wind_follow_region', 'Follow region wind', 'bool'],
+      ['wind_min', 'Lulls', 0, 1], ['wind_max', 'Gusts', 0, 1], ['wind_from', 'Wind from (degrees)', 0, 360]
+    ]],
+    ['Thunder', [['thunder', 'Thunder', 'bool'], ['thunder_frequency', 'Strikes', 0, 1]]],
+    ['Northern lights', [
+      ['aurora', 'Northern lights', 'bool'], ['aurora_intensity', 'Brightness', 0, 1],
+      ['aurora_heading', 'Direction (degrees)', 0, 360], ['aurora_height', 'Height', 0, 1],
+      ['aurora_colours', 'Colors', ['Green', 'Violet', 'Red']]
+    ]]
+  ];
+  function renderWeatherControls(settings) {
+    const root = $('weatherControls');
+    root.replaceChildren();
+    for (const [title, fields] of weatherFields) {
+      const card = node('section');
+      card.className = 'card';
+      card.append(node('h2', title));
+      for (const [key, caption, type, max] of fields) {
+        const row = node('div');
+        row.className = 'weather-control' + (type === 'bool' ? ' toggle' : '');
+        const label = node('label', caption);
+        const input = node(Array.isArray(type) ? 'select' : 'input');
+        const id = 'weather-' + key;
+        input.id = id;
+        label.htmlFor = id;
+        if (type === 'bool') {
+          input.type = 'checkbox';
+          input.checked = settings[key] === true;
+        } else if (Array.isArray(type)) {
+          for (const choice of type) {
+            const [value, text] = Array.isArray(choice) ? choice : [choice, choice];
+            const option = node('option', text);
+            option.value = value;
+            input.append(option);
+          }
+          input.value = settings[key];
+        } else if (type === 'colour') {
+          // A text triplet preserves the original floating-point components;
+          // a color picker would quantize untouched values to 8 bits.
+          input.type = 'text';
+          input.value = Array.isArray(settings[key]) ? settings[key].join(', ') : '';
+        } else {
+          input.type = 'range'; input.min = type; input.max = max; input.step = 'any';
+          input.value = settings[key];
+          const output = node('output', settings[key]);
+          label.append(output);
+          input.addEventListener('input', () => { output.textContent = input.value; });
+        }
+        input.addEventListener('change', () => {
+          try {
+            const draft = JSON.parse($('profileSettings').value);
+            if (type === 'bool') draft[key] = input.checked;
+            else if (Array.isArray(type)) draft[key] = input.value;
+            else if (type === 'colour') {
+              const parts = input.value.split(',').map(s => s.trim());
+              if (parts.length !== 3 || parts.some(s => s === '' || !Number.isFinite(Number(s)) || Number(s) < 0 || Number(s) > 1)) {
+                throw new Error('Fog color needs three numbers between 0 and 1.');
+              }
+              draft[key] = parts.map(Number);
+            } else {
+              draft[key] = Number(input.value);
+              if (key === 'wind_min' && draft.wind_min > draft.wind_max) draft.wind_max = draft.wind_min;
+              if (key === 'wind_max' && draft.wind_max < draft.wind_min) draft.wind_min = draft.wind_max;
+            }
+            $('profileSettings').value = JSON.stringify(draft, null, 2);
+            renderWeatherControls(draft);
+          } catch (error) { note(error.message, true); }
+        });
+        row.append(label, input);
+        card.append(row);
+      }
+      root.append(card);
+    }
+  }
+  $('profileSettings').addEventListener('change', () => {
+    try { renderWeatherControls(JSON.parse($('profileSettings').value)); }
+    catch (error) { note('Invalid weather JSON: ' + error.message, true); }
+  });
   function showProfile() {
     const id = $('profileSelect').value;
     const profile = state.profiles[id];
-    if (!profile) { $('profileLabel').value = ''; $('profileSettings').value = ''; return; }
+    if (!profile) { $('profileLabel').value = ''; $('profileSettings').value = ''; $('weatherControls').replaceChildren(); return; }
     $('profileLabel').value = profile.label;
     $('profileSettings').value = JSON.stringify(profile.settings, null, 2);
+    renderWeatherControls(profile.settings);
   }
   function renderAssignments() {
     const lines = $('assignList');
@@ -648,6 +766,14 @@
     finally { $('passwordSubmit').disabled = false; }
   });
 
+  $('profilePresets').addEventListener('click', async () => {
+    if (!confirm('Add missing built-in profiles? Existing profiles and assignments will not be changed. Unsaved editor changes will be discarded.')) return;
+    try {
+      const result = await post({ action: 'install_presets' });
+      await reload();
+      note(result.added.length ? 'Added: ' + result.added.join(', ') : 'All preset IDs already exist.');
+    } catch (error) { note(error.message, true); }
+  });
   $('profileSelect').addEventListener('change', showProfile);
   $('profileSave').addEventListener('click', async () => {
     const id = $('profileSelect').value;

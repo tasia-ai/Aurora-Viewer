@@ -248,6 +248,9 @@ try {
         ]);
     }
 
+    if ($action === 'install_presets') {
+        tasia_weather_respond(200, ['added' => tasia_weather_install_presets()]);
+    }
     if ($action === 'delete_list') {
         $id = $request['id'] ?? null;
         if (!is_string($id)) {

@@ -89,6 +89,14 @@ try {
     same(TASIA_WEATHER_SCHEMA, $docs['profiles']['schema_version'], 'profiles schema version');
     ok(isset($docs['profiles']['profiles']['clear']), 'a default clear profile exists');
     same('clear', $docs['assignments']['assignments']['default'], 'default assignment');
+    same(['clear', 'overcast', 'light-rain', 'storm', 'snowfall'], array_keys($docs['profiles']['profiles']), 'new stores include all presets');
+    foreach (tasia_weather_presets() as $id => $profile) {
+        ok($profile['settings'] == tasia_weather_settings($profile['settings']), "{$id} has valid complete settings");
+        $profileDocsForResolve = $docs;
+        $profileDocsForResolve['assignments']['assignments']['default'] = $id;
+        same($profile['label'], tasia_weather_resolve($profileDocsForResolve, ['grid' => $grid])['weather']['label'], "{$id} resolves when assigned");
+    }
+    same([], tasia_weather_install_presets(), 'install is idempotent on a new store');
 
     // An empty map is a JSON object, never []: a client that read [] would
     // take an assignment scope, the profile map or the list map for a list.
@@ -248,6 +256,16 @@ try {
     tasia_weather_save_document('profiles', $profileDocs);
     $saved = json_decode((string) file_get_contents($dir . '/profiles.json'), true, 32, JSON_THROW_ON_ERROR);
     same(['clear', 'rain', 'snow', 'storm'], array_keys($saved['profiles']), 'profile save is durable JSON');
+    $assignmentsBefore = (string) file_get_contents($dir . '/assignments.json');
+    $listsBefore = (string) file_get_contents($dir . '/lists.json');
+    same(['overcast', 'light-rain', 'snowfall'], tasia_weather_install_presets(), 'only missing presets are installed');
+    $withPresets = tasia_weather_load_all()['profiles']['profiles'];
+    ok($profileDocs['profiles']['storm'] == $withPresets['storm'], 'an existing same-id profile is not overwritten');
+    same($assignmentsBefore, (string) file_get_contents($dir . '/assignments.json'), 'assignments are not rewritten');
+    same($listsBefore, (string) file_get_contents($dir . '/lists.json'), 'lists are not rewritten');
+    $installedBytes = (string) file_get_contents($dir . '/profiles.json');
+    same([], tasia_weather_install_presets(), 'repeat installation adds nothing');
+    same($installedBytes, (string) file_get_contents($dir . '/profiles.json'), 'repeat installation does not rewrite profiles');
     $tmpFiles = glob($dir . '/*.tmp');
     same([], $tmpFiles === false ? [] : $tmpFiles, 'atomic writes leave no temporary files');
     $before = (string) file_get_contents($dir . '/profiles.json');

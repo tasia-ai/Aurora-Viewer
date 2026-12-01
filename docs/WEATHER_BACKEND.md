@@ -49,8 +49,8 @@ root.
 Create it with owner-only permissions (`0700` on Unix); the PHP process needs
 read and write access. The three weather JSON documents and the optional
 `admin-users.json` are written `0600`. The weather files are the source of
-truth: deleting them resets the service to its built-in `clear` profile and
-empty lists. Failures log only fixed codes such as
+truth: deleting them resets the service to its built-in profiles, a `clear`
+default assignment and empty lists. Failures log only fixed codes such as
 `weather_data_dir_unavailable`, `weather_data_path_must_be_private` or
 `invalid_weather_document`; no path or submitted identifier is logged.
 
@@ -116,7 +116,16 @@ validated before a save: an unknown profile, an unknown member list, a
 duplicate member, a malformed UUID or grid slug, or a value outside the
 viewer's slider range refuses the whole save. Schema 2 replaced the earlier
 unscoped keys; delete the three JSON files if a host still has schema 1 test
-data, so the store starts from the built-in `clear` profile.
+data, so the store starts from the built-in profiles.
+
+New stores include `clear`, `overcast`, `light-rain`, `storm` and `snowfall`.
+The default remains `clear`; no other scope is assigned automatically. Existing
+stores are never migrated on read. In Weather profiles, **Add missing presets**
+adds only absent IDs under the store lock, keeping existing profiles (including
+custom profiles with the same IDs), assignments and lists unchanged. It reloads
+the editor, so save unsaved edits first. Repeat use is safe. Profiles can then
+be edited and assigned normally. Overcast is a light local fog approximation:
+weather profiles do not change the sky, sun or EEP settings.
 
 The saved settings use the viewer's own field names from
 `crates/aurora-viewer/src/weather/mod.rs` and `weather/fog.rs`. Every field is
@@ -214,6 +223,9 @@ with `admin-users.json` present, an anonymous client receives
 It returns `{"saved":true,"kind":"…"}`. A second POST action,
 `{"action":"delete_list","id":"…"}`, removes a people list and its assignment
 in one locked write and returns `{"deleted":true,"id":"…"}`.
+`{"action":"install_presets"}` adds only missing built-in profile IDs under
+the same lock and returns `{"added":["…"]}`; it uses the ordinary editor
+permissions and CSRF checks.
 
 When app login is enabled, every POST except `login` must send the nonce in
 `X-Tasia-Weather-CSRF`; `logout` needs the nonce even though it only clears the
@@ -252,11 +264,18 @@ weather. People lists still store avatar UUIDs only: no names, e-mail
 addresses, account details or plaintext password is kept there or in any
 weather document.
 
+The profile editor groups the schema's fields as Falling, On the ground,
+Fog, Wind, Thunder and Northern lights, matching the viewer's weather window.
+The controls edit a draft until Save; the advanced JSON editor remains available.
+Weather enabled, precipitation type and effect switches determine what the
+viewer actually draws; dormant settings are retained. The panel cannot change
+the region's sky or run the viewer's clean-up and snow-fill actions.
+
 ## Tests
 
 Run `powershell backend/tests/run.ps1` (or `./backend/tests/run.ps1` from a
 PowerShell prompt). It requires a PHP 8.0+ CLI; when PHP is not installed the
-runner says so and exits without running tests. The 58 weather-store checks
+runner says so and exits without running tests. The weather-store checks
 cover document creation and validation, slider bounds, UUID, grid and slug
 checks, scope priority, cross-grid separation for the same region, people-list
 privacy, cross-document references, atomic saves and the optional address
@@ -264,3 +283,6 @@ check. The 34 auth checks cover the gateway-only fallback, first-admin setup,
 hashed storage, user roles and limits, last-admin protection, password changes,
 session state, CSRF and safe JSON sent to the panel. They need no network
 access and use a private temporary directory that is removed afterwards.
+Run `node backend/tests/weather_controls_test.js <php executable>` for the
+panel editor's JavaScript syntax, schema coverage and draft-editing checks.
+This lightweight test uses a mock DOM; it does not replace a browser check.
