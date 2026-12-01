@@ -89,6 +89,9 @@ mod mac_quit;
 mod mac_window_menu;
 mod machine_id;
 mod media;
+#[cfg(any(test, target_os = "android"))]
+#[allow(dead_code)] // Foundation awaiting the Android event and layout adapters.
+mod mobile_input;
 mod motion_blur;
 mod movement;
 mod natural_order;

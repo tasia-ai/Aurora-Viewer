@@ -660,6 +660,8 @@ pub struct App {
     rt_walk_demo: double_click::RtWalkDemo,
     /// Cursor position in physical pixels.
     cursor_pos: (f32, f32),
+    #[cfg(target_os = "android")]
+    mobile_touch: crate::mobile_input::TouchRouter,
     /// Last walk-key press (for double-tap running) and the active temporary run.
     last_tap: Option<(u8, Instant)>,
     temp_run: Option<u8>,
@@ -2139,6 +2141,8 @@ impl App {
             build_demo: Default::default(),
             rt_walk_demo: Default::default(),
             cursor_pos: (0.0, 0.0),
+            #[cfg(target_os = "android")]
+            mobile_touch: crate::mobile_input::TouchRouter::default(),
             last_tap: None,
             temp_run: None,
             rlva_temprun: false,
@@ -5186,6 +5190,42 @@ impl App {
     }
 
     // ------------------------------------------------------------------ input
+
+    #[cfg(target_os = "android")]
+    fn mobile_gesture(&mut self, gesture: crate::mobile_input::Gesture) {
+        if !self.in_world() || self.exit_prompt.open {
+            return;
+        }
+        let ppp = self.egui_ctx.pixels_per_point();
+        if !self.camera.mouselook() && !self.studio_transition.busy() && !self.avatar_studio.active {
+            let [x, y] = gesture.orbit;
+            if x != 0.0 || y != 0.0 {
+                self.camera
+                    .orbit_drag(x * ppp, y * ppp, self.settings.mouse_sensitivity, &mut self.world.agent);
+            }
+            let [x, y] = gesture.pan;
+            if x != 0.0 || y != 0.0 {
+                let width = self.gfx.as_ref().map_or(1280.0, |g| g.renderer.size().0 as f32);
+                self.camera
+                    .drag(crate::camera::ToolMode::Pan, x * ppp, y * ppp, width, &mut self.world.agent);
+            }
+            if gesture.pinch != 0.0 && self.camera.free().is_none() {
+                self.camera_wheel(-gesture.pinch / 60.0);
+            }
+        }
+        if let Some((pos, button)) = gesture
+            .tap
+            .map(|p| (p, MouseButton::Left))
+            .or_else(|| gesture.hold.map(|p| (p, MouseButton::Right)))
+        {
+            self.cursor_pos = (pos[0] * ppp, pos[1] * ppp);
+            // A window may have appeared since the gesture began.
+            if !self.ui_takes_pointer() {
+                self.mouse_input(button, true, false);
+                self.mouse_input(button, false, false);
+            }
+        }
+    }
 
     /// LLTracker::handleMouseDown: only the visible destination marker
     /// takes the press. UI, worn HUDs and camera modifiers keep priority.
@@ -11312,6 +11352,11 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        {
+            let gesture = self.mobile_touch.poll(Instant::now());
+            self.mobile_gesture(gesture);
+        }
         // the input this frame reads came with the events just handled: its
         // time to the screen starts here (Performance › latency, pacing.rs)
         if let Some(g) = &mut self.gfx {
@@ -23048,6 +23093,11 @@ impl UiActions {
 }
 
 impl ApplicationHandler for App {
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.mobile_touch.clear();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
@@ -26728,6 +26778,43 @@ impl ApplicationHandler for App {
             self.settings.window_fullscreen = !full;
             self.apply_fullscreen_setting();
             return;
+        }
+        #[cfg(target_os = "android")]
+        if let WindowEvent::Touch(touch) = &event {
+            let ppp = self.egui_ctx.pixels_per_point();
+            let pos = [touch.location.x as f32 / ppp, touch.location.y as f32 / ppp];
+            let over_ui = !self.in_world()
+                || self.exit_prompt.open
+                // egui's pointer state can still describe a previous contact.
+                // Also hit-test this contact against the last drawn UI layers.
+                || self.egui_ctx.layer_id_at(egui::pos2(pos[0], pos[1])).is_some_and(|layer| layer.order > egui::Order::Background)
+                || crate::ui::widgets::pointer_over_ui(&self.egui_ctx, egui::pos2(pos[0], pos[1]));
+            if touch.phase != winit::event::TouchPhase::Started {
+                self.mobile_touch.cancel_world_over_ui(over_ui);
+            }
+            let (owned, gesture) = match touch.phase {
+                winit::event::TouchPhase::Started => (
+                    self.mobile_touch.start(touch.id, pos, over_ui, Instant::now()),
+                    crate::mobile_input::Gesture::default(),
+                ),
+                winit::event::TouchPhase::Moved => self.mobile_touch.move_to(touch.id, pos),
+                winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => {
+                    self.mobile_touch
+                        .end(touch.id, pos, Instant::now(), touch.phase == winit::event::TouchPhase::Cancelled)
+                }
+            };
+            if owned {
+                self.last_input = Instant::now();
+                self.mobile_gesture(gesture);
+                if let Some(g) = &self.gfx {
+                    g.window.request_redraw();
+                }
+                return;
+            }
+        }
+        #[cfg(target_os = "android")]
+        if matches!(&event, WindowEvent::Focused(false)) {
+            self.mobile_touch.clear();
         }
         let Some(g) = self.gfx.as_mut() else {
             return;

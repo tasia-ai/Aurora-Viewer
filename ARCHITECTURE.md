@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+`mobile_input.rs` contains isolated Android migration foundations: viewport
+size classes, safe-area/keyboard geometry, and owner-scoped touch gesture
+tracking. Android window events route touch gestures to world input; adaptive
+interface layout and complete Android platform integration remain unfinished.
+Desktop builds exclude the module except when running tests.
+
 `ui/toolbar/native_context.rs` scopes native toolbar widgets while their context
 menus render. The shared menu popup appends one final Customize interface entry
 inside that scope; ordinary world/window menus do not acquire it. A queued target
