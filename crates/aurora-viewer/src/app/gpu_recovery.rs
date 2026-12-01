@@ -15,6 +15,48 @@ pub(super) struct WindowPlan {
 }
 
 impl App {
+    /// Android destroys the native surface after this callback returns.
+    #[cfg(target_os = "android")]
+    pub(super) fn suspend_android_renderer(&mut self) {
+        if let Some(mut gfx) = self.gfx.take() {
+            self.forget_gpu_scene(&mut gfx.renderer);
+            self.outside.exit();
+            drop(gfx);
+            self.mobile_renderer_suspended = true;
+        }
+    }
+
+    /// Recreate GPU resources without replaying first-start or login logic.
+    #[cfg(target_os = "android")]
+    pub(super) fn resume_android_renderer(&mut self, event_loop: &ActiveEventLoop) {
+        let plan = WindowPlan {
+            size: winit::dpi::LogicalSize::new(self.settings.window_width.max(1), self.settings.window_height.max(1)).into(),
+            position: None,
+            active: true,
+            fullscreen: None,
+        };
+        let Some((window, mut renderer)) = self.open_renderer_after_loss(event_loop, &plan) else {
+            log::error!("Android resume: cannot recreate renderer");
+            event_loop.exit();
+            return;
+        };
+        renderer.apply_settings(self.photo_render_settings());
+        self.adopt_gpu_scene(&mut renderer);
+        self.note_gpus(&renderer);
+        self.screen_rate.poll(&window, Instant::now());
+        let egui_state = self.egui_state_for(&window, &renderer);
+        self.cursor_shown.forget();
+        self.gfx = Some(Gfx {
+            renderer,
+            egui_state,
+            window,
+            shown: false,
+            maximize_on_show: false,
+        });
+        self.egui_replay = true;
+        self.mobile_renderer_suspended = false;
+    }
+
     pub(super) fn open_window(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Result<Arc<Window>, winit::error::OsError> {
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
             .with_title(crate::cli::window_title())

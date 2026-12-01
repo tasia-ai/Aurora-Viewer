@@ -3184,6 +3184,14 @@ pub fn config_dir() -> PathBuf {
 
 /// The settings folder before the demo's subfolder.
 pub(crate) fn default_config_root() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        return crate::ANDROID_DATA_DIR
+            .get()
+            .expect("Android data directory initialized before startup")
+            .join("config");
+    }
+    #[cfg(not(target_os = "android"))]
     directories::ProjectDirs::from("org", "Aurora", "AuroraViewer")
         .map(|d| d.config_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."))
@@ -3226,6 +3234,14 @@ pub fn asset_cache_dir() -> PathBuf {
 }
 
 pub(crate) fn default_cache_root() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        return crate::ANDROID_DATA_DIR
+            .get()
+            .expect("Android data directory initialized before startup")
+            .join("cache");
+    }
+    #[cfg(not(target_os = "android"))]
     directories::ProjectDirs::from("org", "Aurora", "AuroraViewer")
         .map(|d| d.cache_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("cache"))

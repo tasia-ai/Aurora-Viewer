@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 # Clipboard image import is available on every desktop platform.
 arboard = { version = "3.6.1", default-features = false, features = ["image-data", "wayland-data-control"] }
@@ -51,11 +54,6 @@ emojis = "0.9.0"
 encoding_rs = "0.8.42"
 env_logger = "0.11.11"
 glam = "0.34.1"
-# Native raw joystick axes (including unmapped flight sticks), MIT / Apache-2.0.
-gilrs-core = "0.6.8"
-# SpaceMouse HID reports, independently of gamepad mappings; MIT wrapper,
-# bundled HIDAPI under BSD-3-Clause.
-hidapi = "2.6.7"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "tga", "gif", "webp"] }
 log = "0.4.34"
 # photos written row by row with their progress (the PNG encoder of image,
@@ -129,6 +127,14 @@ libmimalloc-sys = "=0.1.47"
 # (Windows Credential Manager, macOS Keychain, Secret Service on Linux)
 [dependencies.keyring]
 version = "4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# Desktop raw joystick axes and SpaceMouse HID reports.
+gilrs-core = "0.6.8"
+hidapi = "2.6.7"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Globalization", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_WindowsProgramming", "Win32_System_Performance", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_RemoteDesktop", "Win32_System_Registry", "Win32_System_Console", "Win32_System_Environment", "Win32_NetworkManagement_NetBios", "Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_Devices_DeviceAndDriverInstallation"] }

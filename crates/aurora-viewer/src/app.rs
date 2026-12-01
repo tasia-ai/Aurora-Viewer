@@ -662,6 +662,8 @@ pub struct App {
     cursor_pos: (f32, f32),
     #[cfg(target_os = "android")]
     mobile_touch: crate::mobile_input::TouchRouter,
+    #[cfg(target_os = "android")]
+    mobile_renderer_suspended: bool,
     /// Last walk-key press (for double-tap running) and the active temporary run.
     last_tap: Option<(u8, Instant)>,
     temp_run: Option<u8>,
@@ -2145,6 +2147,8 @@ impl App {
             cursor_pos: (0.0, 0.0),
             #[cfg(target_os = "android")]
             mobile_touch: crate::mobile_input::TouchRouter::default(),
+            #[cfg(target_os = "android")]
+            mobile_renderer_suspended: false,
             last_tap: None,
             temp_run: None,
             rlva_temprun: false,
@@ -23188,10 +23192,16 @@ impl ApplicationHandler for App {
     #[cfg(target_os = "android")]
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         self.mobile_touch.clear();
+        self.suspend_android_renderer();
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_some() {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if self.mobile_renderer_suspended {
+            self.resume_android_renderer(event_loop);
             return;
         }
         // captures keep a fixed, predictable window
