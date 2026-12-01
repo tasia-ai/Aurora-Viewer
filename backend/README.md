@@ -84,9 +84,12 @@ Example profile field:
 grid, sim, parcel, group or people list from private JSON files. The grid slug
 is required, so the same region on another grid keeps its own weather. The
 JSON admin API lives at `/viewer/weather/admin.php` and the operator panel at
-`/viewer/weather/admin.html`; the HTTPS gateway must protect both admin paths,
-as no login code is included. See [the shared weather backend](../docs/WEATHER_BACKEND.md)
-for the data directory, schemas, scope order, deployment and the PHP tests.
+`/viewer/weather/admin.html`; the HTTPS gateway must protect both admin paths.
+The panel can optionally turn on a private, multi-user login stored as password
+hashes in `admin-users.json` outside the web root; deployments without that
+file keep the original gateway-only behaviour. See [the shared weather backend](../docs/WEATHER_BACKEND.md)
+for the data directory, schemas, scope order, login contract, deployment and
+the PHP tests.
 
 This service is a task-specific exception to the repository's shared-weather
 rule, authorised by the repository owner on 2026-11-30. It writes only to our

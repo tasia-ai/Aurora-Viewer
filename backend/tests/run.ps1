@@ -9,5 +9,9 @@ if ($null -eq $command) {
     exit 2
 }
 
-& $command.Source (Join-Path $PSScriptRoot 'weather_store_test.php')
-exit $LASTEXITCODE
+$failed = 0
+foreach ($name in @('weather_store_test.php', 'weather_auth_test.php')) {
+    & $command.Source (Join-Path $PSScriptRoot $name)
+    if ($LASTEXITCODE -ne 0) { $failed = $LASTEXITCODE }
+}
+exit $failed

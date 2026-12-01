@@ -3,117 +3,308 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; font-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Tasia weather admin</title>
   <style>
-    :root { color-scheme: dark; font: 14px/1.45 system-ui, sans-serif; }
-    body { margin: 0 auto; max-width: 1040px; padding: 24px; background: #14121d; color: #f4f2fa; }
-    h1 { margin: 0 0 4px; font-size: 22px; }
-    h2 { margin: 0 0 12px; font-size: 16px; }
-    p.note { margin: 0 0 20px; color: #c9c3dd; }
-    section { margin: 0 0 18px; padding: 16px; background: #1e1b2b; border-radius: 10px; }
-    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
-    label { min-width: 110px; color: #c9c3dd; }
-    input, select, textarea { padding: 7px 9px; background: #100e18; color: #f4f2fa; border: 1px solid #46405c; border-radius: 6px; }
-    input, select { min-width: 190px; }
-    textarea { width: 100%; min-height: 250px; box-sizing: border-box; font: 12px/1.45 ui-monospace, monospace; }
-    button { padding: 7px 12px; background: #6c4de6; color: white; border: 0; border-radius: 6px; cursor: pointer; }
-    button.secondary { background: #3b3550; }
+    :root {
+      color-scheme: dark;
+      --bg: #0f0d17;
+      --surface: #1a1726;
+      --surface-2: #211d31;
+      --line: #38314f;
+      --text: #f6f4fb;
+      --muted: #bdb6d0;
+      --accent: #795bff;
+      --accent-soft: #362b60;
+      --good: #73e0ae;
+      --bad: #ff9bb0;
+      --warn: #ffd27d;
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(1000px 600px at 85% -10%, #2b2147 0%, var(--bg) 62%);
+      color: var(--text);
+    }
+    .app { max-width: 1180px; margin: 0 auto; padding: 24px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-mark {
+      display: grid; place-items: center; width: 38px; height: 38px;
+      border-radius: 12px; background: var(--accent); color: white; font-weight: 700;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: .2px; }
+    h2 { margin: 0; font-size: 16px; }
+    h3 { margin: 18px 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+    p { margin: 4px 0 0; }
+    .brand p { color: var(--muted); font-size: 12px; }
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+    .pill {
+      display: inline-flex; align-items: center; min-height: 28px; padding: 4px 10px;
+      border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2);
+      color: var(--muted); font-size: 12px; white-space: nowrap;
+    }
+    .status {
+      min-height: 38px; margin: 0 0 16px; padding: 9px 12px; border: 1px solid var(--line);
+      border-radius: 10px; background: var(--surface); color: var(--good);
+    }
+    .status.bad { color: var(--bad); border-color: #6a3346; }
+    .layout { display: grid; grid-template-columns: 212px minmax(0, 1fr); gap: 18px; align-items: start; }
+    nav {
+      display: flex; flex-direction: column; gap: 4px; padding: 8px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+      position: sticky; top: 20px;
+    }
+    nav button {
+      width: 100%; text-align: left; background: transparent; color: var(--muted);
+      padding: 10px 12px; border-radius: 9px;
+    }
+    nav button:hover { background: var(--surface-2); color: var(--text); }
+    nav button.active { background: var(--accent-soft); color: var(--text); }
+    main { min-width: 0; }
+    .card {
+      margin-bottom: 16px; padding: 18px; background: var(--surface);
+      border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 30px rgba(0, 0, 0, .18);
+    }
+    .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .card-head p { color: var(--muted); font-size: 12px; max-width: 70ch; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+    .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .field label, label { color: var(--muted); font-size: 12px; }
+    label { min-width: 96px; }
+    input, select, textarea {
+      width: 100%; padding: 8px 10px; background: #100e19; color: var(--text);
+      border: 1px solid var(--line); border-radius: 8px; outline: none;
+    }
+    input, select { min-height: 36px; }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(121, 91, 255, .22); }
+    textarea { min-height: 260px; resize: vertical; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+    button {
+      padding: 8px 13px; background: var(--accent); color: white; border: 0; border-radius: 8px;
+      font: inherit; font-weight: 600; cursor: pointer;
+    }
+    button:hover { filter: brightness(1.08); }
+    button:disabled { opacity: .55; cursor: default; }
+    button.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); }
     button.danger { background: #8f3550; }
-    ul { margin: 8px 0; padding-left: 20px; }
-    #status { min-height: 22px; color: #9be2bd; }
-    #status.bad { color: #ff9fb0; }
-    .small { color: #a9a2c2; font-size: 12px; }
+    button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+    .small { color: var(--muted); font-size: 12px; }
+    .hidden { display: none !important; }
+    .login-wrap { max-width: 470px; margin: 8vh auto; }
+    .login-wrap .card-head { margin-bottom: 18px; }
+    .login-wrap .field + .field { margin-top: 12px; }
+    .login-wrap button { width: 100%; margin-top: 18px; }
+    ul { margin: 8px 0 0; padding-left: 20px; }
+    li { margin: 4px 0; }
+    code { color: var(--warn); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 9px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+    th { color: var(--muted); font-size: 12px; font-weight: 600; }
+    td input, td select { min-width: 130px; }
+    td button { padding: 6px 9px; font-size: 12px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); font-size: 11px; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    details { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+    summary { cursor: pointer; color: var(--muted); font-weight: 600; }
+    details .grid { margin-top: 12px; }
+    @media (max-width: 820px) {
+      .layout { grid-template-columns: 1fr; }
+      nav { position: static; flex-direction: row; overflow-x: auto; }
+      nav button { width: auto; white-space: nowrap; }
+      .topbar { align-items: flex-start; flex-direction: column; }
+    }
   </style>
 </head>
 <body>
-  <h1>Tasia weather admin</h1>
-  <p class="note">This page has no login code of its own. Protect it at the HTTPS gateway. It writes only our own JSON files; nothing here is sent to a grid.</p>
-  <div id="status" role="status" aria-live="polite"></div>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <div><h1>Tasia weather</h1><p>Shared weather control room</p></div>
+      </div>
+      <div class="top-actions">
+        <span id="authPill" class="pill">Checking access…</span>
+        <button id="refreshButton" type="button" class="ghost">Refresh</button>
+        <button id="logoutButton" type="button" class="ghost hidden">Sign out</button>
+      </div>
+    </header>
 
-  <section>
-    <h2>Weather profiles</h2>
-    <div class="row">
-      <label for="profileSelect">Profile</label>
-      <select id="profileSelect"></select>
-      <button id="profileSave" class="secondary">Save</button>
-      <button id="profileDelete" class="danger">Delete</button>
-    </div>
-    <div class="row">
-      <label for="profileLabel">Label</label>
-      <input id="profileLabel" maxlength="80">
-    </div>
-    <label for="profileSettings" class="small">WeatherSettings JSON — every field is required, enum values match the viewer exactly</label>
-    <textarea id="profileSettings" spellcheck="false"></textarea>
-    <div class="row">
-      <label for="newProfileId">New profile id</label>
-      <input id="newProfileId" placeholder="storm" maxlength="64">
-      <button id="profileNew">Create from current</button>
-    </div>
-  </section>
+    <div id="status" class="status" role="status" aria-live="polite">Loading…</div>
 
-  <section>
-    <h2>Assignments</h2>
-    <p class="small">Most specific wins: agent, people list, group, parcel, region, grid, default. Every non-default assignment is keyed by grid, so the same region on another grid stays separate. Parcel keys are <code>&lt;region uuid&gt;:&lt;local id&gt;</code>.</p>
-    <div class="row">
-      <label for="assignScope">Scope</label>
-      <select id="assignScope">
-        <option value="default">default</option>
-        <option value="agent">agent</option>
-        <option value="people">people list</option>
-        <option value="group">group</option>
-        <option value="parcel">parcel</option>
-        <option value="region">region</option>
-        <option value="grid">grid</option>
-      </select>
-      <label for="assignGrid">Grid</label>
-      <input id="assignGrid" placeholder="agni" maxlength="127">
-      <input id="assignKey" placeholder="uuid, list id or region:local-id">
-      <select id="assignProfile"></select>
-      <button id="assignSave">Set</button>
-      <button id="assignRemove" class="danger">Remove</button>
-    </div>
-    <ul id="assignList"></ul>
-  </section>
+    <section id="loginCard" class="card login-wrap hidden">
+      <div class="card-head">
+        <div><h2>Sign in to weather admin</h2><p>Use one of the private admin users stored on this host.</p></div>
+      </div>
+      <form id="loginForm">
+        <div class="field">
+          <label for="loginUser">User name</label>
+          <input id="loginUser" autocomplete="username" maxlength="64" required>
+        </div>
+        <div class="field">
+          <label for="loginPassword">Password</label>
+          <input id="loginPassword" type="password" autocomplete="current-password" required>
+        </div>
+        <button id="loginSubmit" type="submit">Sign in</button>
+      </form>
+    </section>
 
-  <section>
-    <h2>People lists</h2>
-    <p class="small">Members are avatar UUIDs only: no names, e-mail addresses or account details are stored.</p>
-    <div class="row">
-      <label for="listSelect">List</label>
-      <select id="listSelect"></select>
-      <button id="listDelete" class="danger">Delete</button>
+    <div id="workspace" class="layout hidden">
+      <nav id="nav" aria-label="Weather admin sections">
+        <button type="button" data-view="profiles" class="active">Weather profiles</button>
+        <button type="button" data-view="assignments">Assignments</button>
+        <button type="button" data-view="lists">People lists</button>
+        <button type="button" data-view="users" id="navUsers">Admin users</button>
+      </nav>
+      <main>
+        <section id="view-profiles" class="view">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>Weather profiles</h2><p>Every field is required; enum values match the viewer exactly.</p></div>
+            </div>
+            <div class="row">
+              <label for="profileSelect">Profile</label>
+              <select id="profileSelect"></select>
+              <button id="profileSave" type="button" class="secondary">Save</button>
+              <button id="profileDelete" type="button" class="danger">Delete</button>
+            </div>
+            <div class="row">
+              <label for="profileLabel">Label</label>
+              <input id="profileLabel" maxlength="80">
+            </div>
+            <label for="profileSettings" class="small">WeatherSettings JSON</label>
+            <textarea id="profileSettings" spellcheck="false"></textarea>
+            <div class="row">
+              <label for="newProfileId">New profile id</label>
+              <input id="newProfileId" placeholder="storm" maxlength="64">
+              <button id="profileNew" type="button" class="secondary">Create from current</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-assignments" class="view hidden">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>Assignments</h2><p>Most specific wins: agent, people list, group, parcel, region, grid, default.</p></div>
+            </div>
+            <p class="small">Every non-default assignment is keyed by grid, so the same region on another grid stays separate. Parcel keys are <code>&lt;region uuid&gt;:&lt;local id&gt;</code>.</p>
+            <div class="grid">
+              <div class="field"><label for="assignScope">Scope</label>
+                <select id="assignScope">
+                  <option value="default">default</option>
+                  <option value="agent">agent</option>
+                  <option value="people">people list</option>
+                  <option value="group">group</option>
+                  <option value="parcel">parcel</option>
+                  <option value="region">region</option>
+                  <option value="grid">grid</option>
+                </select>
+              </div>
+              <div class="field"><label for="assignGrid">Grid</label><input id="assignGrid" placeholder="agni" maxlength="127"></div>
+              <div class="field"><label for="assignKey">Key</label><input id="assignKey" placeholder="uuid, list id or region:local-id"></div>
+              <div class="field"><label for="assignProfile">Profile</label><select id="assignProfile"></select></div>
+            </div>
+            <div class="actions">
+              <button id="assignSave" type="button">Set assignment</button>
+              <button id="assignRemove" type="button" class="danger">Remove</button>
+            </div>
+            <ul id="assignList"></ul>
+          </div>
+        </section>
+
+        <section id="view-lists" class="view hidden">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>People lists</h2><p>Members are avatar UUIDs only: no names, e-mail addresses or account details are stored.</p></div>
+            </div>
+            <div class="row">
+              <label for="listSelect">List</label>
+              <select id="listSelect"></select>
+              <button id="listDelete" type="button" class="danger">Delete</button>
+            </div>
+            <div class="grid">
+              <div class="field"><label for="newListId">New list id</label><input id="newListId" placeholder="event-crew" maxlength="64"></div>
+              <div class="field"><label for="newListLabel">New label</label><input id="newListLabel" placeholder="Event crew" maxlength="80"></div>
+            </div>
+            <div class="actions"><button id="listCreate" type="button" class="secondary">Create list</button></div>
+            <h3>Selected list</h3>
+            <div class="grid">
+              <div class="field"><label for="listLabel">Label</label><input id="listLabel" maxlength="80"></div>
+              <div class="field"><label>&nbsp;</label><button id="listLabelSave" type="button" class="secondary">Save label</button></div>
+            </div>
+            <div class="grid">
+              <div class="field"><label for="memberInput">Add avatar UUID</label><input id="memberInput"></div>
+              <div class="field"><label>&nbsp;</label><button id="memberAdd" type="button" class="secondary">Add member</button></div>
+            </div>
+            <ul id="memberList"></ul>
+            <h3>Weather for this list</h3>
+            <div class="grid">
+              <div class="field"><label for="listGrid">Grid</label><input id="listGrid" placeholder="agni" maxlength="127"></div>
+              <div class="field"><label for="listProfile">Profile</label><select id="listProfile"></select></div>
+              <div class="field"><label>&nbsp;</label><button id="listProfileSave" type="button">Set weather</button></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-users" class="view hidden">
+          <div id="setupCard" class="card hidden">
+            <div class="card-head">
+              <div>
+                <h2>Turn on admin passwords</h2>
+                <p>The gateway still protects these paths. Creating the first admin here adds a private, multi-user login; until then the panel behaves exactly as before.</p>
+              </div>
+            </div>
+            <form id="setupForm" class="grid">
+              <div class="field"><label for="setupUser">User name</label><input id="setupUser" autocomplete="username" maxlength="64" required></div>
+              <div class="field"><label for="setupLabel">Label</label><input id="setupLabel" maxlength="80" placeholder="Primary operator" required></div>
+              <div class="field"><label for="setupPassword">Password</label><input id="setupPassword" type="password" autocomplete="new-password" minlength="8" required></div>
+              <div class="field"><label>&nbsp;</label><button id="setupSubmit" type="submit">Create first admin</button></div>
+            </form>
+          </div>
+
+          <div id="usersCard" class="card hidden">
+            <div class="card-head">
+              <div><h2>Admin users</h2><p>Admins manage weather and users. Editors manage weather only. Only password hashes are stored in the private JSON file.</p></div>
+              <span id="userCount" class="pill">0 users</span>
+            </div>
+            <table>
+              <thead><tr><th>User</th><th>Label</th><th>Role</th><th>Actions</th></tr></thead>
+              <tbody id="userRows"></tbody>
+            </table>
+            <details>
+              <summary>Add another user</summary>
+              <form id="userAddForm" class="grid">
+                <div class="field"><label for="newUser">User name</label><input id="newUser" autocomplete="off" maxlength="64" required></div>
+                <div class="field"><label for="newUserLabel">Label</label><input id="newUserLabel" maxlength="80" required></div>
+                <div class="field"><label for="newUserPassword">Password</label><input id="newUserPassword" type="password" autocomplete="new-password" minlength="8" required></div>
+                <div class="field"><label for="newUserRole">Role</label><select id="newUserRole"><option value="editor">Editor</option><option value="admin">Administrator</option></select></div>
+                <div class="field"><label>&nbsp;</label><button id="userAddSubmit" type="submit">Add user</button></div>
+              </form>
+            </details>
+            <details>
+              <summary>Change my password</summary>
+              <form id="passwordForm" class="grid">
+                <div class="field"><label for="currentPassword">Current password</label><input id="currentPassword" type="password" autocomplete="current-password" required></div>
+                <div class="field"><label for="newPassword">New password</label><input id="newPassword" type="password" autocomplete="new-password" minlength="8" required></div>
+                <div class="field"><label>&nbsp;</label><button id="passwordSubmit" type="submit">Change password</button></div>
+              </form>
+            </details>
+          </div>
+        </section>
+      </main>
     </div>
-    <div class="row">
-      <label for="newListId">New list id</label>
-      <input id="newListId" placeholder="event-crew" maxlength="64">
-      <input id="newListLabel" placeholder="Event crew" maxlength="80">
-      <button id="listCreate">Create</button>
-    </div>
-    <div class="row">
-      <label for="listLabel">Label</label>
-      <input id="listLabel" maxlength="80">
-      <button id="listLabelSave" class="secondary">Save label</button>
-    </div>
-    <div class="row">
-      <label for="memberInput">Add avatar UUID</label>
-      <input id="memberInput">
-      <button id="memberAdd">Add</button>
-    </div>
-    <ul id="memberList"></ul>
-    <div class="row">
-      <label for="listGrid">Grid for this list's weather</label>
-      <input id="listGrid" placeholder="agni" maxlength="127">
-      <label for="listProfile">Weather for this list</label>
-      <select id="listProfile"></select>
-      <button id="listProfileSave">Set</button>
-    </div>
-  </section>
+  </div>
 
   <script>
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const state = { profiles: {}, assignments: {}, lists: {} };
+  const state = {
+    profiles: {}, assignments: {}, lists: {}, users: [],
+    auth: { required: false, authenticated: false, role: null, username: null, label: null, can_setup: false, users: [] }
+  };
+  let csrf = '';
 
   function node(tag, text) {
     const item = document.createElement(tag);
@@ -122,7 +313,7 @@
   }
   function note(message, bad) {
     const line = $('status');
-    line.textContent = message;
+    line.textContent = (bad ? '! ' : '✓ ') + message;
     line.classList.toggle('bad', Boolean(bad));
   }
   function clone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -148,6 +339,13 @@
     if (!reply.ok) throw new Error(body.error || ('HTTP ' + reply.status));
     return body;
   }
+  async function post(body) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrf && body.action !== 'login' && body.action !== 'setup') {
+      headers['X-Tasia-Weather-CSRF'] = csrf;
+    }
+    return api('admin.php', { method: 'POST', headers: headers, body: JSON.stringify(body) });
+  }
   function putOptions(select, names, selected) {
     select.replaceChildren();
     for (const name of names) {
@@ -171,28 +369,117 @@
     return grid.trim().toLowerCase() + ':' + normalizeKey(scope, raw);
   }
 
-  function profileDocument() {
-    return { schema_version: 2, profiles: clone(state.profiles) };
-  }
-  function assignmentDocument() {
-    return { schema_version: 2, assignments: clone(state.assignments) };
-  }
-  function listDocument() {
-    return { schema_version: 2, lists: clone(state.lists) };
-  }
+  function profileDocument() { return { schema_version: 2, profiles: clone(state.profiles) }; }
+  function assignmentDocument() { return { schema_version: 2, assignments: clone(state.assignments) }; }
+  function listDocument() { return { schema_version: 2, lists: clone(state.lists) }; }
   async function save(kind, document) {
-    await api('admin.php', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'save', kind: kind, document: document })
-    });
+    await post({ action: 'save', kind: kind, document: document });
   }
   async function deleteList(id) {
-    await api('admin.php', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'delete_list', id: id })
-    });
+    await post({ action: 'delete_list', id: id });
+  }
+
+  function setView(view) {
+    for (const button of document.querySelectorAll('#nav button[data-view]')) {
+      button.classList.toggle('active', button.dataset.view === view);
+    }
+    for (const section of document.querySelectorAll('.view')) {
+      section.classList.toggle('hidden', section.id !== 'view-' + view);
+    }
+  }
+  function renderUsers() {
+    const rows = $('userRows');
+    rows.replaceChildren();
+    const count = state.users.length;
+    $('userCount').textContent = count + (count === 1 ? ' user' : ' users');
+    for (const user of state.users) {
+      const row = document.createElement('tr');
+      const nameCell = document.createElement('td');
+      nameCell.append(node('strong', user.username));
+      if (user.username === state.auth.username) {
+        nameCell.append(document.createTextNode(' '));
+        const you = node('span', 'you');
+        you.className = 'badge';
+        nameCell.append(you);
+      }
+      row.append(nameCell);
+
+      const labelCell = document.createElement('td');
+      const label = document.createElement('input');
+      label.value = user.label;
+      label.maxLength = 80;
+      labelCell.append(label);
+      row.append(labelCell);
+
+      const roleCell = document.createElement('td');
+      const role = document.createElement('select');
+      for (const [value, text] of [['admin', 'Administrator'], ['editor', 'Editor']]) {
+        const option = node('option', text);
+        option.value = value;
+        role.append(option);
+      }
+      role.value = user.role;
+      roleCell.append(role);
+      row.append(roleCell);
+
+      const actionCell = document.createElement('td');
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+      const saveButton = node('button', 'Save');
+      saveButton.type = 'button';
+      saveButton.className = 'secondary';
+      saveButton.addEventListener('click', async () => {
+        try {
+          const result = await post({
+            action: 'user_update', username: user.username,
+            label: label.value.trim(), role: role.value
+          });
+          applyAuth(result.auth || {});
+          note('User saved.');
+        } catch (error) { note(error.message, true); }
+      });
+      const removeButton = node('button', 'Remove');
+      removeButton.type = 'button';
+      removeButton.className = 'danger';
+      removeButton.disabled = user.username === state.auth.username;
+      removeButton.title = removeButton.disabled ? 'Ask another administrator to remove this user.' : '';
+      removeButton.addEventListener('click', async () => {
+        if (!window.confirm('Remove admin user ' + user.username + '?')) return;
+        try {
+          const result = await post({ action: 'user_delete', username: user.username });
+          applyAuth(result.auth || {});
+          note('User removed.');
+        } catch (error) { note(error.message, true); }
+      });
+      actions.append(saveButton, removeButton);
+      actionCell.append(actions);
+      row.append(actionCell);
+      rows.append(row);
+    }
+  }
+  function applyAuth(auth) {
+    state.auth = Object.assign({
+      required: false, authenticated: false, role: null, username: null,
+      label: null, can_setup: false, users: []
+    }, auth || {});
+    csrf = state.auth.csrf || '';
+    const workspace = !state.auth.required || state.auth.authenticated;
+    $('workspace').classList.toggle('hidden', !workspace);
+    $('loginCard').classList.toggle('hidden', workspace);
+    $('logoutButton').classList.toggle('hidden', !state.auth.authenticated);
+    $('authPill').textContent = state.auth.required
+      ? (state.auth.authenticated ? (state.auth.label || state.auth.username) + ' · ' + state.auth.role : 'Sign in required')
+      : 'Gateway protected';
+    const isAdmin = !state.auth.required || state.auth.role === 'admin';
+    $('navUsers').classList.toggle('hidden', !isAdmin);
+    $('setupCard').classList.toggle('hidden', !state.auth.can_setup || !isAdmin);
+    $('usersCard').classList.toggle('hidden', !state.auth.required || !isAdmin);
+    state.users = Array.isArray(state.auth.users) ? state.auth.users : [];
+    renderUsers();
+    if (!isAdmin && $('navUsers').classList.contains('active')) setView('profiles');
+    if (!workspace) {
+      state.profiles = {}; state.assignments = {}; state.lists = {};
+    }
   }
 
   function renderProfiles() {
@@ -281,6 +568,85 @@
     catch (error) { message = error.message; bad = true; }
     note(message, bad);
   }
+  async function refreshAll() {
+    const data = await api('admin.php?action=status');
+    applyAuth(data.auth || {});
+    if (!state.auth.required || state.auth.authenticated) await reload();
+  }
+
+  for (const button of document.querySelectorAll('#nav button[data-view]')) {
+    button.addEventListener('click', () => setView(button.dataset.view));
+  }
+  $('refreshButton').addEventListener('click', async () => {
+    try { await refreshAll(); note('Refreshed.'); }
+    catch (error) { note(error.message, true); }
+  });
+  $('loginForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('loginSubmit').disabled = true;
+    try {
+      const result = await post({
+        action: 'login', username: $('loginUser').value.trim(), password: $('loginPassword').value
+      });
+      $('loginPassword').value = '';
+      applyAuth(result.auth || {});
+      await reload();
+      note('Signed in.');
+    } catch (error) { note(error.message, true); }
+    finally { $('loginSubmit').disabled = false; }
+  });
+  $('logoutButton').addEventListener('click', async () => {
+    try {
+      const result = await post({ action: 'logout' });
+      applyAuth(result.auth || {});
+      note('Signed out.');
+    } catch (error) { note(error.message, true); }
+  });
+  $('setupForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('setupSubmit').disabled = true;
+    try {
+      const username = $('setupUser').value.trim();
+      const password = $('setupPassword').value;
+      const result = await post({
+        action: 'setup', username: username, label: $('setupLabel').value.trim(), password: password
+      });
+      $('setupPassword').value = '';
+      applyAuth(result.auth || {});
+      await reload();
+      note('Admin passwords enabled. Keep gateway protection as well.');
+    } catch (error) { note(error.message, true); }
+    finally { $('setupSubmit').disabled = false; }
+  });
+  $('userAddForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('userAddSubmit').disabled = true;
+    try {
+      const result = await post({
+        action: 'user_add',
+        username: $('newUser').value.trim(), label: $('newUserLabel').value.trim(),
+        password: $('newUserPassword').value, role: $('newUserRole').value
+      });
+      $('newUser').value = ''; $('newUserLabel').value = ''; $('newUserPassword').value = '';
+      applyAuth(result.auth || {});
+      note('User added.');
+    } catch (error) { note(error.message, true); }
+    finally { $('userAddSubmit').disabled = false; }
+  });
+  $('passwordForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('passwordSubmit').disabled = true;
+    try {
+      const result = await post({
+        action: 'user_password',
+        current_password: $('currentPassword').value, new_password: $('newPassword').value
+      });
+      $('currentPassword').value = ''; $('newPassword').value = '';
+      applyAuth(result.auth || {});
+      note('Password changed.');
+    } catch (error) { note(error.message, true); }
+    finally { $('passwordSubmit').disabled = false; }
+  });
 
   $('profileSelect').addEventListener('change', showProfile);
   $('profileSave').addEventListener('click', async () => {
@@ -418,7 +784,7 @@
     await finish(message, bad);
   });
 
-  reload().then(() => note('Loaded.')).catch((error) => note(error.message, true));
+  refreshAll().then(() => note('Ready.')).catch((error) => note(error.message, true));
   </script>
 </body>
 </html>

@@ -966,6 +966,12 @@ fn import_footer_distinguishes_connection_mesh_access_quotes_and_missing_prices(
         price_label(&imports, &prices, true, account),
         aurora_i18n::tr!("import-total", cost = 10)
     );
+    // A grid that quotes no price (OpenSim with its economy off) uploads at
+    // zero instead of staying pending forever.
+    assert_eq!(
+        price_label(&imports, &Prices::default().for_grid(None), true, account),
+        aurora_i18n::tr!("import-total", cost = 0)
+    );
     assert_eq!(
         price_label(&imports, &Prices::default(), true, account),
         aurora_i18n::tr!("import-price-pending")

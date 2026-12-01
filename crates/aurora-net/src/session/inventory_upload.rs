@@ -624,6 +624,42 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_grid_without_the_inventory_readback_gets_the_circuit_upload() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        sock.writable().await.expect("viewer socket ready");
+        let simulator = UdpSocket::bind("127.0.0.1:0").await.expect("offline simulator");
+        let main = simulator.local_addr().expect("simulator address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = super::super::event_queue_tests::shared(crate::EventSender(events));
+        let mut session = super::super::event_queue_tests::two_regions(&sh, sock, main, "127.0.0.1:9".parse().expect("neighbour"));
+        // An older OpenSim offers the capability upload but not FetchInventory2.
+        session.sims.get_mut(&main).expect("sim").caps = Arc::new(HashMap::from([(
+            "NewFileAgentInventory".to_owned(),
+            "http://127.0.0.1:9/upload".to_owned(),
+        )]));
+        let data: Vec<u8> = (0..3000).map(|i| (i % 251) as u8).collect();
+        session.on_command(NetCommand::UploadAsset {
+            request: Uuid::new_v4(),
+            upload: crate::inventory::upload::Request {
+                kind: crate::inventory::upload::Kind::Texture,
+                folder: Uuid::new_v4(),
+                name: "OpenSim texture".to_owned(),
+                description: String::new(),
+                permissions: Default::default(),
+                expected_cost: 0,
+                data: data.clone(),
+            },
+        });
+        // The circuit carries the upload; CreateInventoryItem confirms the item,
+        // so no capability read-back is needed to finish it.
+        let upload: AssetUploadRequest = receive(&simulator).await;
+        assert_eq!(upload.asset_block.type_, 0);
+        assert!(upload.asset_block.asset_data.is_empty(), "large assets use Xfer");
+        assert_eq!(session.inventory_uploads.assets.len(), 1);
+        assert!(received.is_empty(), "the answer waits for AssetUploadComplete");
+    }
+
     #[test]
     fn xfer_prefix_and_final_bit_follow_llxfer() {
         let bytes: Vec<_> = (0..2500).map(|i| (i % 251) as u8).collect();

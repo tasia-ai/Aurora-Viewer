@@ -41,6 +41,9 @@ return [
     // private data directory and gateway-only admin protection. Set data_dir
     // to an absolute path outside the web root when the host needs one; do not
     // put a placeholder there, and never put a credential in this section.
+    // The admin panel can create admin-users.json beside the weather documents
+    // to enable its private multi-user login; that file holds password hashes,
+    // never plaintext, and is also outside the web root.
     // 'weather' => [
     //     'data_dir' => '/absolute/private/path/weather-data',
     //     'admin_ips' => ['203.0.113.10'],

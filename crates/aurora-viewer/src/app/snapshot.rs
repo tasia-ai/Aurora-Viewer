@@ -2476,19 +2476,23 @@ impl App {
     }
 
     /// Upload prices: the account's benefits (texture_upload_cost, by area
-    /// for the large ones), the demo's, or the economy's single price.
+    /// for the large ones), the demo's, or the economy's single price; a grid
+    /// that quotes none (an OpenSim grid with its economy off) uploads free.
     pub(super) fn photo_prices(&self) -> Prices {
-        let prices = if self.demo {
-            Prices {
+        if self.demo {
+            return Prices {
                 texture: Some(10),
                 large_texture: Some(40),
                 sound: Some(10),
                 animation: Some(10),
             }
-        } else {
-            self.world.login.as_ref().map(|l| Prices::from_login(&l.raw)).unwrap_or_default()
-        };
-        prices.with_fallback(self.world.upload_cost)
+            .with_fallback(self.world.upload_cost);
+        }
+        self.world
+            .login
+            .as_ref()
+            .map(|l| Prices::from_login(&l.raw).for_grid(self.world.upload_cost))
+            .unwrap_or_default()
     }
 
     /// What the window shows of a photo for the inventory.
