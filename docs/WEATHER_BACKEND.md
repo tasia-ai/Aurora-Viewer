@@ -26,7 +26,9 @@ a candidate from the folder named by `TASIA_PRIVATE_CONFIG` or
 `TASIA_WEATHER_PRIVATE_CONFIG`, so a host that already serves `apikeys.php`
 finds the store without a new setting. If our private code lives elsewhere, set
 `TASIA_WEATHER_STORE` to the absolute path of `store.php`; both routes try it
-first.
+first. The admin route also loads `auth.php` from the same folder as the store
+it found, so both private files must be deployed together. The public resolver
+does not need `auth.php`.
 
 The data directory is absolute and private. Choose one of:
 
@@ -45,33 +47,49 @@ stay outside `DOCUMENT_ROOT`; the route refuses a data directory under the web
 root.
 
 Create it with owner-only permissions (`0700` on Unix); the PHP process needs
-read and write access. The three JSON documents are written `0600`. The files
-are the source of truth: deleting them resets the service to its built-in
-`clear` profile and empty lists. Failures log only fixed codes such as
+read and write access. The three weather JSON documents and the optional
+`admin-users.json` are written `0600`. The weather files are the source of
+truth: deleting them resets the service to its built-in `clear` profile and
+empty lists. Failures log only fixed codes such as
 `weather_data_dir_unavailable`, `weather_data_path_must_be_private` or
 `invalid_weather_document`; no path or submitted identifier is logged.
 
 Protect both admin paths at the HTTPS gateway:
 
 - `/viewer/weather/admin.php` — JSON API, writes the documents;
-- `/viewer/weather/admin.html` — small admin panel using that API.
+- `/viewer/weather/admin.html` — admin panel using that API.
 
-There is deliberately no login, password, session, token or verifier in the
-PHP code or the panel: the gateway owns authentication. Where the gateway can
-pass the client address through, `weather.admin_ips` in the private config is
-an optional credential-free second check (exact `REMOTE_ADDR` matches). If it
-is absent or empty, only the gateway decides. The check is an exact
-`REMOTE_ADDR` match: behind a reverse proxy it sees the proxy, so either pass
-the real client address through or rely on the gateway alone. Listing the
-proxy address lets every client behind it write.
+**Gateway-only mode is the default and is unchanged.** Without a private
+`admin-users.json` file there is no login, password, token or protected session
+state in the deployment: the gateway owns authentication and the panel behaves
+exactly as it did before. Where the gateway can pass the client address through,
+`weather.admin_ips` in the private config is an optional credential-free
+second check (exact `REMOTE_ADDR` matches). If it is absent or empty, only the
+gateway decides. The check is an exact `REMOTE_ADDR` match: behind a reverse
+proxy it sees the proxy, so either pass the real client address through or
+rely on the gateway alone. Listing the proxy address lets every client behind
+it write.
+
+The panel can turn on an **optional multi-user login** without changing the
+gateway. Its "Admin users" section creates the first administrator and writes
+`admin-users.json` in the private data directory; from then on the panel asks
+for a user name and password and the API refuses anonymous writes. This is an
+explicit owner-authorized exception to the gateway-only contract, made on
+2026-12-01. Keep the gateway protection as well: the app login is a second
+check, not a replacement. Passwords are stored only as `password_hash()`
+values, never in plaintext, and only the private file and a server-side
+session cookie hold login state. Delete the file to return to gateway-only
+mode without touching weather documents.
 
 Gateway rate limits apply to every route. No route uses CORS, and no route
-logs a submitted identifier, path, address or document.
+logs a submitted identifier, path, address, password or document.
 
-A `GET /viewer/weather/admin.php?action=load` that answers `200` to an
-anonymous client means the gateway is not protecting the admin paths: anyone
-could then save or delete documents. Check it after every deployment and put
-the route behind the gateway (or the optional address check) before using it.
+In gateway-only mode, a `GET /viewer/weather/admin.php?action=load` that
+answers `200` to an anonymous client means the gateway is not protecting the
+admin paths: anyone could then save or delete documents. Check it after every
+deployment and put the route behind the gateway (or the optional address
+check) before using it. With `admin-users.json` present, that same anonymous
+`GET` must answer `401 login_required`.
 
 ## Files
 
@@ -80,8 +98,9 @@ the route behind the gateway (or the optional address check) before using it.
 | `profiles.json` | Named weather profiles: `label` plus a full viewer `WeatherSettings` object in `settings` |
 | `lists.json` | Named people lists: `label` plus an array of avatar UUIDs in `members` |
 | `assignments.json` | The `default` profile id and maps for `agent`, `people`, `group`, `parcel`, `region` and `grid` |
+| `admin-users.json` | Optional login users: `schema_version: 1`, then `users` keyed by lowercase slug with `label`, `role`, `password_hash` and `updated_at` |
 
-Each document has `schema_version: 2`. Profile and list ids are lowercase slugs
+Each weather document has `schema_version: 2`. Profile and list ids are lowercase slugs
 matching `[a-z0-9][a-z0-9_-]{0,63}`. Grid slugs match
 `[a-z0-9][a-z0-9._-]{0,126}` and are lower-cased; use a stable public id such
 as `agni`, `aditi` or the viewer's login host. Every non-default assignment is
@@ -169,9 +188,18 @@ names, chat and IM are left alone, and nothing is sent back to the grid.
 
 ## Admin API
 
+`GET /viewer/weather/admin.php?action=status` returns the public
+`auth` state: `required`, `authenticated`, `username`, `label`, `role`,
+`can_setup`, and, for a gateway-only deployment or a signed-in administrator,
+a sanitized `users` array. It never returns a password hash. A signed-in
+session also receives a per-session `csrf` nonce from this action.
+
 `GET /viewer/weather/admin.php?action=load` returns
-`{"schema_version":2,"generated_at":"…","documents":{…}}` with the three
-validated documents.
+`{"schema_version":2,"generated_at":"…","documents":{…},"auth":{…}}` with the
+three validated documents and the same auth state without the nonce. In
+gateway-only mode this is the original `200` response plus an `auth` object;
+with `admin-users.json` present, an anonymous client receives
+`401 login_required`.
 
 `POST /viewer/weather/admin.php` takes one JSON body:
 
@@ -185,8 +213,34 @@ validated documents.
 
 It returns `{"saved":true,"kind":"…"}`. A second POST action,
 `{"action":"delete_list","id":"…"}`, removes a people list and its assignment
-in one locked write and returns `{"deleted":true,"id":"…"}`. A document that
-does not validate returns `400 invalid_document`; a request over 1 MiB returns
+in one locked write and returns `{"deleted":true,"id":"…"}`.
+
+When app login is enabled, every POST except `login` must send the nonce in
+`X-Tasia-Weather-CSRF`; `logout` needs the nonce even though it only clears the
+session. Login and user actions are:
+
+| Action | Fields | Access |
+|---|---|---|
+| `login` | `username`, `password` | gateway only, before sign-in |
+| `setup` | `username`, `label`, `password` | gateway only, only while no users file exists |
+| `logout` | — | signed-in user |
+| `user_add` | `username`, `label`, `password`, `role` (`admin` or `editor`) | administrator |
+| `user_update` | `username`, `label`, `role`, optional `password` | administrator |
+| `user_delete` | `username` | administrator |
+| `user_password` | `current_password`, `new_password` | signed-in user, for their own account |
+
+The first `setup` creates the file and signs that administrator in. User
+actions are refused until that file exists, so a gateway-only deployment cannot
+accidentally create a first editor. Editors can save weather documents; only
+administrators can manage users. The last
+administrator cannot be demoted or removed. A bad password, a duplicate or
+unknown user, a weak passphrase (under 8 characters) and a last-admin change
+return `400`; a missing session returns `401`; a missing or wrong nonce, or an
+editor trying to manage users, returns `403`; five failed sign-ins pause that
+session for 30 seconds with `429`. Sessions use an HttpOnly, `SameSite=Strict`
+cookie scoped to the weather admin path, expire after 30 idle minutes, and
+re-read the role from `admin-users.json` on every request. A document that does
+not validate returns `400 invalid_document`; a request over 1 MiB returns
 `413 request_too_large`; other methods return `405 method_not_allowed`. The
 admin panel sends `fetch` requests with same-origin credentials to the same
 paths.
@@ -194,16 +248,19 @@ paths.
 The panel lets an operator create and edit weather profiles, add and remove
 people by avatar UUID, name lists, and assign a profile to any scope. A grid
 field supplies the slug for every non-default scope, including a list's
-weather. It does not store names, e-mail addresses, account details or any
-credential.
+weather. People lists still store avatar UUIDs only: no names, e-mail
+addresses, account details or plaintext password is kept there or in any
+weather document.
 
 ## Tests
 
 Run `powershell backend/tests/run.ps1` (or `./backend/tests/run.ps1` from a
 PowerShell prompt). It requires a PHP 8.0+ CLI; when PHP is not installed the
-runner says so and exits without running tests. The tests cover document
-creation and validation, slider bounds, UUID, grid and slug checks, scope
-priority, cross-grid separation for the same region, people-list privacy,
-cross-document references, atomic saves and the optional address check. They
-need no network access and use a private temporary directory that is removed
-afterwards.
+runner says so and exits without running tests. The 58 weather-store checks
+cover document creation and validation, slider bounds, UUID, grid and slug
+checks, scope priority, cross-grid separation for the same region, people-list
+privacy, cross-document references, atomic saves and the optional address
+check. The 34 auth checks cover the gateway-only fallback, first-admin setup,
+hashed storage, user roles and limits, last-admin protection, password changes,
+session state, CSRF and safe JSON sent to the panel. They need no network
+access and use a private temporary directory that is removed afterwards.
