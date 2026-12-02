@@ -24,6 +24,33 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+// Android's winit backend does not expose the desktop modifier supplement or
+// scancode conversion. Never fabricate a native scancode for media forwarding.
+fn gesture_logical_key(event: &winit::event::KeyEvent) -> winit::keyboard::Key {
+    #[cfg(not(target_os = "android"))]
+    {
+        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+        event.key_without_modifiers()
+    }
+    #[cfg(target_os = "android")]
+    {
+        event.logical_key.clone()
+    }
+}
+
+fn media_scancode(key: PhysicalKey) -> Option<u32> {
+    #[cfg(not(target_os = "android"))]
+    {
+        use winit::platform::scancode::PhysicalKeyExtScancode;
+        Some(key.to_scancode().unwrap_or(0))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = key;
+        None
+    }
+}
+
 mod about;
 mod animation_explorer;
 mod ao;
@@ -10046,13 +10073,12 @@ impl App {
     /// The headset has no viewer UI yet. Restrict keyboard actions so an
     /// accidental shortcut cannot open an invisible window or enter text.
     fn vr_keyboard_input(&mut self, key: &winit::event::KeyEvent) {
-        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
         let PhysicalKey::Code(code) = key.physical_key else {
             return;
         };
         let code = crate::keybinds::binding_code(code, &key.logical_key);
         let input = Input::key(code);
-        let gesture = crate::gestures::keys::from_key(code, &key.key_without_modifiers());
+        let gesture = crate::gestures::keys::from_key(code, &gesture_logical_key(key));
         if key.state == ElementState::Released {
             self.down.remove(&input);
             self.check_temp_run();
@@ -27245,8 +27271,7 @@ impl ApplicationHandler for App {
                     }
                     // Releases always go through so keys never get stuck.
                     let typing = self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx);
-                    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-                    let gesture_key = crate::gestures::keys::from_key(code, &ke.key_without_modifiers());
+                    let gesture_key = crate::gestures::keys::from_key(code, &gesture_logical_key(ke));
                     if !pressed && let Some(key) = gesture_key {
                         self.gesture_state.manager.release(Some(key));
                     }
@@ -27280,20 +27305,19 @@ impl ApplicationHandler for App {
                     let letter = crate::media::keys::layout_letter(&ke.logical_key);
                     let web = self.focused_web();
                     let web_focused = web.is_some();
-                    if !typing && let Some(p) = web {
-                        use winit::platform::scancode::PhysicalKeyExtScancode;
-                        let scancode = ke.physical_key.to_scancode().unwrap_or(0);
-                        if crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods)
-                            || crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
-                            || pressed
-                        {
-                            return;
-                        }
+                    if !typing && let Some(p) = web
+                        && (crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods)
+                            || media_scancode(ke.physical_key).is_some_and(|scancode| {
+                                crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
+                            })
+                            || pressed)
+                    {
+                        return;
                     }
                     // a focused media page gets the keyboard (LLViewerMediaFocus)
-                    if self.media.focus.is_some() && !typing && (!resp.consumed || !pressed) {
-                        use winit::platform::scancode::PhysicalKeyExtScancode;
-                        let scancode = ke.physical_key.to_scancode().unwrap_or(0);
+                    if self.media.focus.is_some() && !typing && (!resp.consumed || !pressed)
+                        && let Some(scancode) = media_scancode(ke.physical_key)
+                    {
                         let mods = aurora_media::Modifiers {
                             control: self.ctrl,
                             alt: self.alt,
