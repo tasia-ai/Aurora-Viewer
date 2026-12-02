@@ -14964,6 +14964,8 @@ impl App {
         self.gaming_mode_frame(gfx.renderer.vr_engaged());
         if stats.presented && !gfx.shown && !self.exit_windows_hidden {
             gfx.shown = true;
+            #[cfg(target_os = "android")]
+            crate::android_startup::ready();
             // On Windows, maximizing can show even a hidden window. Defer
             // it until its client area already contains a rendered image;
             // shown once, with the focus (window_show.rs)
@@ -23348,8 +23350,6 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        #[cfg(target_os = "android")]
-        crate::android_startup::ready();
         let mut renderer = renderer;
         if std::mem::take(&mut self.settings.new_profile) {
             // a first launch: the graphics level from the card, like

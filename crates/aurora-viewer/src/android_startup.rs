@@ -60,6 +60,6 @@ pub fn ready() {
             Err(error) => log::warn!("Android startup marker could not be removed: {error}"),
         }
     }
-    logcat(c"renderer ready");
-    log::info!("Android startup: renderer ready");
+    logcat(c"first frame presented");
+    log::info!("Android startup: first frame presented");
 }

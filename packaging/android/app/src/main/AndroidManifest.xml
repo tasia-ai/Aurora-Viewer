@@ -9,6 +9,7 @@
         android:label="Tasia Viewer">
         <activity
             android:name=".StartupActivity"
+            android:launchMode="singleTask"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -16,7 +17,8 @@
             </intent-filter>
         </activity>
         <activity
-            android:name="android.app.NativeActivity"
+            android:name=".ViewerActivity"
+            android:launchMode="singleTask"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density"
             android:exported="false">
             <meta-data android:name="android.app.lib_name" android:value="aurora_viewer" />
