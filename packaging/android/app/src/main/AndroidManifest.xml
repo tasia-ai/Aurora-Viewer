@@ -5,7 +5,6 @@
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
-        android:hasCode="false"
         android:label="Tasia Viewer">
         <activity
             android:name="android.app.NativeActivity"

@@ -123,6 +123,8 @@ version = "4"
 
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30", features = ["android-native-activity"] }
+jni = "0.22.4"
+rustls-platform-verifier = "0.7.1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Clipboard image import is available on every desktop platform.
