@@ -14,7 +14,7 @@ pub struct SharedMemory {
     size: usize,
     #[cfg(windows)]
     handle: windows_sys::Win32::Foundation::HANDLE,
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     // closed after the unmapping, when the segment drops
     _fd: std::os::fd::OwnedFd,
     addr: *mut u8,
@@ -60,7 +60,7 @@ impl SharedMemory {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     pub fn create(size: usize) -> Option<SharedMemory> {
         use std::os::fd::{FromRawFd, OwnedFd};
         let name = format!("/LL{}_{}", std::process::id(), SEGMENT_NUMBER.fetch_add(1, Ordering::Relaxed));
@@ -110,7 +110,9 @@ impl SharedMemory {
         }
     }
 
-    #[cfg(not(any(windows, unix)))]
+    // Android has no POSIX named shm_open objects. A private mapping cannot
+    // substitute for the named segment required by the plugin protocol.
+    #[cfg(any(target_os = "android", not(any(windows, unix))))]
     pub fn create(_size: usize) -> Option<SharedMemory> {
         let _ = SEGMENT_NUMBER.load(Ordering::Relaxed);
         None
@@ -145,7 +147,7 @@ impl Drop for SharedMemory {
         // SAFETY: addr / size are the mapping made in `create`; the name is
         // usually unlinked by the plugin already (an error is then expected).
         // The descriptor closes with `_fd`.
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "android")))]
         unsafe {
             libc::munmap(self.addr as *mut libc::c_void, self.size);
             if let Ok(cname) = std::ffi::CString::new(self.name.clone()) {
@@ -155,7 +157,7 @@ impl Drop for SharedMemory {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(target_os = "android")))]
 mod tests {
     use super::*;
 
@@ -184,5 +186,15 @@ mod tests {
         }
         assert_eq!(seg.bytes()[100], 42);
         assert!(seg.bytes()[..100].iter().all(|&b| b == 0));
+    }
+}
+
+#[cfg(all(test, target_os = "android"))]
+mod android_tests {
+    use super::SharedMemory;
+
+    #[test]
+    fn named_plugin_segments_are_unsupported() {
+        assert!(SharedMemory::create(4096).is_none());
     }
 }
