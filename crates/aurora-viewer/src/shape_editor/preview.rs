@@ -725,6 +725,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(target_os = "android", target_arch = "x86_64")))]
     fn texture_hints_read_progressive_jpeg_and_cache_only_bc7_pixels() {
         let scene = scene(Arc::new(AvatarLibrary::load()));
         let id = Uuid::from_u128(111);

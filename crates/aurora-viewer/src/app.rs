@@ -24,6 +24,33 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+// Android's winit backend does not expose the desktop modifier supplement or
+// scancode conversion. Never fabricate a native scancode for media forwarding.
+fn gesture_logical_key(event: &winit::event::KeyEvent) -> winit::keyboard::Key {
+    #[cfg(not(target_os = "android"))]
+    {
+        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+        event.key_without_modifiers()
+    }
+    #[cfg(target_os = "android")]
+    {
+        event.logical_key.clone()
+    }
+}
+
+fn media_scancode(key: PhysicalKey) -> Option<u32> {
+    #[cfg(not(target_os = "android"))]
+    {
+        use winit::platform::scancode::PhysicalKeyExtScancode;
+        Some(key.to_scancode().unwrap_or(0))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = key;
+        None
+    }
+}
+
 mod about;
 mod animation_explorer;
 mod ao;
@@ -660,6 +687,10 @@ pub struct App {
     rt_walk_demo: double_click::RtWalkDemo,
     /// Cursor position in physical pixels.
     cursor_pos: (f32, f32),
+    #[cfg(target_os = "android")]
+    mobile_touch: crate::mobile_input::TouchRouter,
+    #[cfg(target_os = "android")]
+    mobile_renderer_suspended: bool,
     /// Last walk-key press (for double-tap running) and the active temporary run.
     last_tap: Option<(u8, Instant)>,
     temp_run: Option<u8>,
@@ -849,6 +880,8 @@ pub struct App {
     /// so an in-world frame can poll it; its last accepted profile is drawn
     /// locally and never written back to the grid.
     shared_weather: Option<crate::tasia_shared_weather::Service>,
+    /// The Sea panel's settings as last saved.
+    sea_saved: crate::weather::sea::SeaSettings,
     /// The weather's wind, in gusts.
     weather_wind: crate::weather::Wind,
     /// How far the wind has carried the weather's fog (weather/fog.rs).
@@ -2139,6 +2172,10 @@ impl App {
             build_demo: Default::default(),
             rt_walk_demo: Default::default(),
             cursor_pos: (0.0, 0.0),
+            #[cfg(target_os = "android")]
+            mobile_touch: crate::mobile_input::TouchRouter::default(),
+            #[cfg(target_os = "android")]
+            mobile_renderer_suspended: false,
             last_tap: None,
             temp_run: None,
             rlva_temprun: false,
@@ -2224,6 +2261,7 @@ impl App {
             rain_last: None,
             weather_saved: Default::default(),
             shared_weather: crate::tasia_shared_weather::Service::from_environment(),
+            sea_saved: Default::default(),
             weather_wind: Default::default(),
             fog_drift: Default::default(),
             weather_now: Default::default(),
@@ -5187,6 +5225,42 @@ impl App {
 
     // ------------------------------------------------------------------ input
 
+    #[cfg(target_os = "android")]
+    fn mobile_gesture(&mut self, gesture: crate::mobile_input::Gesture) {
+        if !self.in_world() || self.exit_prompt.open {
+            return;
+        }
+        let ppp = self.egui_ctx.pixels_per_point();
+        if !self.camera.mouselook() && !self.studio_transition.busy() && !self.avatar_studio.active {
+            let [x, y] = gesture.orbit;
+            if x != 0.0 || y != 0.0 {
+                self.camera
+                    .orbit_drag(x * ppp, y * ppp, self.settings.mouse_sensitivity, &mut self.world.agent);
+            }
+            let [x, y] = gesture.pan;
+            if x != 0.0 || y != 0.0 {
+                let width = self.gfx.as_ref().map_or(1280.0, |g| g.renderer.size().0 as f32);
+                self.camera
+                    .drag(crate::camera::ToolMode::Pan, x * ppp, y * ppp, width, &mut self.world.agent);
+            }
+            if gesture.pinch != 0.0 && self.camera.free().is_none() {
+                self.camera_wheel(-gesture.pinch / 60.0);
+            }
+        }
+        if let Some((pos, button)) = gesture
+            .tap
+            .map(|p| (p, MouseButton::Left))
+            .or_else(|| gesture.hold.map(|p| (p, MouseButton::Right)))
+        {
+            self.cursor_pos = (pos[0] * ppp, pos[1] * ppp);
+            // A window may have appeared since the gesture began.
+            if !self.ui_takes_pointer() {
+                self.mouse_input(button, true, false);
+                self.mouse_input(button, false, false);
+            }
+        }
+    }
+
     /// LLTracker::handleMouseDown: only the visible destination marker
     /// takes the press. UI, worn HUDs and camera modifiers keep priority.
     fn beacon_hover(&self) -> bool {
@@ -7290,6 +7364,42 @@ impl App {
         } else {
             self.camera.position
         }
+    }
+
+    /// The linksets selected in Edit (their roots' object indices): they
+    /// stop riding the waves while they are (scene/water_ride.rs).
+    fn held_for_water(&self) -> Vec<usize> {
+        if !self.build.open {
+            return Vec::new();
+        }
+        self.build
+            .selection
+            .iter()
+            .filter_map(|key| self.world.objects.index_of(key))
+            .map(|i| self.world.objects.linkset_root(i))
+            .collect()
+    }
+
+    /// The wind that raises the sea of enhanced water (m/s, blowing
+    /// toward), as the Sea panel says (`weather::sea::SeaSettings::wind`):
+    /// by default Aurora Weather's while its wind blows, the region's at
+    /// the camera otherwise. In the water demo, its own
+    /// (`demo::water::sea_wind`), unless the panel sets the sea itself.
+    fn sea_wind(&self) -> glam::Vec2 {
+        let sea = &self.settings.sea;
+        if self.demo
+            && sea.source != crate::weather::sea::SeaSource::Mine
+            && let Some(wind) = crate::demo::water::sea_wind()
+        {
+            return wind;
+        }
+        let weather = (self.weather_now.wind_range().1 > 0.0).then_some(self.weather_wind.now);
+        let region = self
+            .world
+            .main()
+            .map_or(Vec3::ZERO, |r| r.wind.velocity(self.camera.position, r.heightmap.size_x as f32))
+            .truncate();
+        sea.wind(region, weather)
     }
 
     /// audio_update_wind: the wind at our avatar, heard while flying above
@@ -9963,13 +10073,12 @@ impl App {
     /// The headset has no viewer UI yet. Restrict keyboard actions so an
     /// accidental shortcut cannot open an invisible window or enter text.
     fn vr_keyboard_input(&mut self, key: &winit::event::KeyEvent) {
-        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
         let PhysicalKey::Code(code) = key.physical_key else {
             return;
         };
         let code = crate::keybinds::binding_code(code, &key.logical_key);
         let input = Input::key(code);
-        let gesture = crate::gestures::keys::from_key(code, &key.key_without_modifiers());
+        let gesture = crate::gestures::keys::from_key(code, &gesture_logical_key(key));
         if key.state == ElementState::Released {
             self.down.remove(&input);
             self.check_temp_run();
@@ -11327,6 +11436,11 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        {
+            let gesture = self.mobile_touch.poll(Instant::now());
+            self.mobile_gesture(gesture);
+        }
         // the input this frame reads came with the events just handled: its
         // time to the screen starts here (Performance › latency, pacing.rs)
         if let Some(g) = &mut self.gfx {
@@ -12385,9 +12499,14 @@ impl App {
                 &mut self.panels,
                 self.frame_count,
                 self.start.elapsed().as_secs_f32(),
+                &self.scene.lists.water_sea,
             )
         {
             gfx.renderer.apply_settings(self.photo_render_settings());
+        }
+        // the water demo's reef, a mesh whose box is nothing like it
+        if self.demo && matches!(self.screen, Screen::World) && crate::demo::water::reef_to_install() {
+            self.scene.install_demo_reef(&mut gfx.renderer);
         }
         // the order of the blended faces: the user's, the exact one only
         // where the renderer draws it (not under MSAA, scene/blend_order.rs)
@@ -13474,11 +13593,41 @@ impl App {
         self.scene.mirror_plane = mirror.as_ref().map(|m| (m.point, m.normal));
         t_part = self.scene.parts.lap(Part::ParamsMirror, t_part);
         if in_world {
+            if self.demo && crate::demo::water::sea_panel_setup(&mut self.settings) {
+                self.env_ui.weather_open = true;
+                self.env_ui.open_sea_page();
+            }
+            let wind = self.sea_wind();
+            let tune = self.settings.sea.tune();
             self.scene.update_water_effects(
                 &self.world,
                 self.camera.position,
+                // what it looks at, for where the sea grid lies
+                self.camera.target,
                 world_clock(),
                 self.settings.water_effects.render(),
+                wind,
+                tune,
+                // the sea grid's shore maps made since (water_shore.rs)
+                std::mem::take(&mut gfx.renderer.shore_maps),
+            );
+            // the avatars get wet in it (scene/avatar_wet.rs, run as the
+            // anchors are written)
+            self.scene.avatar_wet.settings = Some(self.settings.water_effects.render());
+            self.scene.avatar_wet.clock = world_clock();
+            self.scene.avatar_wet.eye = self.camera.position;
+            // and the flexible prims under it sway with it (scene/flexible.rs)
+            self.scene.flexi_water = Some((self.settings.water_effects.render(), world_clock()));
+            // floating objects ride the same sea (scene/water_ride.rs)
+            let held = self.held_for_water();
+            crate::scene::water_ride::update(
+                &mut self.world,
+                self.settings.water_effects.render(),
+                &self.scene.lists.water_sea,
+                &self.scene.lists.water_ground,
+                world_clock(),
+                self.camera.position,
+                &held,
             );
         }
         // particles
@@ -13811,6 +13960,7 @@ impl App {
             snow_fallen: self.scene.snow_trails.fallen,
             rain_look: aurora_render::RainLook {
                 snow_detail: self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0),
+                water_foam: self.scene.water_foam.slot(&mut gfx.renderer).unwrap_or(0),
                 // AURORA_SNOW_LYING=<0..1>: snow held at least that deep
                 // (demo captures of deep snow, which takes minutes to gather).
                 // Not with "Snow settles" off: the floor laid it again every
@@ -14258,6 +14408,9 @@ impl App {
             // the second, or a click that changed a row's size is lost.
             actions.merge(self.draw_ui(ui, &projector, &gfx.renderer));
             self.studio_overlay(ui.ctx());
+            if self.demo {
+                crate::demo::water::sea_panel(ui.ctx(), &self.scene.lists.water_sea);
+            }
             actions.ui_scale_changed |= ui::options::scale_keyboard(ui.ctx(), &mut self.settings.ui_scale);
             crate::outside::carry::hint(ui.ctx(), &self.palette);
             if inventory_drop.is_empty() {
@@ -14826,6 +14979,8 @@ impl App {
         self.gaming_mode_frame(gfx.renderer.vr_engaged());
         if stats.presented && !gfx.shown && !self.exit_windows_hidden {
             gfx.shown = true;
+            #[cfg(target_os = "android")]
+            crate::android_startup::ready();
             // On Windows, maximizing can show even a hidden window. Defer
             // it until its client area already contains a rendered image;
             // shown once, with the focus (window_show.rs)
@@ -22770,6 +22925,7 @@ impl App {
                     self.env_ui.shared_weather_enabled = service.enabled();
                     self.env_ui.shared_weather_status = service.status();
                 }
+                let water_before = self.settings.water_effects.clone();
                 let env_actions = self.env_ui.show_selector(
                     &ctx,
                     &p,
@@ -22779,7 +22935,17 @@ impl App {
                     &mut open,
                     &mut lighting,
                     &mut self.settings.weather,
+                    &mut self.settings.sea,
+                    // enhanced water's switch and the wet look, on the Sea page
+                    &mut self.settings.water_effects,
+                    // the sea drawn now, for the Sea page's preview
+                    &self.scene.lists.water_sea,
                 );
+                // applied (to the renderer too) and saved as a change of
+                // Preferences
+                if self.settings.water_effects != water_before {
+                    self.folders.settings_changed = true;
+                }
                 self.panels.environment = open;
                 if let Some(enabled) = self.env_ui.shared_weather_toggle.take()
                     && let Some(service) = self.shared_weather.as_mut()
@@ -22787,8 +22953,11 @@ impl App {
                     service.set_enabled(enabled);
                 }
                 // the weather saved once a slider is let go
-                if self.settings.weather != self.weather_saved && !ctx.input(|i| i.pointer.any_down()) {
+                if (self.settings.weather != self.weather_saved || self.settings.sea != self.sea_saved)
+                    && !ctx.input(|i| i.pointer.any_down())
+                {
                     self.weather_saved = self.settings.weather.clone();
+                    self.sea_saved = self.settings.sea.clone();
                     self.settings.save();
                 }
                 // Quick preferences' environment block shares the window's
@@ -23063,8 +23232,19 @@ impl UiActions {
 }
 
 impl ApplicationHandler for App {
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.mobile_touch.clear();
+        self.suspend_android_renderer();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_some() {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if self.mobile_renderer_suspended {
+            self.resume_android_renderer(event_loop);
             return;
         }
         // captures keep a fixed, predictable window
@@ -23156,10 +23336,14 @@ impl ApplicationHandler for App {
             crate::mac_window_menu::install();
         }
         sync_auto_render_scale(&mut self.settings, window.scale_factor());
+        #[cfg(target_os = "android")]
+        crate::android_startup::renderer();
         let created = self.open_renderer(&window);
         let renderer = match created {
             Ok(r) => r,
             Err(e) => {
+                #[cfg(target_os = "android")]
+                crate::android_startup::renderer_failed();
                 log::error!("renderer initialisation failed: {e}");
                 let message = if cfg!(target_os = "macos") {
                     aurora_i18n::tr!("app-aurora-viewer-unable-to-initialize-metal", e = format!("{}", e))
@@ -26744,6 +26928,43 @@ impl ApplicationHandler for App {
             self.apply_fullscreen_setting();
             return;
         }
+        #[cfg(target_os = "android")]
+        if let WindowEvent::Touch(touch) = &event {
+            let ppp = self.egui_ctx.pixels_per_point();
+            let pos = [touch.location.x as f32 / ppp, touch.location.y as f32 / ppp];
+            let over_ui = !self.in_world()
+                || self.exit_prompt.open
+                // egui's pointer state can still describe a previous contact.
+                // Also hit-test this contact against the last drawn UI layers.
+                || self.egui_ctx.layer_id_at(egui::pos2(pos[0], pos[1])).is_some_and(|layer| layer.order > egui::Order::Background)
+                || crate::ui::widgets::pointer_over_ui(&self.egui_ctx, egui::pos2(pos[0], pos[1]));
+            if touch.phase != winit::event::TouchPhase::Started {
+                self.mobile_touch.cancel_world_over_ui(over_ui);
+            }
+            let (owned, gesture) = match touch.phase {
+                winit::event::TouchPhase::Started => (
+                    self.mobile_touch.start(touch.id, pos, over_ui, Instant::now()),
+                    crate::mobile_input::Gesture::default(),
+                ),
+                winit::event::TouchPhase::Moved => self.mobile_touch.move_to(touch.id, pos),
+                winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => {
+                    self.mobile_touch
+                        .end(touch.id, pos, Instant::now(), touch.phase == winit::event::TouchPhase::Cancelled)
+                }
+            };
+            if owned {
+                self.last_input = Instant::now();
+                self.mobile_gesture(gesture);
+                if let Some(g) = &self.gfx {
+                    g.window.request_redraw();
+                }
+                return;
+            }
+        }
+        #[cfg(target_os = "android")]
+        if matches!(&event, WindowEvent::Focused(false)) {
+            self.mobile_touch.clear();
+        }
         let Some(g) = self.gfx.as_mut() else {
             return;
         };
@@ -27056,8 +27277,7 @@ impl ApplicationHandler for App {
                     }
                     // Releases always go through so keys never get stuck.
                     let typing = self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx);
-                    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-                    let gesture_key = crate::gestures::keys::from_key(code, &ke.key_without_modifiers());
+                    let gesture_key = crate::gestures::keys::from_key(code, &gesture_logical_key(ke));
                     if !pressed && let Some(key) = gesture_key {
                         self.gesture_state.manager.release(Some(key));
                     }
@@ -27091,20 +27311,19 @@ impl ApplicationHandler for App {
                     let letter = crate::media::keys::layout_letter(&ke.logical_key);
                     let web = self.focused_web();
                     let web_focused = web.is_some();
-                    if !typing && let Some(p) = web {
-                        use winit::platform::scancode::PhysicalKeyExtScancode;
-                        let scancode = ke.physical_key.to_scancode().unwrap_or(0);
-                        if crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods)
-                            || crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
-                            || pressed
-                        {
-                            return;
-                        }
+                    if !typing && let Some(p) = web
+                        && (crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods)
+                            || media_scancode(ke.physical_key).is_some_and(|scancode| {
+                                crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
+                            })
+                            || pressed)
+                    {
+                        return;
                     }
                     // a focused media page gets the keyboard (LLViewerMediaFocus)
-                    if self.media.focus.is_some() && !typing && (!resp.consumed || !pressed) {
-                        use winit::platform::scancode::PhysicalKeyExtScancode;
-                        let scancode = ke.physical_key.to_scancode().unwrap_or(0);
+                    if self.media.focus.is_some() && !typing && (!resp.consumed || !pressed)
+                        && let Some(scancode) = media_scancode(ke.physical_key)
+                    {
                         let mods = aurora_media::Modifiers {
                             control: self.ctrl,
                             alt: self.alt,

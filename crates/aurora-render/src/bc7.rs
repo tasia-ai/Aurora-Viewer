@@ -19,7 +19,14 @@
 //! there into holes or specks. Without alpha, every block decodes at alpha
 //! 255 ([`seal_opaque`]) for the same reason.
 
+#![cfg_attr(all(target_os = "android", target_arch = "x86_64"), allow(dead_code))]
+
+#[cfg(not(all(target_os = "android", target_arch = "x86_64")))]
 use intel_tex_2::{RgbaSurface, bc7};
+
+/// Whether this build contains the native BC7 encoder. Decoding cached BC7
+/// remains available independently of this and of GPU BC support.
+pub const ENCODER_AVAILABLE: bool = !cfg!(all(target_os = "android", target_arch = "x86_64"));
 
 /// A texel channel off by more than this (of 255) puts its block off. With
 /// alpha, color errors count as much as the texel shows (weighted by the
@@ -40,6 +47,7 @@ pub type Chain = Vec<(u32, u32, Vec<u8>)>;
 /// with the same level sizes in texels. `alpha`: the texture has
 /// see-through texels. None when level 0 is not made of whole blocks, when
 /// a level is short, or when the texture would be harmed.
+#[cfg(not(all(target_os = "android", target_arch = "x86_64")))]
 pub fn encode_chain(mips: &[(u32, u32, Vec<u8>)], alpha: bool) -> Option<Chain> {
     let (w, h, _) = mips.first()?;
     if *w == 0 || *h == 0 || !w.is_multiple_of(4) || !h.is_multiple_of(4) {
@@ -61,10 +69,32 @@ pub fn encode_chain(mips: &[(u32, u32, Vec<u8>)], alpha: bool) -> Option<Chain> 
     try_chain(&single_line, mips, alpha).or_else(|| alpha.then(|| try_chain(&bc7::alpha_ultra_fast_settings(), mips, alpha)).flatten())
 }
 
+/// Without the Android x86_64 kernel, retain the original RGBA mip chain.
+#[cfg(all(target_os = "android", target_arch = "x86_64"))]
+pub fn encode_chain(_mips: &[(u32, u32, Vec<u8>)], _alpha: bool) -> Option<Chain> {
+    None
+}
+
+#[cfg(all(test, target_os = "android", target_arch = "x86_64"))]
+mod android_emulator_tests {
+    use super::*;
+
+    #[test]
+    fn encoding_is_unavailable_but_cached_blocks_still_decode() {
+        let rgba = vec![255; 4 * 4 * 4];
+        assert!(encode_chain(&[(4, 4, rgba)], false).is_none());
+        // A mode 6 block remains decodable without the encoder.
+        let mut block = [0; 16];
+        block[0] = 0x40;
+        assert_eq!(decode_level(&block, 4, 4).map(|pixels| pixels.len()), Some(64));
+    }
+}
+
 /// The chain encoded with `settings`, unless a level comes out harmed. Every
 /// level is checked, not only the first: what is on screen is most often a
 /// reduced level, and the reduced levels are the harder ones (more detail
 /// per block). Level 0 first, which settles most refusals at once.
+#[cfg(not(all(target_os = "android", target_arch = "x86_64")))]
 fn try_chain(settings: &bc7::EncodeSettings, mips: &[(u32, u32, Vec<u8>)], alpha: bool) -> Option<Chain> {
     let mut out = Vec::with_capacity(mips.len());
     for (w, h, rgba) in mips {
@@ -132,6 +162,7 @@ fn under_opaque(src: &[u8; 64]) -> bool {
 /// texels when the encoder still misses an end ([`snap_alpha`]: in mixed
 /// blocks it puts them a few steps in). Every block is looked at, not a
 /// sample: one block off is enough to show.
+#[cfg(not(all(target_os = "android", target_arch = "x86_64")))]
 fn mend_alpha_ends(rgba: &[u8], blocks: &mut [u8], w: usize, h: usize) -> bool {
     let columns = w.div_ceil(4);
     let mut decoded = [0u8; 64];
@@ -292,6 +323,7 @@ fn mend_mode6(block: &mut [u8], src: &[u8; 64]) -> bool {
 
 /// Blocks of one level; a level that is not made of whole blocks is padded
 /// with its edge texels (they only show through filtering at the border).
+#[cfg(not(all(target_os = "android", target_arch = "x86_64")))]
 fn encode_level(settings: &bc7::EncodeSettings, w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let (pw, ph) = (w.next_multiple_of(4), h.next_multiple_of(4));
     if (pw, ph) == (w, h) {
@@ -404,7 +436,7 @@ fn block_off(rgba: &[u8], decoded: &[u8; 64], w: usize, bx: usize, by: usize, al
     false
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(all(target_os = "android", target_arch = "x86_64"))))]
 mod tests {
     use super::*;
     use crate::build_mips;

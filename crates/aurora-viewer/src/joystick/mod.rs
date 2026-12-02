@@ -3,6 +3,10 @@
 //! originally LGPL 2.1). Device I/O lives on a worker; the frame only copies
 //! its latest state. Axis numbers are native, including unmapped joysticks.
 
+#[cfg(not(target_os = "android"))]
+mod backend;
+#[cfg(target_os = "android")]
+#[path = "backend_android.rs"]
 mod backend;
 mod bindings;
 pub mod capture;

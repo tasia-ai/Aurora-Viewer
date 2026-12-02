@@ -4316,7 +4316,9 @@ fn decode_job(job: DecodeJob, data: &[u8], pool: Option<&StagingPool>, meter: &D
             let before_mips = start.elapsed();
             let mips = mips_for(img.width, img.height, rgba, 16, alpha);
             let mips_done = start.elapsed();
-            let tried = bc7 && pool.is_some();
+            // An unavailable encoder is not a quality rejection: do not
+            // persist a negative cache entry that another build could reuse.
+            let tried = bc7 && pool.is_some() && aurora_render::bc7::ENCODER_AVAILABLE;
             let compressed = tried.then(|| aurora_render::bc7::encode_chain(&mips, keep_alpha)).flatten();
             let bc7_done = start.elapsed();
             let cache = cache.as_ref().map(|(path, info, writer)| CacheWrite {
@@ -4509,6 +4511,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(target_os = "android", target_arch = "x86_64")))]
     fn wearable_bakes_use_resident_bc7_pixels_without_jpeg_and_upgrade_progressively() {
         let id = Uuid::new_v4();
         let path = std::env::temp_dir().join(format!("aurora-bake-{id}.bc7"));
@@ -6375,6 +6378,7 @@ mod legacy_bump_cache_tests {
     use super::*;
 
     #[test]
+    #[cfg(not(all(target_os = "android", target_arch = "x86_64")))]
     fn brightness_and_darkness_can_use_bc7_only_sources() {
         let id = Uuid::new_v4();
         let path = std::env::temp_dir().join(format!("aurora-review-bump-{id}.bc7"));

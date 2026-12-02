@@ -26,6 +26,9 @@ wgpu = { version = "30.0.1", features = ["counters"] }
 naga = { version = "30.0.1", features = ["wgsl-in", "spv-out"] }
 spirv = "0.4"
 bcdec_rs = "0.2.0"
+
+# The prebuilt ISPC library has no x86_64 Android kernel.
+[target.'cfg(not(all(target_os = "android", target_arch = "x86_64")))'.dependencies]
 intel_tex_2 = "0.5.0"
 
 # Vulkan under wgpu: memory budget (vram.rs), texture pages in memory of

@@ -21,6 +21,17 @@ mod demo;
 
 type Pixels = (u32, u32, Vec<u8>);
 
+// Android has no system trash backend here. Refuse before changing the reel or
+// inventory, rather than silently deleting a user's files permanently.
+#[cfg(any(target_os = "android", test))]
+fn unsupported_recycle(files: &[PathBuf]) -> Result<(), String> {
+    if files.is_empty() {
+        Ok(())
+    } else {
+        Err(aurora_i18n::tr!("photo-reel-trash-unsupported").to_owned())
+    }
+}
+
 /// A worker's result.
 enum Done {
     Thumb(u64, Pixels),
@@ -709,6 +720,12 @@ impl App {
             return;
         };
         let d = reel::deletion(photo);
+        #[cfg(target_os = "android")]
+        if let Err(reason) = unsupported_recycle(&d.recycle) {
+            let text = aurora_i18n::tr!("photo-reel-delete-failed", error = reason.as_str()).to_owned();
+            self.photo_reel_say(text, true);
+            return;
+        }
         for item in &d.trash {
             let inv = &self.world.inventory;
             let moved = crate::world::inventory::actions::system(inv, 14)
@@ -734,7 +751,11 @@ impl App {
         if !d.recycle.is_empty() {
             let files = d.recycle.clone();
             spawn(&self.snapshots.reel.tx, move || {
-                Done::Recycled(trash::delete_all(&files).map_err(|e| e.to_string()))
+                #[cfg(not(target_os = "android"))]
+                let result = trash::delete_all(&files).map_err(|e| e.to_string());
+                #[cfg(target_os = "android")]
+                let result = unsupported_recycle(&files);
+                Done::Recycled(result)
             });
         }
         log::info!(
@@ -775,5 +796,25 @@ impl App {
         r.loading.clear();
         // (dropped: its folder is deleted)
         r.folder = None;
+    }
+}
+
+#[cfg(test)]
+mod recycle_tests {
+    use super::unsupported_recycle;
+
+    #[test]
+    fn unsupported_recycling_preserves_files_and_reports_failure() {
+        let path = std::env::temp_dir().join(format!("aurora-recycle-test-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"photo").expect("create test photo");
+        let result = unsupported_recycle(std::slice::from_ref(&path));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).expect("photo remains"), b"photo");
+        std::fs::remove_file(path).expect("remove test fixture");
+    }
+
+    #[test]
+    fn unsupported_recycling_allows_no_files() {
+        assert!(unsupported_recycle(&[]).is_ok());
     }
 }

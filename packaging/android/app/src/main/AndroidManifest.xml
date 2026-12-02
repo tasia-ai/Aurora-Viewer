@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-feature android:name="android.hardware.vulkan.version" android:required="false" />
+    <application
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:hasCode="true"
+        android:label="Tasia Viewer">
+        <activity
+            android:name=".StartupActivity"
+            android:launchMode="singleTask"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".ViewerActivity"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+            android:exported="false">
+            <meta-data android:name="android.app.lib_name" android:value="aurora_viewer" />
+        </activity>
+    </application>
+</manifest>
