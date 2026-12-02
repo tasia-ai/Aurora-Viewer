@@ -908,6 +908,9 @@ pub struct SeaDriver {
     last: Option<f32>,
     /// The wind sea as a spectrum, when on (`set_spectrum`), and its maps.
     ocean: Option<(OceanJob, Spectrum)>,
+    /// A disabled computation is retired without blocking the frame; a new
+    /// computation must wait for it, so rapid toggles cannot detach workers.
+    retiring_ocean: Option<std::thread::JoinHandle<(Box<Ocean>, Arc<OceanMaps>)>>,
     maps: Arc<OceanMaps>,
     tune: SeaTune,
     /// Whether any water around takes the lakes' cascade (`set_lakes`).
@@ -935,6 +938,7 @@ impl Default for SeaDriver {
             sea,
             last: None,
             ocean: None,
+            retiring_ocean: None,
             maps: Arc::default(),
             tune: SeaTune {
                 spectrum: None,
@@ -973,9 +977,12 @@ impl SeaDriver {
         self.tune.spectrum = spectrum;
         match (spectrum, &mut self.ocean) {
             (Some(kind), Some((_, now))) => *now = kind,
-            (Some(kind), None) => self.ocean = Some((OceanJob::Idle(Box::default()), kind)),
+            (Some(kind), None) if self.retiring_ocean.is_none() => self.ocean = Some((OceanJob::Idle(Box::default()), kind)),
+            (Some(_), None) => {}
             (None, _) => {
-                self.ocean = None;
+                if let Some((OceanJob::Busy(worker), _)) = self.ocean.take() {
+                    self.retiring_ocean = Some(worker);
+                }
                 self.maps = Arc::default();
             }
         }
@@ -1059,6 +1066,18 @@ impl SeaDriver {
         let chop = (0.6 + 0.4 * sea.frame[3]) * finite(tune.choppiness, 1.0);
         let fetch = finite(tune.fetch, crate::water_fft::FETCH);
         let (heading, speed, lakes) = (self.heading, self.speed, self.lakes);
+        if self.retiring_ocean.as_ref().is_some_and(|work| work.is_finished())
+            && let Some(work) = self.retiring_ocean.take()
+            && work.join().is_err()
+        {
+            log::warn!("water sea: the retired spectrum worker failed");
+        }
+        if self.ocean.is_none()
+            && self.retiring_ocean.is_none()
+            && let Some(kind) = tune.spectrum
+        {
+            self.ocean = Some((OceanJob::Idle(Box::default()), kind));
+        }
         if let Some((OceanJob::Busy(work), _)) = &self.ocean
             && work.is_finished()
             && let Some((OceanJob::Busy(work), kind)) = self.ocean.take()
@@ -1195,6 +1214,47 @@ mod tests {
         finish_ocean(&mut driver);
         driver.set_spectrum(None);
         assert!(driver.maps().texels.is_empty());
+    }
+
+    #[test]
+    fn toggles_retire_only_one_worker_and_discard_its_maps() {
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut driver = SeaDriver {
+            ocean: Some((
+                OceanJob::Busy(std::thread::spawn(move || {
+                    receive.recv().expect("release worker");
+                    (
+                        Box::default(),
+                        Arc::new(OceanMaps {
+                            height: 42.0,
+                            ..Default::default()
+                        }),
+                    )
+                })),
+                Spectrum::Jonswap,
+            )),
+            ..Default::default()
+        };
+        for i in 0..10 {
+            driver.set_spectrum(None);
+            driver.set_spectrum(Some(Spectrum::Phillips));
+            driver.advance(i as f32, Vec2::X, Vec2::ZERO);
+            assert!(driver.ocean.is_none());
+            assert!(driver.retiring_ocean.is_some());
+            assert!(driver.maps().texels.is_empty());
+        }
+        send.send(()).expect("release worker");
+        let retired = driver.retiring_ocean.take().expect("retiring").join().expect("worker");
+        let completed = std::thread::spawn(move || retired);
+        while !completed.is_finished() {
+            std::thread::yield_now();
+        }
+        driver.retiring_ocean = Some(completed);
+        driver.advance(11.0, Vec2::X, Vec2::ZERO);
+        assert!(driver.retiring_ocean.is_none());
+        assert!(matches!(driver.ocean, Some((OceanJob::Busy(_), Spectrum::Phillips))));
+        assert_ne!(driver.maps().height, 42.0);
+        finish_ocean(&mut driver);
     }
 
     /// Open water keeps the open sea; a lake 800 m across (the exposure's
