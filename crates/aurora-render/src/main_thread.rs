@@ -2257,6 +2257,15 @@ fn open_device(
     let alim = adapter.limits();
     let bindless_feats =
         wgpu::Features::TEXTURE_BINDING_ARRAY | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+    #[cfg(target_os = "android")]
+    log::info!(
+        "Android GPU requirements: texture_binding_array={}, non_uniform_indexing={}, binding_array_elements={}, indirect_first_instance={}, storage_buffers_per_stage={}",
+        afeat.contains(wgpu::Features::TEXTURE_BINDING_ARRAY),
+        afeat.contains(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING),
+        alim.max_binding_array_elements_per_shader_stage,
+        afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE),
+        alim.max_storage_buffers_per_shader_stage
+    );
     let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
     if !bindless {
         return Err(RenderError::Device(

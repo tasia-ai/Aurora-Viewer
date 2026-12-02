@@ -5,16 +5,23 @@
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
+        android:hasCode="true"
         android:label="Tasia Viewer">
         <activity
-            android:name="android.app.NativeActivity"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+            android:name=".StartupActivity"
+            android:launchMode="singleTask"
             android:exported="true">
-            <meta-data android:name="android.app.lib_name" android:value="aurora_viewer" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <activity
+            android:name=".ViewerActivity"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+            android:exported="false">
+            <meta-data android:name="android.app.lib_name" android:value="aurora_viewer" />
         </activity>
     </application>
 </manifest>

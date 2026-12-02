@@ -14964,6 +14964,8 @@ impl App {
         self.gaming_mode_frame(gfx.renderer.vr_engaged());
         if stats.presented && !gfx.shown && !self.exit_windows_hidden {
             gfx.shown = true;
+            #[cfg(target_os = "android")]
+            crate::android_startup::ready();
             // On Windows, maximizing can show even a hidden window. Defer
             // it until its client area already contains a rendered image;
             // shown once, with the focus (window_show.rs)
@@ -23319,10 +23321,14 @@ impl ApplicationHandler for App {
             crate::mac_window_menu::install();
         }
         sync_auto_render_scale(&mut self.settings, window.scale_factor());
+        #[cfg(target_os = "android")]
+        crate::android_startup::renderer();
         let created = self.open_renderer(&window);
         let renderer = match created {
             Ok(r) => r,
             Err(e) => {
+                #[cfg(target_os = "android")]
+                crate::android_startup::renderer_failed();
                 log::error!("renderer initialisation failed: {e}");
                 let message = if cfg!(target_os = "macos") {
                     aurora_i18n::tr!("app-aurora-viewer-unable-to-initialize-metal", e = format!("{}", e))

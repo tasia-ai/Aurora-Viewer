@@ -1,5 +1,15 @@
 # Aurora Viewer architecture
 
+Android startup writes a private, fixed-stage marker before NativeActivity loads
+the native library and keeps it until the first frame is presented.
+`StartupActivity` checks it on the next launch and offers a retry without exposing logs or credentials;
+it also covers native process termination, but cannot distinguish a crash from
+an interrupted startup. Single-task activities and in-process lifecycle tracking
+return relaunches to a live or starting viewer instead of treating its marker as
+a failure. `android_startup.rs` emits only fixed stage names to
+logcat. The private viewer log records the Android GPU's actual renderer feature
+and limit checks; hardware models alone do not establish compatibility.
+
 `mobile_input.rs` contains isolated Android migration foundations: viewport
 size classes, safe-area/keyboard geometry, and owner-scoped touch gesture
 tracking. Android window events route touch gestures to world input; adaptive
