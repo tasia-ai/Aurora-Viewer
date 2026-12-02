@@ -184,6 +184,12 @@
             </div>
             <div id="weatherControls" class="weather-cards"></div>
             <details>
+              <summary>Optional shared water</summary>
+              <p class="small">Leave empty to use each viewer's own water. Enter a JSON object with any of: state (0–1), from (degrees clockwise from north), swell, chop, fetch, choppiness, foam, spray, max_height or style. Only opted-in compatible viewers receive it.</p>
+              <label for="profileWater" class="small">Water overrides JSON</label>
+              <textarea id="profileWater" spellcheck="false" placeholder='{"state": 0.3, "from": 270}'></textarea>
+            </details>
+            <details>
               <summary>Advanced WeatherSettings JSON</summary>
               <p class="small">Changes here are reflected in the controls when you leave the editor. All fields are required.</p>
               <label for="profileSettings" class="small">WeatherSettings JSON</label>
@@ -612,9 +618,10 @@
   function showProfile() {
     const id = $('profileSelect').value;
     const profile = state.profiles[id];
-    if (!profile) { $('profileLabel').value = ''; $('profileSettings').value = ''; $('weatherControls').replaceChildren(); return; }
+    if (!profile) { $('profileLabel').value = ''; $('profileSettings').value = ''; $('profileWater').value = ''; $('weatherControls').replaceChildren(); return; }
     $('profileLabel').value = profile.label;
     $('profileSettings').value = JSON.stringify(profile.settings, null, 2);
+    $('profileWater').value = profile.water ? JSON.stringify(profile.water, null, 2) : '';
     renderWeatherControls(profile.settings);
   }
   function renderAssignments() {
@@ -784,6 +791,9 @@
     try {
       state.profiles[id].label = $('profileLabel').value.trim();
       state.profiles[id].settings = JSON.parse($('profileSettings').value);
+      const water = $('profileWater').value.trim();
+      if (water) state.profiles[id].water = JSON.parse(water);
+      else delete state.profiles[id].water;
       await save('profiles', profileDocument());
     } catch (error) { message = error.message; bad = true; }
     await finish(message, bad);
@@ -806,6 +816,7 @@
     if (!idOk(raw) || state.profiles[raw]) return note('Use a new lowercase id.', true);
     const base = state.profiles[$('profileSelect').value];
     state.profiles[raw] = { label: $('newProfileId').value.trim(), settings: clone(base ? base.settings : {}) };
+    if (base && base.water) state.profiles[raw].water = clone(base.water);
     let message = 'Profile created.', bad = false;
     try {
       await save('profiles', profileDocument());

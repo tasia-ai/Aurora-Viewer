@@ -7320,7 +7320,7 @@ impl App {
     fn poll_shared_weather(&mut self) {
         self.world.sync_weather_parcel();
         if self.in_world()
-            && self.shared_weather.as_ref().is_some_and(|service| service.enabled())
+            && self.shared_weather.as_ref().is_some_and(|service| service.active())
             && let Some((handle, _)) = self.world.weather_parcel_key()
             && let Some(request) = self.world.weather_parcel.start(Instant::now())
         {
@@ -7387,19 +7387,29 @@ impl App {
     /// (`demo::water::sea_wind`), unless the panel sets the sea itself.
     fn sea_wind(&self) -> glam::Vec2 {
         let sea = &self.settings.sea;
-        if self.demo
-            && sea.source != crate::weather::sea::SeaSource::Mine
-            && let Some(wind) = crate::demo::water::sea_wind()
-        {
-            return wind;
-        }
+        let demo_wind = if self.demo && sea.source != crate::weather::sea::SeaSource::Mine {
+            crate::demo::water::sea_wind()
+        } else {
+            None
+        };
         let weather = (self.weather_now.wind_range().1 > 0.0).then_some(self.weather_wind.now);
         let region = self
             .world
             .main()
             .map_or(Vec3::ZERO, |r| r.wind.velocity(self.camera.position, r.heightmap.size_x as f32))
             .truncate();
-        sea.wind(region, weather)
+        let wind = demo_wind.unwrap_or_else(|| sea.wind(region, weather));
+        self.shared_water().map_or(wind, |water| water.wind(wind, sea.from))
+    }
+
+    /// Only opted-in, scope-matched website values reach local rendering.
+    fn shared_water(&self) -> Option<&crate::tasia_shared_weather::WaterOverride> {
+        if let Some(service) = &self.shared_weather
+            && service.water_enabled()
+        {
+            return service.profile.as_ref().and_then(|profile| profile.water.as_ref());
+        }
+        None
     }
 
     /// audio_update_wind: the wind at our avatar, heard while flying above
@@ -13598,7 +13608,9 @@ impl App {
                 self.env_ui.open_sea_page();
             }
             let wind = self.sea_wind();
-            let tune = self.settings.sea.tune();
+            let tune = self
+                .shared_water()
+                .map_or_else(|| self.settings.sea.tune(), |water| water.tune(&self.settings.sea));
             self.scene.update_water_effects(
                 &self.world,
                 self.camera.position,
@@ -22923,6 +22935,8 @@ impl App {
                 self.env_ui.shared_weather_available = self.shared_weather.is_some();
                 if let Some(service) = &self.shared_weather {
                     self.env_ui.shared_weather_enabled = service.enabled();
+                    self.env_ui.shared_water_enabled = service.water_enabled();
+                    self.env_ui.shared_water_status = service.water_status();
                     self.env_ui.shared_weather_status = service.status();
                 }
                 let water_before = self.settings.water_effects.clone();
@@ -22951,6 +22965,11 @@ impl App {
                     && let Some(service) = self.shared_weather.as_mut()
                 {
                     service.set_enabled(enabled);
+                }
+                if let Some(enabled) = self.env_ui.shared_water_toggle.take()
+                    && let Some(service) = self.shared_weather.as_mut()
+                {
+                    service.set_water_enabled(enabled);
                 }
                 // the weather saved once a slider is let go
                 if (self.settings.weather != self.weather_saved || self.settings.sea != self.sea_saved)
@@ -27311,7 +27330,8 @@ impl ApplicationHandler for App {
                     let letter = crate::media::keys::layout_letter(&ke.logical_key);
                     let web = self.focused_web();
                     let web_focused = web.is_some();
-                    if !typing && let Some(p) = web
+                    if !typing
+                        && let Some(p) = web
                         && (crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods)
                             || media_scancode(ke.physical_key).is_some_and(|scancode| {
                                 crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
@@ -27321,7 +27341,9 @@ impl ApplicationHandler for App {
                         return;
                     }
                     // a focused media page gets the keyboard (LLViewerMediaFocus)
-                    if self.media.focus.is_some() && !typing && (!resp.consumed || !pressed)
+                    if self.media.focus.is_some()
+                        && !typing
+                        && (!resp.consumed || !pressed)
                         && let Some(scancode) = media_scancode(ke.physical_key)
                     {
                         let mods = aurora_media::Modifiers {

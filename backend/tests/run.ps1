@@ -10,7 +10,7 @@ if ($null -eq $command) {
 }
 
 $failed = 0
-foreach ($name in @('weather_store_test.php', 'weather_auth_test.php')) {
+foreach ($name in @('weather_store_test.php', 'weather_auth_test.php', 'weather_current_test.php')) {
     & $command.Source (Join-Path $PSScriptRoot $name)
     if ($LASTEXITCODE -ne 0) { $failed = $LASTEXITCODE }
 }

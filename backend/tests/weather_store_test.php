@@ -83,6 +83,41 @@ try {
 
     // First read creates the three source-of-truth documents.
     $docs = tasia_weather_load_all();
+    $waterDocument = $docs['profiles'];
+    $waterDocument['profiles']['clear']['water'] = ['state' => 0.4, 'style' => 'Ocean'];
+    $validatedWater = tasia_weather_profiles($waterDocument);
+    same(['state' => 0.4, 'style' => 'Ocean'], $validatedWater['profiles']['clear']['water'], 'optional water survives validation');
+    ok(!isset($docs['profiles']['profiles']['clear']['water']), 'legacy profile format has no required water');
+    fails(static function () use ($waterDocument): void {
+        $waterDocument['profiles']['clear']['water'] = ['state' => 1.1];
+        tasia_weather_profiles($waterDocument);
+    }, 'invalid_water_setting', 'unsafe sea state rejected');
+    fails(static function () use ($waterDocument): void {
+        $waterDocument['profiles']['clear']['water'] = ['unknown' => 1];
+        tasia_weather_profiles($waterDocument);
+    }, 'invalid_water_setting', 'unknown water setting rejected');
+    $waterRanges = [
+        'state' => [0, 1], 'from' => [0, 360], 'swell' => [0, 2],
+        'chop' => [0, 2], 'fetch' => [0.5, 50], 'choppiness' => [0.2, 1.6],
+        'foam' => [0, 2], 'spray' => [0, 2], 'max_height' => [0.1, 10],
+    ];
+    foreach ($waterRanges as $name => [$min, $max]) {
+        same([$name => (float) $min], tasia_weather_water([$name => $min]), "{$name} accepts minimum");
+        same([$name => (float) $max], tasia_weather_water([$name => $max]), "{$name} accepts maximum");
+        foreach ([$min - 0.01, $max + 0.01, '1', true, null, INF, NAN] as $invalid) {
+            fails(static function () use ($name, $invalid): void {
+                tasia_weather_water([$name => $invalid]);
+            }, 'invalid_water_setting', "{$name} rejects invalid value");
+        }
+    }
+    foreach (['Natural', 'Ocean', 'Stylized'] as $style) {
+        same(['style' => $style], tasia_weather_water(['style' => $style]), 'known water style accepted');
+    }
+    foreach ([[], null, 'Ocean', ['style' => 'ocean']] as $invalid) {
+        fails(static function () use ($invalid): void {
+            tasia_weather_water($invalid);
+        }, 'invalid_water_setting', 'invalid water object rejected');
+    }
     foreach (['profiles', 'assignments', 'lists'] as $kind) {
         ok(is_file($dir . '/' . $kind . '.json'), "{$kind}.json is created");
     }

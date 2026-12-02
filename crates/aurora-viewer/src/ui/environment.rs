@@ -131,6 +131,9 @@ pub struct EnvironmentUi {
     pub shared_weather_status: String,
     /// The shared weather switch was flipped (taken by the app).
     pub shared_weather_toggle: Option<bool>,
+    pub shared_water_enabled: bool,
+    pub shared_water_status: String,
+    pub shared_water_toggle: Option<bool>,
     catalog: SettingsCatalog,
     /// Inventory generation, sort and A–Z choice the lists were built
     /// from, and when.
@@ -292,6 +295,18 @@ impl EnvironmentUi {
             self.weather_tab = tab;
             ui.add_space(6.0);
             if tab == 1 {
+                if self.shared_weather_available {
+                    let mut enabled = self.shared_water_enabled;
+                    if widgets::switch_labeled(ui, p, &mut enabled, aurora_i18n::tr!("ui-sea-shared"))
+                        .on_hover_text(aurora_i18n::tr!("ui-sea-shared-tip"))
+                        .changed()
+                    {
+                        self.shared_water_toggle = Some(enabled);
+                    }
+                    if enabled {
+                        ui.label(&self.shared_water_status);
+                    }
+                }
                 // the sea: the user's whoever sets the weather (scrolling in
                 // the window's steady size), as the weather's cards, with the
                 // sea drawn now

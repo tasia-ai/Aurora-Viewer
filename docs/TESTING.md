@@ -5755,12 +5755,21 @@ both open states and the selection count. Capture at frame 620.
   · agni" under the summary; the ground shows settled snow and the window's
   own sliders stay unchanged. Flip the switch off: the user's snowfall comes
   back without a settings write.
+  The Sea page's independent "Shared water" switch starts off. Enable enhanced
+  water, turn on Shared water to apply the fixture's ocean waves, then turn it
+  off: the local sea returns, including any edits made while sharing was on.
+  Neither switch changes the other or writes the website values to settings.
+  A shared state or heading replaces only that component of the resolved live
+  wind; when the wind is calm, a shared state uses the local compass heading.
+  An explicit shared height is always a limit in metres (10 means 10 m), even
+  with Extreme waves off; an omitted height keeps the local limit.
 - **`AURORA_WEATHER_URL=<https url>`**: replaces the public read-only weather
   endpoint for one launch; plain HTTP is refused. The real service is
   `https://api.tasiaviewer.work/viewer/weather/current.php`. In world, the
   viewer sends `grid`, `agent`, `region`, `parcel` and `group` when it has
   them, sends no token, accepts an ETag `304`, and keeps the last good profile
-  on failure. AURORA_WEATHER_URL is not needed in demo mode; the offline
+  on failure. Only Shared water adds `water=1`; older responses without water
+  leave the local sea unchanged. AURORA_WEATHER_URL is not needed in demo mode; the offline
   scenario above never contacts a server.
 - **`AURORA_DEMO_ENV_EDITOR=sky|clouds|clouds-picker|sun|beacons|water|item|item-save|day|day-play|day-edit|day-notrans|parcel|region|custom|custom-follow`**: sky,
   water and day cycle editors (`app/env_editor.rs`, `app/env_day_editor.rs`).

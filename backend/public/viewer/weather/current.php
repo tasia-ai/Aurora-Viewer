@@ -95,6 +95,11 @@ try {
         'weather' => $resolved['weather']['settings'],
         'source' => $resolved['source'],
     ];
+    // Older schema-2 clients reject unknown fields. Send this extension only
+    // to clients that explicitly advertise support.
+    if (isset($_GET['water']) && $_GET['water'] === '1' && isset($resolved['weather']['water'])) {
+        $payload['water'] = $resolved['weather']['water'];
+    }
     $etag = '"' . substr(hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR)), 0, 16) . '"';
     header('ETag: ' . $etag);
     $ifNoneMatch = $_SERVER['HTTP_IF_NONE_MATCH'] ?? '';

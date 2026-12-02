@@ -5,6 +5,20 @@ the read-only viewer client in `tasia_shared_weather.rs`. The backend publishes
 JSON documents and an admin page; the viewer applies an accepted profile
 locally and never writes one back to the grid.
 
+### Shared water extension (work in progress)
+
+The private profile may optionally contain a `water` object. The public
+resolver includes it only when requested with `water=1`; existing clients get
+the unchanged schema-2 response. The extension has not yet been connected to
+the viewer and must not be presented as a working synchronized water feature.
+An absent object means no shared water. Its optional numeric fields are
+`state` (0–1), `from` (0–360 degrees clockwise from north), `swell`, `chop`,
+`foam` and `spray` (0–2), `fetch` (0.5–50 km), `choppiness` (0.2–1.6), and
+`max_height` (0.1–10 m). `style` is `Natural`, `Ocean`, or `Stylized`.
+Unknown fields, empty objects and out-of-range values are rejected. The
+existing admin access controls apply. This data stays on the weather service;
+it is never written to grid assets or messages.
+
 This is an explicit, task-specific exception to the repository's rule against
 shared weather. The owner authorised it on 2026-11-30 (`yes its my decision we
 can do it`). It stays inside that decision: weather is stored only in our own

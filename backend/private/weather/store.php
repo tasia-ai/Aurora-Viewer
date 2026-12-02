@@ -521,6 +521,37 @@ function tasia_weather_settings($input): array
     return $settings;
 }
 
+/** Optional sea overrides; absent keys retain the viewer's local settings. */
+function tasia_weather_water($water): array
+{
+    if (!is_array($water) || $water === []) {
+        throw new RuntimeException('invalid_water_setting');
+    }
+    $ranges = [
+        'state' => [0.0, 1.0], 'from' => [0.0, 360.0],
+        'swell' => [0.0, 2.0], 'chop' => [0.0, 2.0],
+        'fetch' => [0.5, 50.0], 'choppiness' => [0.2, 1.6],
+        'foam' => [0.0, 2.0], 'spray' => [0.0, 2.0],
+        'max_height' => [0.1, 10.0],
+    ];
+    $result = [];
+    foreach ($water as $key => $value) {
+        if ($key === 'style') {
+            if (!is_string($value) || !in_array($value, ['Natural', 'Ocean', 'Stylized'], true)) {
+                throw new RuntimeException('invalid_water_setting');
+            }
+            $result[$key] = $value;
+            continue;
+        }
+        if (!isset($ranges[$key]) || (!is_int($value) && !is_float($value))
+            || !is_finite((float) $value) || $value < $ranges[$key][0] || $value > $ranges[$key][1]) {
+            throw new RuntimeException('invalid_water_setting');
+        }
+        $result[$key] = (float) $value;
+    }
+    return $result;
+}
+
 function tasia_weather_profiles($document): array
 {
     if (!is_array($document) || ($document['schema_version'] ?? null) !== TASIA_WEATHER_SCHEMA) {
@@ -546,7 +577,7 @@ function tasia_weather_profiles($document): array
             throw new RuntimeException('invalid_weather_profiles');
         }
         foreach (array_keys($entry) as $key) {
-            if (!in_array($key, ['label', 'settings'], true)) {
+            if (!in_array($key, ['label', 'settings', 'water'], true)) {
                 throw new RuntimeException('invalid_weather_profiles');
             }
         }
@@ -554,6 +585,9 @@ function tasia_weather_profiles($document): array
             'label' => trim($label),
             'settings' => tasia_weather_settings($entry['settings'] ?? null),
         ];
+        if (array_key_exists('water', $entry)) {
+            $profiles[$cleanId]['water'] = tasia_weather_water($entry['water']);
+        }
     }
     return ['schema_version' => TASIA_WEATHER_SCHEMA, 'profiles' => $profiles];
 }

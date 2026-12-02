@@ -33,6 +33,7 @@ const DEMO_PAYLOAD: &str = r#"{
   "refresh_after_seconds": 60,
   "generated_at": "2026-11-30T12:00:00Z",
   "weather_label": "Shared snowfall",
+  "water": { "state": 0.8, "from": 270, "swell": 1.8, "style": "Ocean" },
   "weather": {
     "enabled": true, "precipitation_on": true, "precipitation": "Snow", "amount": 0.85,
     "wind_on": true, "wind_min": 0.2, "wind_max": 0.6, "wind_follow_region": false, "wind_from": 90,
@@ -204,7 +205,135 @@ struct WireEnvelope {
     generated_at: String,
     weather_label: String,
     weather: WireSettings,
+    #[serde(default, deserialize_with = "present")]
+    water: Option<WaterOverride>,
     source: WireSource,
+}
+
+fn request_url(scope: &Scope, base: &reqwest::Url, water_enabled: bool) -> reqwest::Url {
+    let mut url = scope.url(base);
+    if water_enabled {
+        url.query_pairs_mut().append_pair("water", "1");
+    }
+    url
+}
+
+/// Optional fields replace only the corresponding local sea values.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaterOverride {
+    #[serde(default, deserialize_with = "present")]
+    state: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    from: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    swell: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    chop: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    fetch: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    choppiness: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    foam: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    spray: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    max_height: Option<f32>,
+    #[serde(default, deserialize_with = "present")]
+    style: Option<crate::weather::sea::SeaStyle>,
+}
+
+fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+impl WaterOverride {
+    fn validate(&self) -> Result<()> {
+        let fields = [
+            (self.state, 0.0, 1.0),
+            (self.from, 0.0, 360.0),
+            (self.swell, 0.0, 2.0),
+            (self.chop, 0.0, 2.0),
+            (self.fetch, 0.5, 50.0),
+            (self.choppiness, 0.2, 1.6),
+            (self.foam, 0.0, 2.0),
+            (self.spray, 0.0, 2.0),
+            (self.max_height, 0.1, 10.0),
+        ];
+        ensure!(
+            fields.iter().any(|(v, _, _)| v.is_some()) || self.style.is_some(),
+            "empty water override"
+        );
+        ensure!(
+            fields
+                .iter()
+                .all(|(v, min, max)| v.is_none_or(|n| n.is_finite() && n >= *min && n <= *max)),
+            "water override out of range"
+        );
+        Ok(())
+    }
+
+    pub fn apply(&self, local: &crate::weather::sea::SeaSettings) -> crate::weather::sea::SeaSettings {
+        let mut sea = local.clone();
+        if let Some(v) = self.swell {
+            sea.shape.swell = v;
+        }
+        if let Some(v) = self.chop {
+            sea.shape.chop = v;
+        }
+        if let Some(v) = self.fetch {
+            sea.shape.fetch = v;
+        }
+        if let Some(v) = self.choppiness {
+            sea.shape.choppiness = v;
+        }
+        if let Some(v) = self.foam {
+            sea.shape.foam = v;
+        }
+        if let Some(v) = self.spray {
+            sea.shape.spray = v;
+        }
+        if let Some(v) = self.style {
+            sea.shape.style = v;
+        }
+        sea
+    }
+
+    /// State and heading overlay the resolved live wind, not the saved Mine
+    /// fields. A calm wind has no heading; use the local compass as fallback.
+    pub fn wind(&self, wind: glam::Vec2, local_from: f32) -> glam::Vec2 {
+        if self.state.is_none() && self.from.is_none() {
+            return wind;
+        }
+        let speed = self
+            .state
+            .map_or_else(|| wind.length(), |state| state * crate::weather::sea::MAX_WIND);
+        let direction = if let Some(from) = self.from {
+            let radians = from.to_radians();
+            -glam::Vec2::new(radians.sin(), radians.cos())
+        } else {
+            wind.try_normalize().unwrap_or_else(|| {
+                let radians = local_from.to_radians();
+                -glam::Vec2::new(radians.sin(), radians.cos())
+            })
+        };
+        direction * speed
+    }
+
+    /// The website's explicit numeric limit is metres, including 10 m; it
+    /// must not inherit the local slider's "no limit" sentinel.
+    pub fn tune(&self, local: &crate::weather::sea::SeaSettings) -> aurora_render::water_sea::SeaTune {
+        let mut tune = self.apply(local).tune();
+        if let Some(height) = self.max_height {
+            tune.max_height = height;
+        }
+        tune
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,6 +392,7 @@ struct WireSettings {
 #[derive(Debug, Clone)]
 pub struct Profile {
     pub weather: WeatherSettings,
+    pub water: Option<WaterOverride>,
     pub label: String,
     pub source_scope: String,
     pub source_grid: String,
@@ -303,6 +433,9 @@ fn safe_text(value: &str, max: usize) -> Result<&str> {
 
 fn parse_profile(bytes: &[u8], expected_grid: &str) -> Result<Profile> {
     let wire: WireEnvelope = serde_json::from_slice(bytes).context("invalid weather response")?;
+    if let Some(water) = &wire.water {
+        water.validate()?;
+    }
     ensure!(wire.schema_version == 2, "unsupported weather schema {}", wire.schema_version);
     ensure!(wire.generated_at.len() <= 40, "weather timestamp is too long");
     let label = safe_text(&wire.weather_label, 80)?.to_owned();
@@ -362,6 +495,7 @@ fn parse_profile(bytes: &[u8], expected_grid: &str) -> Result<Profile> {
     );
     Ok(Profile {
         weather,
+        water: wire.water,
         label,
         source_scope: wire.source.scope,
         source_grid,
@@ -382,6 +516,7 @@ pub async fn fetch(client: &reqwest::Client, url: reqwest::Url, etag: Option<&st
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+        ensure!(etag.is_some(), "unsolicited shared weather not-modified response");
         return Ok(FetchOutcome::NotModified);
     }
     ensure!(
@@ -417,6 +552,7 @@ pub struct Service {
     tx: Sender<(u64, Result<FetchOutcome, String>)>,
     rx: Receiver<(u64, Result<FetchOutcome, String>)>,
     enabled: bool,
+    water_enabled: bool,
     pending: bool,
     scope: Option<Scope>,
     scope_generation: u64,
@@ -448,6 +584,7 @@ impl Service {
             tx,
             rx,
             enabled: false,
+            water_enabled: false,
             pending: false,
             scope: None,
             scope_generation: 0,
@@ -477,6 +614,26 @@ impl Service {
         self.enabled
     }
 
+    pub fn water_enabled(&self) -> bool {
+        self.water_enabled
+    }
+
+    pub fn active(&self) -> bool {
+        self.enabled || self.water_enabled
+    }
+
+    pub fn set_water_enabled(&mut self, enabled: bool) {
+        if self.water_enabled != enabled {
+            self.water_enabled = enabled;
+            if !self.fixture
+                && let Some(profile) = &mut self.profile
+            {
+                profile.water = None;
+            }
+            self.reset_request();
+        }
+    }
+
     pub fn status(&self) -> String {
         match (&self.profile, self.failed) {
             (Some(profile), false) => tr!(
@@ -491,15 +648,27 @@ impl Service {
         }
     }
 
+    pub fn water_status(&self) -> String {
+        if !self.failed && self.profile.as_ref().is_some_and(|profile| profile.water.is_none()) {
+            tr!("ui-sea-shared-none").to_owned()
+        } else {
+            self.status()
+        }
+    }
+
     pub fn set_enabled(&mut self, enabled: bool) {
         if self.enabled == enabled {
             return;
         }
         self.enabled = enabled;
+        self.reset_request();
+    }
+
+    fn reset_request(&mut self) {
         // In-flight replies from before either transition must not become
         // current, including when the switch is toggled off and back on.
         self.scope_generation = self.scope_generation.wrapping_add(1);
-        if !self.fixture {
+        if !self.fixture && !self.active() {
             self.profile = None;
         }
         self.etag = None;
@@ -510,7 +679,7 @@ impl Service {
     /// Takes a result if one arrived, and starts one request when due. The
     /// accepted profile stays here; the frame reads it without cloning.
     pub fn tick(&mut self, rt: &tokio::runtime::Handle, scope: Option<Scope>) {
-        if self.enabled && !self.fixture && self.scope != scope {
+        if self.active() && !self.fixture && self.scope != scope {
             self.scope = scope;
             self.scope_generation = self.scope_generation.wrapping_add(1);
             self.etag = None;
@@ -540,13 +709,13 @@ impl Service {
                 }
             }
         }
-        if !self.enabled || self.fixture {
+        if !self.active() || self.fixture {
             return;
         }
         if self.pending || Instant::now() < self.next_at {
             return;
         }
-        let Some(url) = self.scope.as_ref().map(|scope| scope.url(&self.base)) else {
+        let Some(url) = self.scope.as_ref().map(|scope| request_url(scope, &self.base, self.water_enabled)) else {
             return;
         };
         let grid = self.scope.as_ref().map(|scope| scope.grid.clone()).unwrap_or_default();
@@ -759,5 +928,151 @@ mod tests {
         let profile = parse_profile(DEMO_PAYLOAD.as_bytes(), "agni").expect("demo payload");
         assert_eq!(profile.label, "Shared snowfall");
         assert!(profile.weather.snowing());
+        assert!(profile.water.is_some());
+    }
+
+    #[test]
+    fn water_is_optional_validated_and_applied_without_changing_local_settings() {
+        let old = parse_profile(PAYLOAD.as_bytes(), "agni").unwrap();
+        assert!(old.water.is_none());
+        let payload = PAYLOAD.replace(
+            "\"weather_label\": \"Snowfall\",",
+            "\"weather_label\": \"Snowfall\", \"water\": {\"state\": 0.7, \"foam\": 1.5, \"style\": \"Ocean\"},",
+        );
+        let profile = parse_profile(payload.as_bytes(), "agni").unwrap();
+        let local = crate::weather::sea::SeaSettings::default();
+        let drawn = profile.water.unwrap().apply(&local);
+        assert_eq!(drawn.shape.state, local.shape.state);
+        assert_eq!(drawn.shape.foam, 1.5);
+        assert_eq!(drawn.from, local.from);
+        assert_eq!(drawn.source, local.source);
+        assert_eq!(local, crate::weather::sea::SeaSettings::default());
+        assert!(parse_profile(payload.replace("\"foam\": 1.5", "\"foam\": 3.0").as_bytes(), "agni").is_err());
+        assert!(parse_profile(payload.replace("\"Ocean\"", "\"Unknown\"").as_bytes(), "agni").is_err());
+        assert!(parse_profile(payload.replace("\"foam\": 1.5", "\"unknown\": 1.5").as_bytes(), "agni").is_err());
+        assert!(parse_profile(payload.replace("\"foam\": 1.5", "\"foam\": null").as_bytes(), "agni").is_err());
+    }
+
+    #[test]
+    fn partial_wind_overrides_preserve_the_resolved_live_component() {
+        use crate::weather::sea::{MAX_WIND, SeaSettings, SeaSource};
+        let state: WaterOverride = serde_json::from_str(r#"{"state":0.5}"#).unwrap();
+        let from: WaterOverride = serde_json::from_str(r#"{"from":270}"#).unwrap();
+        let region = glam::Vec2::new(0.0, -8.0);
+        let weather = glam::Vec2::new(-6.0, 0.0);
+        for source in [SeaSource::Auto, SeaSource::Region, SeaSource::Weather, SeaSource::Mine] {
+            let local = SeaSettings {
+                source,
+                ..SeaSettings::default()
+            };
+            let resolved = local.wind(region, Some(weather));
+            let state_wind = state.wind(resolved, local.from);
+            assert!((state_wind.length() - 0.5 * MAX_WIND).abs() < 1e-4);
+            assert!((state_wind.normalize() - resolved.normalize()).length() < 1e-4);
+            let from_wind = from.wind(resolved, local.from);
+            assert!((from_wind.length() - resolved.length()).abs() < 1e-4);
+            assert!((from_wind.normalize() - glam::Vec2::X).length() < 1e-4);
+        }
+        assert!((state.wind(glam::Vec2::ZERO, 270.0) - glam::Vec2::X * (0.5 * MAX_WIND)).length() < 1e-4);
+        assert_eq!(from.wind(glam::Vec2::ZERO, 0.0), glam::Vec2::ZERO);
+    }
+
+    #[test]
+    fn explicit_shared_height_is_metres_independent_of_extreme_mode() {
+        for extreme in [false, true] {
+            let local = crate::weather::sea::SeaSettings {
+                extreme,
+                max_height: 3.0,
+                ..Default::default()
+            };
+            for height in [0.1, 3.0, 9.9, 10.0] {
+                let water: WaterOverride = serde_json::from_str(&format!(r#"{{"max_height":{height}}}"#)).unwrap();
+                water.validate().unwrap();
+                assert_eq!(water.tune(&local).max_height, height);
+            }
+            let water: WaterOverride = serde_json::from_str(r#"{"foam":0.5}"#).unwrap();
+            assert_eq!(water.tune(&local).max_height, local.tune().max_height);
+            assert_eq!(local.max_height, 3.0);
+        }
+    }
+
+    #[test]
+    fn stale_water_replies_and_etags_are_discarded_on_toggle_and_scope_change() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut service = Service::new().unwrap();
+        service.set_enabled(true);
+        service.set_water_enabled(true);
+        let profile = parse_profile(DEMO_PAYLOAD.as_bytes(), "agni").unwrap();
+        service.profile = Some(profile.clone());
+        service.etag = Some("old".into());
+        let generation = service.scope_generation;
+        service.pending = true;
+        service.set_water_enabled(false);
+        assert!(service.profile.as_ref().unwrap().water.is_none());
+        assert!(service.etag.is_none());
+        service.set_water_enabled(true);
+        service
+            .tx
+            .send((
+                generation,
+                Ok(FetchOutcome::Updated {
+                    profile: Box::new(profile.clone()),
+                    etag: Some("stale".into()),
+                }),
+            ))
+            .unwrap();
+        service.tick(rt.handle(), None);
+        assert!(service.profile.as_ref().unwrap().water.is_none());
+        assert!(service.etag.is_none());
+
+        service.scope = Some(Scope {
+            grid: "agni".into(),
+            agent: None,
+            region: Some("old".into()),
+            parcel: None,
+            parcel_uuid: None,
+            group: None,
+        });
+        service.profile = Some(profile.clone());
+        service.etag = Some("old-scope".into());
+        let generation = service.scope_generation;
+        service.pending = true;
+        service
+            .tx
+            .send((
+                generation,
+                Ok(FetchOutcome::Updated {
+                    profile: Box::new(profile),
+                    etag: Some("stale-scope".into()),
+                }),
+            ))
+            .unwrap();
+        service.tick(rt.handle(), None);
+        assert!(service.profile.is_none() && service.etag.is_none());
+    }
+
+    #[test]
+    fn shared_water_is_independent_and_only_requested_when_enabled() {
+        let mut service = Service::new().unwrap();
+        assert!(!service.enabled() && !service.water_enabled() && !service.active());
+        let scope = Scope {
+            grid: "agni".into(),
+            agent: None,
+            region: None,
+            parcel: None,
+            parcel_uuid: None,
+            group: None,
+        };
+        assert!(!request_url(&scope, &service.base, false).query_pairs().any(|(k, _)| k == "water"));
+        service.set_water_enabled(true);
+        assert!(!service.enabled() && service.active());
+        assert!(
+            request_url(&scope, &service.base, true)
+                .query_pairs()
+                .any(|(k, v)| k == "water" && v == "1")
+        );
+        service.set_enabled(true);
+        service.set_water_enabled(false);
+        assert!(service.enabled() && service.active() && !service.water_enabled());
     }
 }
