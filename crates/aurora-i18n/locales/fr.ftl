@@ -9232,6 +9232,7 @@ photo-reel-delete-sent = Ce qui a été publié ou envoyé par e-mail le reste :
 photo-reel-delete-reel-only = Elle quitte seulement les photos de cette session.
 photo-reel-deleted = Photo supprimée.
 photo-reel-delete-failed = Non supprimée : { $error }
+photo-reel-trash-unsupported = Le déplacement des fichiers vers la corbeille système n’est pas pris en charge sur Android.
 photo-vf-help-tip = Aide (H)
 photo-vf-exit-tip = Quitter le mode photo (Échap)
 photo-vf-hint-click = Clic sur le sujet : mise au point

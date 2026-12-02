@@ -9224,6 +9224,7 @@ photo-reel-delete-sent = What was posted or e-mailed stays sent: it cannot be ta
 photo-reel-delete-reel-only = It only leaves this session's photos.
 photo-reel-deleted = Photo deleted.
 photo-reel-delete-failed = Not deleted: { $error }
+photo-reel-trash-unsupported = Moving files to the system trash is not supported on Android.
 photo-vf-help-tip = Help (H)
 photo-vf-exit-tip = Leave photo mode (Escape)
 photo-vf-hint-click = Click the subject: focus

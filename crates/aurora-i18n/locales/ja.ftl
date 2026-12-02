@@ -9120,6 +9120,7 @@ photo-reel-delete-sent = 投稿またはＥメールで送信したものは取�
 photo-reel-delete-reel-only = このセッションの写真から外れるだけです。
 photo-reel-deleted = 写真を削除しました。
 photo-reel-delete-failed = 削除できませんでした：{ $error }
+photo-reel-trash-unsupported = Android ではファイルをシステムのごみ箱に移動できません。
 photo-vf-help-tip = ヘルプ（Ｈ）
 photo-vf-exit-tip = 写真モードを終了（Escape）
 photo-vf-hint-click = 被写体をクリック：フォーカス
