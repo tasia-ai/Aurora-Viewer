@@ -14,8 +14,6 @@ name = "tasia-viewer"
 path = "src/main.rs"
 
 [dependencies]
-# Clipboard image import is available on every desktop platform.
-arboard = { version = "3.6.1", default-features = false, features = ["image-data", "wayland-data-control"] }
 aurora-updater = { version = "0.1.0", path = "../aurora-updater" }
 aurora-extension-api = { version = "0.1.0", path = "../aurora-extension-api" }
 aurora-extension-runtime = { version = "0.1.0", path = "../aurora-extension-runtime" }
@@ -131,6 +129,8 @@ version = "4"
 winit = { version = "0.30", features = ["android-native-activity"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+# Clipboard image import is available on every desktop platform.
+arboard = { version = "3.6.1", default-features = false, features = ["image-data", "wayland-data-control"] }
 # A deleted reel photo goes to the recoverable desktop Recycle Bin / Trash.
 trash = "5.2.9"
 # Native desktop file and message dialogs.
