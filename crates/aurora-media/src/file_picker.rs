@@ -6,7 +6,9 @@
 use crate::message::PluginMessage;
 use aurora_llsd::Llsd;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+#[cfg(any(not(target_os = "android"), test))]
+use std::sync::mpsc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 pub(super) struct FilePicker {
     result: Receiver<Vec<PathBuf>>,
@@ -14,6 +16,15 @@ pub(super) struct FilePicker {
 
 impl FilePicker {
     pub(super) fn open(multiple: bool) -> std::io::Result<Self> {
+        #[cfg(target_os = "android")]
+        {
+            let _ = multiple;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "Android file picker is not available",
+            ));
+        }
+        #[cfg(not(target_os = "android"))]
         Self::spawn(multiple, |multiple| {
             let dialog = rfd::FileDialog::new();
             if multiple {
@@ -24,6 +35,7 @@ impl FilePicker {
         })
     }
 
+    #[cfg(any(not(target_os = "android"), test))]
     fn spawn(multiple: bool, choose: impl FnOnce(bool) -> Option<Vec<PathBuf>> + Send + 'static) -> std::io::Result<Self> {
         let (tx, result) = mpsc::channel();
         std::thread::Builder::new().name("media file picker".into()).spawn(move || {

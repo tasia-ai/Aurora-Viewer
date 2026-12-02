@@ -1,6 +1,13 @@
 // Shared crate-root implementation for the desktop binary and Android library.
 
 #[cfg(target_os = "android")]
+extern crate self as rfd;
+#[cfg(any(target_os = "android", test))]
+mod android_file_dialog;
+#[cfg(target_os = "android")]
+pub use android_file_dialog::FileDialog;
+
+#[cfg(target_os = "android")]
 static ANDROID_DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 #[cfg(any(test, target_os = "android"))]

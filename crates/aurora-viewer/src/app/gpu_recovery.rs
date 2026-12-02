@@ -18,6 +18,9 @@ impl App {
     /// Android destroys the native surface after this callback returns.
     #[cfg(target_os = "android")]
     pub(super) fn suspend_android_renderer(&mut self) {
+        // A prior device recovery may still retain the previous window until
+        // the first frame; Android requires all surfaces gone before return.
+        self.retired_window = None;
         if let Some(mut gfx) = self.gfx.take() {
             self.forget_gpu_scene(&mut gfx.renderer);
             self.outside.exit();
