@@ -607,6 +607,8 @@ pub fn init() {
             log::warn!("GPU device lost during the interface upload: {info}");
             return;
         }
+        #[cfg(target_os = "android")]
+        crate::android_startup::panic();
         let bt = std::backtrace::Backtrace::force_capture();
         crate::crash::panic(info, &bt);
         log::error!("panic: {info}\n{bt}");

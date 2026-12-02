@@ -1,0 +1,5 @@
+<resources>
+    <string name="startup_failure_title">Tasia Viewer did not finish starting</string>
+    <string name="startup_failure_message">The previous startup stopped before the graphics renderer was ready. This does not identify the cause. Restart your phone and check for system updates, then retry. If it continues, contact support and mention that Android startup did not complete. Do not send passwords or account details.</string>
+    <string name="startup_retry">Retry</string>
+</resources>

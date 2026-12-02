@@ -1,0 +1,5 @@
+<resources>
+    <string name="startup_failure_title">Tasia Viewer の起動が完了しませんでした</string>
+    <string name="startup_failure_message">前回の起動はグラフィックスの準備ができる前に停止しました。原因はまだ特定されていません。端末を再起動し、システム更新を確認してから再試行してください。問題が続く場合は Android の起動が完了しなかったことをサポートにお知らせください。パスワードやアカウント情報は送らないでください。</string>
+    <string name="startup_retry">再試行</string>
+</resources>

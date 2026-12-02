@@ -1,0 +1,5 @@
+<resources>
+    <string name="startup_failure_title">Tasia Viewer n’a pas terminé son démarrage</string>
+    <string name="startup_failure_message">Le démarrage précédent s’est arrêté avant que le moteur graphique soit prêt. La cause n’est pas encore connue. Redémarrez votre téléphone, recherchez les mises à jour du système, puis réessayez. Si le problème persiste, contactez l’assistance en précisant que le démarrage Android ne s’est pas terminé. N’envoyez aucun mot de passe ni donnée de compte.</string>
+    <string name="startup_retry">Réessayer</string>
+</resources>

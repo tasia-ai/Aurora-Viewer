@@ -4,6 +4,8 @@
 
 include!("viewer.rs");
 
+mod android_startup;
+
 /// Called by android-activity on the NativeActivity thread.
 #[unsafe(no_mangle)]
 pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
@@ -13,6 +15,7 @@ pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if !accept_android_data_dir(&ANDROID_DATA_DIR, data_dir) {
         return;
     }
+    android_startup::begin();
     aurora_i18n::select("en", None);
     static LOGGING: std::sync::Once = std::sync::Once::new();
     LOGGING.call_once(logging::init);

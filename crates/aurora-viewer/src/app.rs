@@ -23319,10 +23319,14 @@ impl ApplicationHandler for App {
             crate::mac_window_menu::install();
         }
         sync_auto_render_scale(&mut self.settings, window.scale_factor());
+        #[cfg(target_os = "android")]
+        crate::android_startup::renderer();
         let created = self.open_renderer(&window);
         let renderer = match created {
             Ok(r) => r,
             Err(e) => {
+                #[cfg(target_os = "android")]
+                crate::android_startup::renderer_failed();
                 log::error!("renderer initialisation failed: {e}");
                 let message = if cfg!(target_os = "macos") {
                     aurora_i18n::tr!("app-aurora-viewer-unable-to-initialize-metal", e = format!("{}", e))
@@ -23344,6 +23348,8 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        #[cfg(target_os = "android")]
+        crate::android_startup::ready();
         let mut renderer = renderer;
         if std::mem::take(&mut self.settings.new_profile) {
             // a first launch: the graphics level from the card, like
