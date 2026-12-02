@@ -24,6 +24,7 @@ const MAX_BODY: usize = 1024 * 1024;
 const MIN_REFRESH: Duration = Duration::from_secs(30);
 const MAX_REFRESH: Duration = Duration::from_secs(3600);
 const ERROR_REFRESH: Duration = Duration::from_secs(30);
+const PARCEL_REFRESH: Duration = Duration::from_secs(300);
 
 /// Offline demo profile: the same JSON shape as the public service, kept in
 /// the build so a capture needs neither a server nor a launch token.
@@ -149,9 +150,12 @@ impl ParcelLookup {
 
     pub fn start(&mut self, now: Instant) -> Option<u64> {
         self.key?;
-        if self.id.is_some() || self.pending.is_some() || self.next.is_some_and(|at| now < at) {
+        if self.pending.is_some() || self.next.is_some_and(|at| now < at) {
             return None;
         }
+        // A local ID can be reused without changing the bitmap or region.
+        // Do not continue sending its old UUID during revalidation.
+        self.id = None;
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let request = NEXT
             .try_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| {
@@ -168,11 +172,11 @@ impl ParcelLookup {
         }
         self.pending = None;
         self.id = id.filter(|id| !id.is_nil());
-        self.next = self.id.is_none().then_some(now + Duration::from_secs(30));
+        self.next = Some(now + if self.id.is_some() { PARCEL_REFRESH } else { ERROR_REFRESH });
     }
 
-    pub fn id(&self) -> Option<Uuid> {
-        self.id
+    pub fn id_for(&self, key: Option<(u64, i32)>) -> Option<Uuid> {
+        (key.is_some() && self.key == key).then_some(self.id).flatten()
     }
 }
 
@@ -492,6 +496,12 @@ impl Service {
             return;
         }
         self.enabled = enabled;
+        // In-flight replies from before either transition must not become
+        // current, including when the switch is toggled off and back on.
+        self.scope_generation = self.scope_generation.wrapping_add(1);
+        if !self.fixture {
+            self.profile = None;
+        }
         self.etag = None;
         self.failed = false;
         self.next_at = Instant::now();
@@ -616,16 +626,65 @@ mod tests {
         lookup.observe(Some((1, 7)));
         let second = lookup.start(now).expect("fresh request on return");
         lookup.complete(first, Some(Uuid::from_u128(1)), now);
-        assert_eq!(lookup.id(), None);
+        assert_eq!(lookup.id_for(Some((1, 7))), None);
         lookup.complete(second, Some(Uuid::nil()), now);
         assert_eq!(lookup.start(now + Duration::from_secs(29)), None);
         let third = lookup.start(now + Duration::from_secs(30)).expect("retry");
         lookup.complete(third, Some(Uuid::from_u128(2)), now);
-        assert_eq!(lookup.id(), Some(Uuid::from_u128(2)));
+        assert_eq!(lookup.id_for(Some((1, 7))), Some(Uuid::from_u128(2)));
         lookup.observe(Some((2, 7)));
-        assert_eq!(lookup.id(), None);
+        assert_eq!(lookup.id_for(Some((2, 7))), None);
         lookup.observe(None);
         assert_eq!(lookup.start(now), None);
+    }
+
+    #[test]
+    fn parcel_lookup_refreshes_same_key_and_rejects_older_responses() {
+        let now = Instant::now();
+        let mut lookup = ParcelLookup::default();
+        let key = Some((1, 7));
+        lookup.observe(key);
+        let first = lookup.start(now).unwrap();
+        lookup.complete(first, Some(Uuid::from_u128(1)), now);
+        assert_eq!(lookup.start(now + PARCEL_REFRESH - Duration::from_secs(1)), None);
+        let refresh = lookup.start(now + PARCEL_REFRESH).unwrap();
+        assert_eq!(lookup.id_for(key), None);
+        lookup.complete(first, Some(Uuid::from_u128(1)), now + PARCEL_REFRESH);
+        assert_eq!(lookup.id_for(key), None);
+        lookup.complete(refresh, Some(Uuid::from_u128(2)), now + PARCEL_REFRESH);
+        assert_eq!(lookup.id_for(key), Some(Uuid::from_u128(2)));
+        assert_eq!(lookup.id_for(Some((2, 7))), None);
+    }
+
+    #[test]
+    fn disabled_and_reenabled_service_discards_in_flight_response() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut service = Service::new().unwrap();
+        service.set_enabled(true);
+        let generation = service.scope_generation;
+        service.pending = true;
+        service.set_enabled(false);
+        service
+            .tx
+            .send((
+                generation,
+                Ok(FetchOutcome::Updated {
+                    profile: Box::new(parse_profile(PAYLOAD.as_bytes(), "agni").unwrap()),
+                    etag: Some("old".into()),
+                }),
+            ))
+            .unwrap();
+        service.tick(rt.handle(), None);
+        assert!(!service.pending && service.profile.is_none() && service.etag.is_none());
+
+        service.set_enabled(true);
+        let generation = service.scope_generation;
+        service.pending = true;
+        service.set_enabled(false);
+        service.set_enabled(true);
+        service.tx.send((generation, Err("late".into()))).unwrap();
+        service.tick(rt.handle(), None);
+        assert!(!service.pending && !service.failed && service.profile.is_none());
     }
 
     #[test]

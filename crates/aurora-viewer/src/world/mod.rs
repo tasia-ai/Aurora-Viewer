@@ -3514,6 +3514,11 @@ impl World {
         self.weather_parcel.observe(key);
     }
 
+    pub fn weather_parcel_scope(&self) -> (Option<String>, Option<Uuid>) {
+        let key = self.weather_parcel_key();
+        (key.map(|(_, id)| id.to_string()), self.weather_parcel.id_for(key))
+    }
+
     pub fn weather_parcel_key(&self) -> Option<(RegionHandle, i32)> {
         let handle = self.main_region.filter(|h| Some(*h) == self.weather_parcel_region)?;
         let parcel = self.parcel.as_ref().filter(|p| p.local_id > 0)?;
@@ -7585,8 +7590,15 @@ mod parcel_voice_tests {
             ..Default::default()
         })));
         assert_eq!(world.weather_parcel_key(), Some((handle, 7)));
+        assert_eq!(world.weather_parcel_scope(), (Some("7".into()), None));
         let request = world.weather_parcel.start(Instant::now()).unwrap();
+        world.apply(NetEvent::WeatherParcel {
+            request,
+            result: Ok(Uuid::from_u128(3)),
+        });
+        assert_eq!(world.weather_parcel_scope(), (Some("7".into()), Some(Uuid::from_u128(3))));
         world.agent.position.x = 5.0;
+        assert_eq!(world.weather_parcel_scope(), (None, None));
         world.sync_weather_parcel();
         world.agent.position.x = 1.0;
         world.sync_weather_parcel();
@@ -7594,9 +7606,13 @@ mod parcel_voice_tests {
             request,
             result: Ok(Uuid::from_u128(4)),
         });
-        assert_eq!(world.weather_parcel.id(), None);
+        assert_eq!(world.weather_parcel_scope(), (Some("7".into()), None));
         world.weather_parcel_region = None;
         assert_eq!(world.weather_parcel_key(), None);
+        assert_eq!(world.weather_parcel_scope(), (None, None));
+        world.weather_parcel_region = Some(handle);
+        world.main_region = Some(aurora_net::origin_to_handle(256_256, 256_000));
+        assert_eq!(world.weather_parcel_scope(), (None, None));
     }
 
     #[test]

@@ -7273,6 +7273,7 @@ impl App {
             String::new()
         };
         let grid = shared::grid_slug(&self.settings.grid, &host)?;
+        let (parcel, parcel_uuid) = self.world.weather_parcel_scope();
         Some(shared::Scope {
             grid,
             agent: shared::uuid_param(&self.world.agent_id),
@@ -7281,13 +7282,8 @@ impl App {
                 .main()
                 .and_then(|region| region.info.as_ref())
                 .and_then(|info| shared::uuid_param(&info.region_id)),
-            parcel: self
-                .world
-                .parcel
-                .as_ref()
-                .filter(|parcel| parcel.local_id > 0)
-                .map(|parcel| parcel.local_id.to_string()),
-            parcel_uuid: self.world.weather_parcel.id(),
+            parcel,
+            parcel_uuid,
             group: shared::uuid_param(&self.world.groups.active),
         })
     }
