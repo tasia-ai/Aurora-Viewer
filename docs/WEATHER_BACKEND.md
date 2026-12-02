@@ -105,7 +105,7 @@ matching `[a-z0-9][a-z0-9_-]{0,63}`. Grid slugs match
 `[a-z0-9][a-z0-9._-]{0,126}` and are lower-cased; use a stable public id such
 as `agni`, `aditi` or the viewer's login host. Every non-default assignment is
 keyed by grid: `agent`, `group` and `region` use `<grid>:<uuid>`, `people` uses
-`<grid>:<list id>`, `parcel` uses `<grid>:<region uuid>:<local parcel id>`, and
+`<grid>:<list id>`, `parcel` uses `<grid>:<parcel uuid>` or the legacy `<grid>:<region uuid>:<local parcel id>`, and
 `grid` uses the grid slug itself. The same region UUID on another grid is
 therefore a different assignment. The profile map, the list map and each
 assignment scope are JSON objects, written `{}` when empty (PHP's empty array
@@ -151,11 +151,22 @@ the last save to a document wins, so reload before editing it again.
 | `agent` | avatar UUID | `<grid>:<uuid>` |
 | `region` | region UUID | `<grid>:<uuid>` |
 | `parcel` | local id or `<region uuid>:<local id>` | `<grid>:<region uuid>:<local id>` |
+| `parcel_uuid` | non-nil parcel UUID | `<grid>:<parcel uuid>` |
 | `group` | group UUID | `<grid>:<uuid>` |
 
 `grid` is mandatory even for an agent-only request: UUIDs can collide between
 grids, and the same region name or id must not silently share weather. A local
-parcel id uses `region` when present. Identifiers are validated and never
+parcel id uses `region` when present. If both parcel identifiers are present, a matching
+UUID assignment takes precedence; otherwise the legacy parcel assignment remains
+the fallback. Invalid or nil `parcel_uuid` is rejected. The admin panel normalizes
+UUID case and whitespace. The viewer requests the current agent position through
+`RemoteParcelRequest`, independently of the selected land parcel. It only asks
+when the agent position is inside the current parcel's bitmap, correlates each
+reply to its attempt, and retries failures every 30 seconds. On region or parcel
+changes, missing bitmap/capability, or failed lookup it sends the legacy key
+alone. A grid that does not supply a usable bitmap or capability cannot use
+UUID-only assignments with this viewer.
+Identifiers are validated and never
 written to a log.
 
 The most specific saved scope wins: **agent → people list → group → parcel →

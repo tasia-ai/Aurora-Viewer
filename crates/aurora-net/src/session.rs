@@ -2604,6 +2604,14 @@ impl Session<'_> {
                 position,
                 region_id,
             } => self.remote_parcel_request(handle, position, region_id),
+            NetCommand::WeatherParcelRequest {
+                request,
+                handle,
+                position,
+                region_id,
+            } => {
+                self.weather_parcel_request(request, handle, position, region_id);
+            }
             NetCommand::RegionHandleRequest(region_id) => {
                 let mut m = RegionHandleRequest::default();
                 m.request_block.region_id = region_id;

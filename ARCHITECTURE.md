@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+Shared weather's current-agent parcel UUID lookup in `tasia_shared_weather.rs`
+is keyed by region handle and parcel local ID, gated by the agent parcel bitmap,
+and uses a locally correlated `RemoteParcelRequest` independent of land selection.
+Region or parcel changes invalidate it, late replies cannot restore it, and
+failures retry after 30 seconds; the numeric parcel key remains the fallback.
+
 `ui/toolbar/native_context.rs` scopes native toolbar widgets while their context
 menus render. The shared menu popup appends one final Customize interface entry
 inside that scope; ordinary world/window menus do not acquire it. A queued target

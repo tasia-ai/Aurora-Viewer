@@ -360,13 +360,17 @@ function tasia_weather_grid($value): ?string
     return $grid;
 }
 
-/** A parcel key is `<region uuid>:<local id>`; the viewer may send just the local id with a region. */
+/** A parcel key is a non-nil parcel UUID or the legacy `<region uuid>:<local id>`. */
 function tasia_weather_parcel_key($value, ?string $region = null): ?string
 {
     if (!is_string($value)) {
         return null;
     }
     $raw = trim($value);
+    $parcelUuid = tasia_weather_uuid($raw);
+    if ($parcelUuid !== null) {
+        return $parcelUuid === '00000000-0000-0000-0000-000000000000' ? null : $parcelUuid;
+    }
     if ($region !== null && preg_match('/^[0-9]{1,10}$/D', $raw) === 1) {
         $raw = $region . ':' . $raw;
     }
@@ -800,6 +804,10 @@ function tasia_weather_resolve(array $documents, array $query): array
     }
     $region = tasia_weather_uuid($query['region'] ?? null);
     $parcelSuffix = tasia_weather_parcel_key($query['parcel'] ?? null, $region);
+    $parcelUuid = isset($query['parcel_uuid']) ? tasia_weather_uuid($query['parcel_uuid']) : null;
+    if (isset($query['parcel_uuid']) && ($parcelUuid === null || $parcelUuid === '00000000-0000-0000-0000-000000000000')) {
+        throw new RuntimeException('invalid_weather_query');
+    }
     $group = tasia_weather_uuid($query['group'] ?? null);
     $agent = tasia_weather_uuid($query['agent'] ?? null);
 
@@ -809,6 +817,7 @@ function tasia_weather_resolve(array $documents, array $query): array
     $groupKey = $group === null ? null : tasia_weather_scoped_key($grid, $group, 'uuid');
     $regionKey = $region === null ? null : tasia_weather_scoped_key($grid, $region, 'uuid');
     $parcelKey = $parcelSuffix === null ? null : tasia_weather_scoped_key($grid, $parcelSuffix, 'parcel');
+    $parcelUuidKey = $parcelUuid === null ? null : tasia_weather_scoped_key($grid, $parcelUuid, 'parcel');
 
     $candidates = [];
     if ($agentKey !== null && isset($assignments['agent'][$agentKey])) {
@@ -832,6 +841,9 @@ function tasia_weather_resolve(array $documents, array $query): array
     }
     if ($groupKey !== null && isset($assignments['group'][$groupKey])) {
         $candidates[] = ['group', $groupKey, $assignments['group'][$groupKey]];
+    }
+    if ($parcelUuidKey !== null && isset($assignments['parcel'][$parcelUuidKey])) {
+        $candidates[] = ['parcel', $parcelUuidKey, $assignments['parcel'][$parcelUuidKey]];
     }
     if ($parcelKey !== null && isset($assignments['parcel'][$parcelKey])) {
         $candidates[] = ['parcel', $parcelKey, $assignments['parcel'][$parcelKey]];

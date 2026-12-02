@@ -36,6 +36,14 @@ elements.profileSettings.value = JSON.stringify(settings);
 context.renderWeatherControls(settings);
 const fields = vm.runInContext('weatherFields.flatMap(([, fields]) => fields.map(([key]) => key))', context);
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
+vm.runInContext(script.slice(script.indexOf('  function idOk('), script.indexOf('  async function api(')), context);
+vm.runInContext(script.slice(script.indexOf('  function normalizeKey('), script.indexOf('  function profileDocument(')), context);
+const uuid = 'abcdefab-1234-5678-90ab-abcdefabcdef';
+assert(context.parcelOk(' ' + uuid.toUpperCase() + ' '), 'parcel UUID accepted');
+assert(context.normalizeKey('parcel', ' ' + uuid.toUpperCase() + ' ') === uuid, 'parcel UUID normalized');
+assert(context.normalizeKey('parcel', uuid + ':0007') === uuid + ':7', 'legacy parcel normalized');
+assert(!context.parcelOk('00000000-0000-0000-0000-000000000000'), 'nil parcel UUID rejected');
+assert(!context.parcelOk('not-a-uuid'), 'invalid parcel UUID rejected');
 assert(JSON.stringify([...fields].sort()) === JSON.stringify(Object.keys(settings).sort()), 'all schema fields have exactly one control');
 function control(id) {
   for (const card of elements.weatherControls.children) {

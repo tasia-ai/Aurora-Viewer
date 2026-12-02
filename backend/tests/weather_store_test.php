@@ -132,6 +132,8 @@ try {
     same('123', tasia_weather_id(123), 'numeric JSON keys remain valid ids');
     same($region . ':7', tasia_weather_parcel_key('7', $region), 'local parcel ids join with the region');
     same(null, tasia_weather_parcel_key('7; DROP TABLE'), 'parcel keys are strict');
+    same($agent, tasia_weather_parcel_key(' ' . strtoupper($agent) . ' '), 'parcel UUID keys normalize');
+    same(null, tasia_weather_parcel_key('00000000-0000-0000-0000-000000000000'), 'nil parcel UUID is refused');
     same($grid, tasia_weather_grid(' AGNI '), 'grid slugs are lower-cased');
     same('123', tasia_weather_grid(123), 'numeric grid keys survive JSON decoding');
     same(null, tasia_weather_grid('agni/region'), 'grid slugs are strict');
@@ -176,7 +178,7 @@ try {
             'agent' => [$grid . ':' . $agent => 'storm'],
             'people' => [$grid . ':crew' => 'snow'],
             'group' => [$grid . ':' . $group => 'rain'],
-            'parcel' => [$grid . ':' . $region . ':7' => 'rain'],
+            'parcel' => [$grid . ':' . $region . ':7' => 'rain', $grid . ':' . $agent => 'storm'],
             'region' => [$grid . ':' . $region => 'snow', $otherGrid . ':' . $region => 'rain'],
             'grid' => [$grid => 'storm', $otherGrid => 'snow'],
         ],
@@ -201,6 +203,17 @@ try {
     unset($docs['assignments']['assignments']['people'][$grid . ':crew']);
     same('group', tasia_weather_resolve($docs, $query)['source']['scope'], 'group beats parcel and region');
     unset($docs['assignments']['assignments']['group'][$grid . ':' . $group]);
+    $uuidQuery = ['grid' => $grid, 'region' => $region, 'parcel' => '7', 'parcel_uuid' => strtoupper($agent)];
+    same('Storm', tasia_weather_resolve($docs, $uuidQuery)['weather']['label'], 'parcel UUID wins over legacy parcel');
+    $uuidQuery['grid'] = $otherGrid;
+    same('Rain', tasia_weather_resolve($docs, $uuidQuery)['weather']['label'], 'parcel UUID assignment is grid isolated');
+    $uuidQuery['grid'] = $grid;
+    $uuidQuery['parcel_uuid'] = $other;
+    same('Rain', tasia_weather_resolve($docs, $uuidQuery)['weather']['label'], 'unassigned parcel UUID falls back to legacy parcel');
+    foreach (['bad', '', '00000000-0000-0000-0000-000000000000'] as $invalid) {
+        $uuidQuery['parcel_uuid'] = $invalid;
+        fails(fn() => tasia_weather_resolve($docs, $uuidQuery), 'invalid_weather_query', 'invalid parcel UUID is refused');
+    }
     same('parcel', tasia_weather_resolve($docs, $query)['source']['scope'], 'parcel beats region');
     unset($docs['assignments']['assignments']['parcel'][$grid . ':' . $region . ':7']);
     same('region', tasia_weather_resolve($docs, $query)['source']['scope'], 'region beats grid and default');

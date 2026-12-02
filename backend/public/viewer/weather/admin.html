@@ -203,7 +203,7 @@
             <div class="card-head">
               <div><h2>Assignments</h2><p>Most specific wins: agent, people list, group, parcel, region, grid, default.</p></div>
             </div>
-            <p class="small">Every non-default assignment is keyed by grid, so the same region on another grid stays separate. Parcel keys are <code>&lt;region uuid&gt;:&lt;local id&gt;</code>.</p>
+            <p class="small">Every non-default assignment is keyed by grid. Parcel keys are a parcel UUID or the legacy <code>&lt;region uuid&gt;:&lt;local id&gt;</code>. A matching UUID assignment wins over a legacy assignment; current viewers may only send the legacy key.</p>
             <div class="grid">
               <div class="field"><label for="assignScope">Scope</label>
                 <select id="assignScope">
@@ -340,7 +340,9 @@
   function gridOk(value) { return /^[a-z0-9][a-z0-9._-]{0,126}$/.test(value || ''); }
   function uuidOk(value) { return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test((value || '').toLowerCase()); }
   function parcelOk(value) {
-    const parts = (value || '').toLowerCase().split(':');
+    const key = (value || '').trim().toLowerCase();
+    if (uuidOk(key)) return key !== '00000000-0000-0000-0000-000000000000';
+    const parts = key.split(':');
     if (parts.length !== 2 || !/^[0-9]{1,10}$/.test(parts[1]) || !uuidOk(parts[0])) return false;
     const local = Number(parts[1]);
     return Number.isSafeInteger(local) && local <= 4294967295;
@@ -375,7 +377,7 @@
     const key = raw.trim().toLowerCase();
     if (scope === 'parcel') {
       const parts = key.split(':');
-      return parts[0] + ':' + Number(parts[1]);
+      return parts.length === 1 ? key : parts[0] + ':' + Number(parts[1]);
     }
     return key;
   }
@@ -830,7 +832,7 @@
       state.assignments[scope] = mapOf(state.assignments[scope]);
       const raw = $('assignKey').value.trim();
       if (scope === 'people' && !idOk(raw.toLowerCase())) return note('People scopes need a list id.', true);
-      if (scope === 'parcel' && !parcelOk(raw)) return note('Parcel keys need <region uuid>:<local-id>.', true);
+      if (scope === 'parcel' && !parcelOk(raw)) return note('Parcel keys need a non-nil parcel UUID or <region uuid>:<local-id>.', true);
       if (['agent', 'group', 'region'].includes(scope) && !uuidOk(raw)) return note('That scope needs an avatar, group or region UUID.', true);
       state.assignments[scope][scopedKey(scope, grid, raw)] = profile;
     }

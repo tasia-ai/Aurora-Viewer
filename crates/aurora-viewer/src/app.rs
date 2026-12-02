@@ -7240,6 +7240,7 @@ impl App {
                 .as_ref()
                 .filter(|parcel| parcel.local_id > 0)
                 .map(|parcel| parcel.local_id.to_string()),
+            parcel_uuid: self.world.weather_parcel.id(),
             group: shared::uuid_param(&self.world.groups.active),
         })
     }
@@ -7247,6 +7248,24 @@ impl App {
     /// Poll the bounded channel and start one request when due. Nothing is
     /// logged here: a failure keeps the last accepted profile and retries.
     fn poll_shared_weather(&mut self) {
+        self.world.sync_weather_parcel();
+        if self.in_world()
+            && self.shared_weather.as_ref().is_some_and(|service| service.enabled())
+            && let Some((handle, _)) = self.world.weather_parcel_key()
+            && let Some(request) = self.world.weather_parcel.start(Instant::now())
+        {
+            let region_id = self
+                .world
+                .main()
+                .and_then(|region| region.info.as_ref())
+                .map_or(uuid::Uuid::nil(), |info| info.region_id);
+            self.send(NetCommand::WeatherParcelRequest {
+                request,
+                handle,
+                position: self.world.agent.position,
+                region_id,
+            });
+        }
         let scope = self.in_world().then(|| self.shared_weather_scope()).flatten();
         let runtime = self.net.runtime().clone();
         if let Some(service) = self.shared_weather.as_mut() {

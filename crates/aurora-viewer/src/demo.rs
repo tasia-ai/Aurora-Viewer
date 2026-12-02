@@ -4092,6 +4092,10 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
             }))]
         }
         aurora_net::NetCommand::RemoteParcelRequest { handle, position, .. } => place::remote_parcel(*handle, *position),
+        aurora_net::NetCommand::WeatherParcelRequest { request, handle, .. } => vec![NetEvent::WeatherParcel {
+            request: *request,
+            result: place::parcel_id(*handle),
+        }],
         aurora_net::NetCommand::RegionHandleRequest(id) => place::region_handle(*id),
         aurora_net::NetCommand::ParcelInfoRequest(id) => match place::parcel_info(*id) {
             Some(ev) => vec![ev],
