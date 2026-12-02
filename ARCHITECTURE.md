@@ -5,6 +5,11 @@ size classes, safe-area/keyboard geometry, and owner-scoped touch gesture
 tracking. Android window events route touch gestures to world input; adaptive
 interface layout and complete Android platform integration remain unfinished.
 Desktop builds exclude the module except when running tests.
+`android_file_dialog.rs` cancels native file selections until an Android
+document picker exists; media file requests likewise return an unsupported
+error and unblock the plugin. Graphics startup failures are logged on Android
+instead of opening a desktop message box. Suspension releases any retained
+device-recovery window as well as the current renderer before returning.
 
 Shared weather's current-agent parcel UUID lookup in `tasia_shared_weather.rs`
 is keyed by region handle and parcel local ID, gated by the agent parcel bitmap,

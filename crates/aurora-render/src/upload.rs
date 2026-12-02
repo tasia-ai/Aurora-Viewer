@@ -779,7 +779,6 @@ pub struct FrameUploads {
 
 impl FrameUploads {
     /// Another view shares the submitted scene and uploads no assets a second time.
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     pub(crate) fn empty_sibling(&self) -> Self {
         Self {
             encoder: None,
@@ -806,6 +805,21 @@ impl FrameUploads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sibling_uploads_are_empty_and_share_the_return_queue() {
+        let main = FrameUploads {
+            encoder: None,
+            recycle: Vec::new(),
+            returned: Default::default(),
+        };
+        let mut sibling = main.empty_sibling();
+        assert!(sibling.take_commands().is_none());
+        assert!(sibling.recycle.is_empty());
+        assert!(Arc::ptr_eq(&main.returned, &sibling.returned));
+        sibling.after_submit();
+        main.after_submit();
+    }
 
     /// The pool of a GPU: small on little memory, 64 MB in full-size
     /// chunks where only the mappable window is small (#2171), large

@@ -64,7 +64,7 @@ pub(crate) struct OceanGpu {
     mip: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     mip_groups: Vec<wgpu::BindGroup>,
-    generation: Option<u64>,
+    spectrum_uploaded: Option<std::sync::Arc<crate::water_fft::FineSpectrum>>,
     /// Whether the maps hold this frame's sea (`encode` runs).
     pub ready: bool,
 }
@@ -263,7 +263,7 @@ impl OceanGpu {
             mip,
             group,
             mip_groups,
-            generation: None,
+            spectrum_uploaded: None,
             ready: false,
         }
     }
@@ -276,8 +276,12 @@ impl OceanGpu {
             self.ready = false;
             return;
         };
-        if self.generation != Some(fine.generation) {
-            self.generation = Some(fine.generation);
+        if !self
+            .spectrum_uploaded
+            .as_ref()
+            .is_some_and(|uploaded| std::sync::Arc::ptr_eq(uploaded, fine))
+        {
+            self.spectrum_uploaded = Some(fine.clone());
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.h0,
@@ -324,8 +328,15 @@ impl OceanGpu {
         pass.dispatch_workgroups(n, 8, 1);
         pass.set_pipeline(&self.unpack);
         pass.dispatch_workgroups(n / 16, n / 16, 1);
-        pass.set_pipeline(&self.mip);
+        drop(pass);
+        // Each mip reads the previous pass's storage output as a sampled
+        // texture. Separate usage scopes allow backends to transition it.
         for (i, group) in self.mip_groups.iter().enumerate() {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("water fine maps' mip"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.mip);
             let size = (n >> (i + 1)).max(1);
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), 1);
@@ -502,5 +513,13 @@ mod tests {
         let total = (cpu_rms(0).powi(2) + rms(1).powi(2) + rms(3).powi(2)).sqrt();
         assert!((0.15..0.4).contains(&total), "{total}");
         assert!((rms(1) - cpu_rms(1)).abs() < 0.01, "{} vs {}", rms(1), cpu_rms(1));
+        let mut recreated = Ocean::new();
+        let next = recreated.update(7.25, Vec2::Y, 5.0, Spectrum::Phillips, 0.9, FETCH, 1.0, false);
+        let old = maps.fine.as_ref().expect("old spectrum");
+        let new = next.fine.as_ref().expect("new spectrum");
+        assert_eq!(old.generation, new.generation);
+        assert_ne!(old.texels, new.texels);
+        gpu.prepare(&queue, &next);
+        assert!(std::sync::Arc::ptr_eq(gpu.spectrum_uploaded.as_ref().expect("uploaded"), new));
     }
 }

@@ -35,6 +35,9 @@ pub(super) fn report(error: &str, memory_full: bool, automated: bool) {
     if automated {
         return;
     }
+    #[cfg(target_os = "android")]
+    log::error!("{title}: {body}");
+    #[cfg(not(target_os = "android"))]
     let _ = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title(title)
