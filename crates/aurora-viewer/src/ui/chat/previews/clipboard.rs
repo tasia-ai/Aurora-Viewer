@@ -65,10 +65,15 @@ pub(super) fn update(ctx: &Context, output: &mut egui::PlatformOutput) {
         let _ = output;
         native::send(ctx, image);
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         output.commands.push(egui::OutputCommand::CopyImage((*image).clone()));
         finish(ctx, &image, Ok(()));
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = output;
+        finish(ctx, &image, Err("image clipboard unavailable on Android".into()));
     }
 }
 

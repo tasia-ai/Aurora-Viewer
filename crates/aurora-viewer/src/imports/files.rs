@@ -873,6 +873,9 @@ impl Imports {
         let tx = self.tx.clone();
         let wake = ctx.clone();
         jobs.execute(move || {
+            #[cfg(target_os = "android")]
+            let source: Result<Source, String> = Err(aurora_i18n::tr!("import-clipboard-unavailable").to_owned());
+            #[cfg(not(target_os = "android"))]
             let source = (|| -> Result<Source, String> {
                 let mut clipboard = arboard::Clipboard::new().map_err(|_| aurora_i18n::tr!("import-clipboard-unavailable").to_owned())?;
                 let image = clipboard
