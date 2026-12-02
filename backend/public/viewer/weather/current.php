@@ -69,9 +69,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
 
 try {
     $query = [];
-    foreach (['grid', 'region', 'parcel', 'group', 'agent'] as $name) {
+    foreach (['grid', 'region', 'parcel', 'parcel_uuid', 'group', 'agent'] as $name) {
         $value = $_GET[$name] ?? null;
         if ($value !== null && !is_string($value)) {
+            tasia_weather_public_error(400, 'invalid_query');
+        }
+        if ($name === 'parcel_uuid' && is_string($value) && trim($value) === '') {
             tasia_weather_public_error(400, 'invalid_query');
         }
         if (is_string($value) && trim($value) !== '') {

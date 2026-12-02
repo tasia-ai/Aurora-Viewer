@@ -601,6 +601,29 @@ impl Session<'_> {
         });
     }
 
+    /// The request number is local correlation only; it is not sent to the grid.
+    pub(super) fn weather_parcel_request(&mut self, request: u64, handle: RegionHandle, position: glam::Vec3, region_id: Uuid) {
+        let Some(url) = self.land_cap(handle, "RemoteParcelRequest") else {
+            emit(
+                self.sh,
+                NetEvent::WeatherParcel {
+                    request,
+                    result: Err(land::RemoteParcelError::NoCapability),
+                },
+            );
+            return;
+        };
+        let body = land::remote_parcel_body(position, region_id, Some(handle));
+        let http = self.sh.caps_http.clone();
+        let events = self.sh.events.clone();
+        tokio::spawn(async move {
+            let result = tokio::time::timeout(std::time::Duration::from_secs(10), post_remote_parcel(&http, &url, &body))
+                .await
+                .unwrap_or(Err(land::RemoteParcelError::Failed));
+            let _ = events.send(NetEvent::WeatherParcel { request, result });
+        });
+    }
+
     /// LLEnvironment::requestParcel / coroUpdateEnvironment /
     /// coroResetEnvironment on `ExtEnvironment?parcelid=N` of the agent
     /// region, or without a parcel for the whole region (REGION_PARCEL_ID).

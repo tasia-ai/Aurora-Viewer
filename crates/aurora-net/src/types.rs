@@ -1197,6 +1197,11 @@ pub enum NetEvent {
         position: Vec3,
         result: Result<Uuid, crate::land::RemoteParcelError>,
     },
+    /// Correlated current-agent weather lookup, independent of land selection.
+    WeatherParcel {
+        request: u64,
+        result: Result<Uuid, crate::land::RemoteParcelError>,
+    },
     /// ChangeUserRights: `agent` changed the rights it grants to each
     /// (related avatar, rights); `agent` = us when we changed ours.
     UserRights {
@@ -2254,6 +2259,12 @@ pub enum NetCommand {
     /// `position` in region coordinates, `region_id` when known (a
     /// landmark's). Answered by NetEvent::RemoteParcel.
     RemoteParcelRequest {
+        handle: RegionHandle,
+        position: Vec3,
+        region_id: Uuid,
+    },
+    WeatherParcelRequest {
+        request: u64,
         handle: RegionHandle,
         position: Vec3,
         region_id: Uuid,

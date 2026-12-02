@@ -865,6 +865,8 @@ pub struct World {
     pub parcel_name: String,
     /// Full description of that parcel (navigation bar icons, media, voice).
     pub parcel: Option<Arc<aurora_net::ParcelInfo>>,
+    pub weather_parcel: crate::tasia_shared_weather::ParcelLookup,
+    weather_parcel_region: Option<RegionHandle>,
     pub parcel_visibility: parcel_visibility::Visibility,
     /// Environments saved for parcels.
     pub parcel_env: parcel_env::ParcelEnv,
@@ -1307,6 +1309,8 @@ impl World {
             couple_hover: 0.0,
             ik_edit_base: None,
             parcel: None,
+            weather_parcel: crate::tasia_shared_weather::ParcelLookup::default(),
+            weather_parcel_region: None,
             land: land::Land::default(),
             estate: estate::Estate::default(),
             media: Default::default(),
@@ -3472,7 +3476,7 @@ impl World {
     /// Apply one network event. Returns events the app layer must handle.
     pub fn apply(&mut self, ev: NetEvent) -> Option<NetEvent> {
         self.received = None;
-        self.apply_event(ev)
+        self.apply_weather_event(ev)
     }
 
     /// `apply` of an event the network read at `received`: the motion of
@@ -3481,9 +3485,49 @@ impl World {
     /// Firestorm takes the frame time, `mLastInterpUpdateSecs`).
     pub fn apply_received(&mut self, ev: NetEvent, received: Instant) -> Option<NetEvent> {
         self.received = Some(received);
-        let out = self.apply_event(ev);
+        let out = self.apply_weather_event(ev);
         self.received = None;
         out
+    }
+
+    fn apply_weather_event(&mut self, ev: NetEvent) -> Option<NetEvent> {
+        self.sync_weather_parcel();
+        let agent_parcel = matches!(&ev, NetEvent::AgentParcel(_));
+        if let NetEvent::WeatherParcel { request, result } = ev {
+            self.weather_parcel.complete(request, result.ok(), Instant::now());
+            return None;
+        }
+        let before = self.main_region;
+        let out = self.apply_event(ev);
+        if before != self.main_region {
+            self.weather_parcel_region = None;
+        }
+        if agent_parcel {
+            self.weather_parcel_region = self.main_region;
+        }
+        self.sync_weather_parcel();
+        out
+    }
+
+    pub fn sync_weather_parcel(&mut self) {
+        let key = self.weather_parcel_key();
+        self.weather_parcel.observe(key);
+    }
+
+    pub fn weather_parcel_key(&self) -> Option<(RegionHandle, i32)> {
+        let handle = self.main_region.filter(|h| Some(*h) == self.weather_parcel_region)?;
+        let parcel = self.parcel.as_ref().filter(|p| p.local_id > 0)?;
+        let pos = self.agent.position;
+        if !pos.is_finite() {
+            return None;
+        }
+        let origin = aurora_net::handle_to_origin(handle);
+        let global = glam::DVec3::new(
+            f64::from(origin.0) + f64::from(pos.x),
+            f64::from(origin.1) + f64::from(pos.y),
+            f64::from(pos.z),
+        );
+        landmarks::in_parcel(&parcel.bitmap, origin, global).then_some((handle, parcel.local_id))
     }
 
     fn apply_event(&mut self, ev: NetEvent) -> Option<NetEvent> {
@@ -5126,6 +5170,7 @@ impl World {
                 self.place_details.apply_remote_parcel(handle, position, result);
                 None
             }
+            NetEvent::WeatherParcel { .. } => None, // consumed by apply_weather_event
             NetEvent::UserRights { agent, rights } => {
                 // LLAvatarTracker::processChange
                 for (related, r) in rights {
@@ -7525,6 +7570,34 @@ fn appearance_verdict(a: &AvatarAppearance, own: bool, received: i32) -> Appeara
 mod parcel_voice_tests {
     use super::*;
     use aurora_net::parcel_flags as pf;
+
+    #[test]
+    fn weather_lookup_requires_current_agent_parcel_bitmap_and_region() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        let handle = aurora_net::origin_to_handle(256_000, 256_000);
+        world.main_region = Some(handle);
+        world.agent.position = glam::Vec3::new(1.0, 1.0, 25.0);
+        let mut bitmap = vec![0; 512];
+        bitmap[0] = 1;
+        world.apply(NetEvent::AgentParcel(Arc::new(aurora_net::ParcelInfo {
+            local_id: 7,
+            bitmap,
+            ..Default::default()
+        })));
+        assert_eq!(world.weather_parcel_key(), Some((handle, 7)));
+        let request = world.weather_parcel.start(Instant::now()).unwrap();
+        world.agent.position.x = 5.0;
+        world.sync_weather_parcel();
+        world.agent.position.x = 1.0;
+        world.sync_weather_parcel();
+        world.apply(NetEvent::WeatherParcel {
+            request,
+            result: Ok(Uuid::from_u128(4)),
+        });
+        assert_eq!(world.weather_parcel.id(), None);
+        world.weather_parcel_region = None;
+        assert_eq!(world.weather_parcel_key(), None);
+    }
 
     #[test]
     fn parcel_voice_pushes_only_change_current_voice_flags_and_keep_local_media() {

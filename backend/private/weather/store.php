@@ -271,17 +271,30 @@ function tasia_weather_default_settings(): array
     ];
 }
 
+/** Complete viewer settings; sky lighting itself remains controlled by the viewer. */
+function tasia_weather_presets(): array
+{
+    $base = tasia_weather_default_settings();
+    $definitions = [
+        'clear' => ['Clear / sunny', []],
+        'overcast' => ['Overcast', ['enabled' => true, 'fog_on' => true, 'fog_density' => 0.18]],
+        'light-rain' => ['Light rain', ['enabled' => true, 'precipitation_on' => true, 'amount' => 0.25, 'wind_on' => true]],
+        'storm' => ['Storm', ['enabled' => true, 'precipitation_on' => true, 'amount' => 0.9, 'wind_on' => true, 'wind_min' => 0.5, 'wind_max' => 0.85, 'thunder' => true, 'fog_on' => true, 'fog_density' => 0.3]],
+        'snowfall' => ['Snowfall', ['enabled' => true, 'precipitation_on' => true, 'precipitation' => 'Snow', 'amount' => 0.6, 'wind_on' => true]],
+    ];
+    $profiles = [];
+    foreach ($definitions as $id => [$label, $overrides]) {
+        $profiles[$id] = ['label' => $label, 'settings' => array_replace($base, $overrides)];
+    }
+    return $profiles;
+}
+
 function tasia_weather_default_documents(): array
 {
     return [
         'profiles' => [
             'schema_version' => TASIA_WEATHER_SCHEMA,
-            'profiles' => [
-                'clear' => [
-                    'label' => 'Clear',
-                    'settings' => tasia_weather_default_settings(),
-                ],
-            ],
+            'profiles' => tasia_weather_presets(),
         ],
         'assignments' => [
             'schema_version' => TASIA_WEATHER_SCHEMA,
@@ -347,13 +360,17 @@ function tasia_weather_grid($value): ?string
     return $grid;
 }
 
-/** A parcel key is `<region uuid>:<local id>`; the viewer may send just the local id with a region. */
+/** A parcel key is a non-nil parcel UUID or the legacy `<region uuid>:<local id>`. */
 function tasia_weather_parcel_key($value, ?string $region = null): ?string
 {
     if (!is_string($value)) {
         return null;
     }
     $raw = trim($value);
+    $parcelUuid = tasia_weather_uuid($raw);
+    if ($parcelUuid !== null) {
+        return $parcelUuid === '00000000-0000-0000-0000-000000000000' ? null : $parcelUuid;
+    }
     if ($region !== null && preg_match('/^[0-9]{1,10}$/D', $raw) === 1) {
         $raw = $region . ':' . $raw;
     }
@@ -709,6 +726,36 @@ function tasia_weather_save_document(string $kind, array $document): void
     }
 }
 
+/** Add only missing preset IDs while holding the same lock as ordinary saves. */
+function tasia_weather_install_presets(): array
+{
+    $lock = @fopen(tasia_weather_data_dir() . '/.lock', 'c');
+    if ($lock === false) {
+        throw new RuntimeException('weather_store_not_lockable');
+    }
+    try {
+        if (!@flock($lock, LOCK_EX)) {
+            throw new RuntimeException('weather_store_not_lockable');
+        }
+        $documents = tasia_weather_load_all();
+        $added = [];
+        foreach (tasia_weather_presets() as $id => $profile) {
+            if (!array_key_exists($id, $documents['profiles']['profiles'])) {
+                $documents['profiles']['profiles'][$id] = $profile;
+                $added[] = $id;
+            }
+        }
+        if ($added !== []) {
+            $valid = tasia_weather_validate_documents($documents);
+            tasia_weather_write_json(tasia_weather_file_path('profiles'), $valid['profiles']);
+        }
+        return $added;
+    } finally {
+        @flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
 /** Remove a people list and its assignment in one locked operation. */
 function tasia_weather_delete_list(string $id): void
 {
@@ -757,6 +804,10 @@ function tasia_weather_resolve(array $documents, array $query): array
     }
     $region = tasia_weather_uuid($query['region'] ?? null);
     $parcelSuffix = tasia_weather_parcel_key($query['parcel'] ?? null, $region);
+    $parcelUuid = isset($query['parcel_uuid']) ? tasia_weather_uuid($query['parcel_uuid']) : null;
+    if (isset($query['parcel_uuid']) && ($parcelUuid === null || $parcelUuid === '00000000-0000-0000-0000-000000000000')) {
+        throw new RuntimeException('invalid_weather_query');
+    }
     $group = tasia_weather_uuid($query['group'] ?? null);
     $agent = tasia_weather_uuid($query['agent'] ?? null);
 
@@ -766,6 +817,7 @@ function tasia_weather_resolve(array $documents, array $query): array
     $groupKey = $group === null ? null : tasia_weather_scoped_key($grid, $group, 'uuid');
     $regionKey = $region === null ? null : tasia_weather_scoped_key($grid, $region, 'uuid');
     $parcelKey = $parcelSuffix === null ? null : tasia_weather_scoped_key($grid, $parcelSuffix, 'parcel');
+    $parcelUuidKey = $parcelUuid === null ? null : tasia_weather_scoped_key($grid, $parcelUuid, 'parcel');
 
     $candidates = [];
     if ($agentKey !== null && isset($assignments['agent'][$agentKey])) {
@@ -789,6 +841,9 @@ function tasia_weather_resolve(array $documents, array $query): array
     }
     if ($groupKey !== null && isset($assignments['group'][$groupKey])) {
         $candidates[] = ['group', $groupKey, $assignments['group'][$groupKey]];
+    }
+    if ($parcelUuidKey !== null && isset($assignments['parcel'][$parcelUuidKey])) {
+        $candidates[] = ['parcel', $parcelUuidKey, $assignments['parcel'][$parcelUuidKey]];
     }
     if ($parcelKey !== null && isset($assignments['parcel'][$parcelKey])) {
         $candidates[] = ['parcel', $parcelKey, $assignments['parcel'][$parcelKey]];

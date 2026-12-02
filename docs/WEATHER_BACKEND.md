@@ -49,8 +49,8 @@ root.
 Create it with owner-only permissions (`0700` on Unix); the PHP process needs
 read and write access. The three weather JSON documents and the optional
 `admin-users.json` are written `0600`. The weather files are the source of
-truth: deleting them resets the service to its built-in `clear` profile and
-empty lists. Failures log only fixed codes such as
+truth: deleting them resets the service to its built-in profiles, a `clear`
+default assignment and empty lists. Failures log only fixed codes such as
 `weather_data_dir_unavailable`, `weather_data_path_must_be_private` or
 `invalid_weather_document`; no path or submitted identifier is logged.
 
@@ -105,7 +105,7 @@ matching `[a-z0-9][a-z0-9_-]{0,63}`. Grid slugs match
 `[a-z0-9][a-z0-9._-]{0,126}` and are lower-cased; use a stable public id such
 as `agni`, `aditi` or the viewer's login host. Every non-default assignment is
 keyed by grid: `agent`, `group` and `region` use `<grid>:<uuid>`, `people` uses
-`<grid>:<list id>`, `parcel` uses `<grid>:<region uuid>:<local parcel id>`, and
+`<grid>:<list id>`, `parcel` uses `<grid>:<parcel uuid>` or the legacy `<grid>:<region uuid>:<local parcel id>`, and
 `grid` uses the grid slug itself. The same region UUID on another grid is
 therefore a different assignment. The profile map, the list map and each
 assignment scope are JSON objects, written `{}` when empty (PHP's empty array
@@ -116,7 +116,16 @@ validated before a save: an unknown profile, an unknown member list, a
 duplicate member, a malformed UUID or grid slug, or a value outside the
 viewer's slider range refuses the whole save. Schema 2 replaced the earlier
 unscoped keys; delete the three JSON files if a host still has schema 1 test
-data, so the store starts from the built-in `clear` profile.
+data, so the store starts from the built-in profiles.
+
+New stores include `clear`, `overcast`, `light-rain`, `storm` and `snowfall`.
+The default remains `clear`; no other scope is assigned automatically. Existing
+stores are never migrated on read. In Weather profiles, **Add missing presets**
+adds only absent IDs under the store lock, keeping existing profiles (including
+custom profiles with the same IDs), assignments and lists unchanged. It reloads
+the editor, so save unsaved edits first. Repeat use is safe. Profiles can then
+be edited and assigned normally. Overcast is a light local fog approximation:
+weather profiles do not change the sky, sun or EEP settings.
 
 The saved settings use the viewer's own field names from
 `crates/aurora-viewer/src/weather/mod.rs` and `weather/fog.rs`. Every field is
@@ -142,11 +151,22 @@ the last save to a document wins, so reload before editing it again.
 | `agent` | avatar UUID | `<grid>:<uuid>` |
 | `region` | region UUID | `<grid>:<uuid>` |
 | `parcel` | local id or `<region uuid>:<local id>` | `<grid>:<region uuid>:<local id>` |
+| `parcel_uuid` | non-nil parcel UUID | `<grid>:<parcel uuid>` |
 | `group` | group UUID | `<grid>:<uuid>` |
 
 `grid` is mandatory even for an agent-only request: UUIDs can collide between
 grids, and the same region name or id must not silently share weather. A local
-parcel id uses `region` when present. Identifiers are validated and never
+parcel id uses `region` when present. If both parcel identifiers are present, a matching
+UUID assignment takes precedence; otherwise the legacy parcel assignment remains
+the fallback. Invalid or nil `parcel_uuid` is rejected. The admin panel normalizes
+UUID case and whitespace. The viewer requests the current agent position through
+`RemoteParcelRequest`, independently of the selected land parcel. It only asks
+when the agent position is inside the current parcel's bitmap, correlates each
+reply to its attempt, and retries failures every 30 seconds. On region or parcel
+changes, missing bitmap/capability, or failed lookup it sends the legacy key
+alone. A grid that does not supply a usable bitmap or capability cannot use
+UUID-only assignments with this viewer.
+Identifiers are validated and never
 written to a log.
 
 The most specific saved scope wins: **agent → people list → group → parcel →
@@ -214,6 +234,9 @@ with `admin-users.json` present, an anonymous client receives
 It returns `{"saved":true,"kind":"…"}`. A second POST action,
 `{"action":"delete_list","id":"…"}`, removes a people list and its assignment
 in one locked write and returns `{"deleted":true,"id":"…"}`.
+`{"action":"install_presets"}` adds only missing built-in profile IDs under
+the same lock and returns `{"added":["…"]}`; it uses the ordinary editor
+permissions and CSRF checks.
 
 When app login is enabled, every POST except `login` must send the nonce in
 `X-Tasia-Weather-CSRF`; `logout` needs the nonce even though it only clears the
@@ -252,11 +275,18 @@ weather. People lists still store avatar UUIDs only: no names, e-mail
 addresses, account details or plaintext password is kept there or in any
 weather document.
 
+The profile editor groups the schema's fields as Falling, On the ground,
+Fog, Wind, Thunder and Northern lights, matching the viewer's weather window.
+The controls edit a draft until Save; the advanced JSON editor remains available.
+Weather enabled, precipitation type and effect switches determine what the
+viewer actually draws; dormant settings are retained. The panel cannot change
+the region's sky or run the viewer's clean-up and snow-fill actions.
+
 ## Tests
 
 Run `powershell backend/tests/run.ps1` (or `./backend/tests/run.ps1` from a
 PowerShell prompt). It requires a PHP 8.0+ CLI; when PHP is not installed the
-runner says so and exits without running tests. The 58 weather-store checks
+runner says so and exits without running tests. The weather-store checks
 cover document creation and validation, slider bounds, UUID, grid and slug
 checks, scope priority, cross-grid separation for the same region, people-list
 privacy, cross-document references, atomic saves and the optional address
@@ -264,3 +294,6 @@ check. The 34 auth checks cover the gateway-only fallback, first-admin setup,
 hashed storage, user roles and limits, last-admin protection, password changes,
 session state, CSRF and safe JSON sent to the panel. They need no network
 access and use a private temporary directory that is removed afterwards.
+Run `node backend/tests/weather_controls_test.js <php executable>` for the
+panel editor's JavaScript syntax, schema coverage and draft-editing checks.
+This lightweight test uses a mock DOM; it does not replace a browser check.

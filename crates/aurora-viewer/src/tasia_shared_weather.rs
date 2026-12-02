@@ -53,6 +53,7 @@ pub struct Scope {
     pub agent: Option<String>,
     pub region: Option<String>,
     pub parcel: Option<String>,
+    pub parcel_uuid: Option<Uuid>,
     pub group: Option<String>,
 }
 
@@ -71,6 +72,9 @@ impl Scope {
         }
         if let Some(parcel) = &self.parcel {
             query.append_pair("parcel", parcel);
+        }
+        if let Some(parcel) = self.parcel_uuid.as_ref().and_then(uuid_param) {
+            query.append_pair("parcel_uuid", &parcel);
         }
         if let Some(group) = &self.group {
             query.append_pair("group", group);
@@ -122,6 +126,54 @@ pub fn uuid_param(id: &Uuid) -> Option<String> {
     }
     let text = id.to_string();
     (!text.is_empty()).then_some(text)
+}
+
+/// Current-agent lookup; each attempt gets a unique local correlation number.
+#[derive(Default)]
+pub struct ParcelLookup {
+    key: Option<(u64, i32)>,
+    pending: Option<u64>,
+    next: Option<Instant>,
+    id: Option<Uuid>,
+}
+
+impl ParcelLookup {
+    pub fn observe(&mut self, key: Option<(u64, i32)>) {
+        if self.key != key {
+            self.key = key;
+            self.pending = None;
+            self.next = None;
+            self.id = None;
+        }
+    }
+
+    pub fn start(&mut self, now: Instant) -> Option<u64> {
+        self.key?;
+        if self.id.is_some() || self.pending.is_some() || self.next.is_some_and(|at| now < at) {
+            return None;
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let request = NEXT
+            .try_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| {
+                n.checked_add(1)
+            })
+            .ok()?;
+        self.pending = Some(request);
+        Some(request)
+    }
+
+    pub fn complete(&mut self, request: u64, id: Option<Uuid>, now: Instant) {
+        if self.pending != Some(request) {
+            return;
+        }
+        self.pending = None;
+        self.id = id.filter(|id| !id.is_nil());
+        self.next = self.id.is_none().then_some(now + Duration::from_secs(30));
+    }
+
+    pub fn id(&self) -> Option<Uuid> {
+        self.id
+    }
 }
 
 /// The endpoint may be rotated with `AURORA_WEATHER_URL`, but only to HTTPS:
@@ -358,11 +410,12 @@ pub async fn fetch(client: &reqwest::Client, url: reqwest::Url, etag: Option<&st
 pub struct Service {
     base: reqwest::Url,
     client: reqwest::Client,
-    tx: Sender<Result<FetchOutcome, String>>,
-    rx: Receiver<Result<FetchOutcome, String>>,
+    tx: Sender<(u64, Result<FetchOutcome, String>)>,
+    rx: Receiver<(u64, Result<FetchOutcome, String>)>,
     enabled: bool,
     pending: bool,
     scope: Option<Scope>,
+    scope_generation: u64,
     etag: Option<String>,
     next_at: Instant,
     /// The offline demo loads its profile from `DEMO_PAYLOAD`; it never
@@ -393,6 +446,7 @@ impl Service {
             enabled: false,
             pending: false,
             scope: None,
+            scope_generation: 0,
             etag: None,
             next_at: Instant::now(),
             fixture: false,
@@ -446,8 +500,18 @@ impl Service {
     /// Takes a result if one arrived, and starts one request when due. The
     /// accepted profile stays here; the frame reads it without cloning.
     pub fn tick(&mut self, rt: &tokio::runtime::Handle, scope: Option<Scope>) {
-        while let Ok(result) = self.rx.try_recv() {
+        if self.enabled && !self.fixture && self.scope != scope {
+            self.scope = scope;
+            self.scope_generation = self.scope_generation.wrapping_add(1);
+            self.etag = None;
+            self.profile = None;
+            self.next_at = Instant::now();
+        }
+        while let Ok((generation, result)) = self.rx.try_recv() {
             self.pending = false;
+            if self.scope_generation != generation {
+                continue;
+            }
             match result {
                 Ok(FetchOutcome::Updated { profile, etag }) => {
                     self.failed = false;
@@ -469,14 +533,6 @@ impl Service {
         if !self.enabled || self.fixture {
             return;
         }
-        let Some(scope) = scope else {
-            return;
-        };
-        if self.scope.as_ref() != Some(&scope) {
-            self.scope = Some(scope);
-            self.etag = None;
-            self.next_at = Instant::now();
-        }
         if self.pending || Instant::now() < self.next_at {
             return;
         }
@@ -484,13 +540,14 @@ impl Service {
             return;
         };
         let grid = self.scope.as_ref().map(|scope| scope.grid.clone()).unwrap_or_default();
+        let generation = self.scope_generation;
         let client = self.client.clone();
         let etag = self.etag.clone();
         let tx = self.tx.clone();
         self.pending = true;
         rt.spawn(async move {
             let result = fetch(&client, url, etag.as_deref(), &grid).await.map_err(|error| error.to_string());
-            let _ = tx.send(result);
+            let _ = tx.send((generation, result));
         });
     }
 }
@@ -523,6 +580,7 @@ mod tests {
             agent: Some("00000000-0000-0000-0000-000000000001".to_owned()),
             region: None,
             parcel: Some("12".to_owned()),
+            parcel_uuid: None,
             group: None,
         };
         let url = scope.url(&base);
@@ -536,6 +594,38 @@ mod tests {
             ]
         );
         assert_eq!(uuid_param(&Uuid::nil()), None);
+        let mut with_uuid = scope.clone();
+        with_uuid.parcel_uuid = Some(Uuid::from_u128(42));
+        assert!(
+            with_uuid
+                .url(&base)
+                .query_pairs()
+                .any(|(k, v)| k == "parcel_uuid" && v == Uuid::from_u128(42).to_string())
+        );
+        with_uuid.parcel_uuid = Some(Uuid::nil());
+        assert!(!with_uuid.url(&base).query_pairs().any(|(k, _)| k == "parcel_uuid"));
+    }
+
+    #[test]
+    fn parcel_lookup_rejects_late_answers_even_after_return_and_retries_failures() {
+        let now = Instant::now();
+        let mut lookup = ParcelLookup::default();
+        lookup.observe(Some((1, 7)));
+        let first = lookup.start(now).expect("first request");
+        lookup.observe(Some((1, 8)));
+        lookup.observe(Some((1, 7)));
+        let second = lookup.start(now).expect("fresh request on return");
+        lookup.complete(first, Some(Uuid::from_u128(1)), now);
+        assert_eq!(lookup.id(), None);
+        lookup.complete(second, Some(Uuid::nil()), now);
+        assert_eq!(lookup.start(now + Duration::from_secs(29)), None);
+        let third = lookup.start(now + Duration::from_secs(30)).expect("retry");
+        lookup.complete(third, Some(Uuid::from_u128(2)), now);
+        assert_eq!(lookup.id(), Some(Uuid::from_u128(2)));
+        lookup.observe(Some((2, 7)));
+        assert_eq!(lookup.id(), None);
+        lookup.observe(None);
+        assert_eq!(lookup.start(now), None);
     }
 
     #[test]
