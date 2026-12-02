@@ -17,12 +17,12 @@ this directory. Add any native runtime dependencies the final library needs to
 that same directory. The pre-build check rejects a missing or empty library;
 it does not validate its ABI, entry point or dependencies.
 
-The current viewer only defines a binary target, not an Android `cdylib`.
-Before any APK can run, it needs an Android entry point, Android-enabled winit,
-desktop-only dependency and API gating, lifecycle/surface handling, app-private
-storage and TLS platform verifier initialization. The TLS verifier may also
-require an Android Java dependency and application code. Touch/IME integration,
-voice permission handling, and secure platform storage are separate work.
+The Android entry point initializes rustls-platform-verifier with the application
+context before starting network clients. Gradle packages its JVM component at
+the version selected in Cargo.lock; do not remove its shrinker keep rule.
+Android lifecycle, graphics compatibility, touch/IME integration, voice
+permission handling, and secure platform storage still require device testing
+and further work.
 Do not ship or use a package until those pieces and Android device testing are
 complete. Cleartext traffic is disabled in this foundation; compatibility with
 any grid requiring it remains a product and security decision.
