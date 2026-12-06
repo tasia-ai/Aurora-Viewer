@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+Portable secondary camera rendering is unsupported and fails closed before
+constructing a secondary frame. Its reordered blend and dynamic texture
+snapshots must both be implemented before enabling it; it must not reuse or
+silently omit the main view's texture resources. Native secondary views are unchanged.
+
 The browser renderer's `textures::portable::DynamicFrame` snapshots particle
 instance and projector texture slots with the submitted frame, including their
 allocated page views and sampler. Draw-range collection preserves particle

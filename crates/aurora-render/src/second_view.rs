@@ -38,6 +38,12 @@ pub struct SecondViewJob {
 /// and stretched by egui, which keeps the cost of the second view bounded.
 pub const MAX_SIDE: u32 = 1024;
 
+/// Portable secondary views need their own reordered blend and dynamic texture
+/// snapshots. Until both exist, do not create a partial secondary frame.
+pub(crate) const fn supported(portable: bool) -> bool {
+    !portable
+}
+
 /// The pixel size of a picture shown over `size` points at `scale` pixels
 /// per point: both sides shrink together past `MAX_SIDE`, so the picture
 /// keeps the shape of its rectangle.
@@ -162,6 +168,10 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     // captures them
     params.probes.capture = None;
     FramePacket {
+        // No portable secondary frame is submitted: its dynamic resources
+        // need a view-specific snapshot, not an empty or inherited one.
+        #[cfg(target_arch = "wasm32")]
+        portable_dynamic: None,
         // The second camera re-sorts blend, so the main camera's snapshot
         // cannot describe it. Its own portable plan is not implemented yet.
         #[cfg(target_arch = "wasm32")]
@@ -242,6 +252,12 @@ pub(crate) const IDLE_FRAMES: u32 = 120;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_second_views_fail_closed() {
+        assert!(!supported(true));
+        assert!(supported(false));
+    }
 
     fn cmd(record: u32, x: f32, radius: f32) -> DrawCmd {
         DrawCmd {

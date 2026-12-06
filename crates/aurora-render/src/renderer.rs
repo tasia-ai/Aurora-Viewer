@@ -9507,7 +9507,13 @@ impl Backend {
     fn second_view_packet(&mut self, packet: &mut FramePacket) -> Option<FramePacket> {
         let job = packet.second_view.take()?;
         let offscreen = packet.output.is_some() || matches!(packet.capture, Some(Capture::Snapshot(_) | Capture::Film(..)));
-        if offscreen || self.external || self.lost.get() || self.second_seed.is_none() || job.size.contains(&0) {
+        if !crate::second_view::supported(cfg!(target_arch = "wasm32"))
+            || offscreen
+            || self.external
+            || self.lost.get()
+            || self.second_seed.is_none()
+            || job.size.contains(&0)
+        {
             return None;
         }
         Some(crate::second_view::packet(packet, &job))
