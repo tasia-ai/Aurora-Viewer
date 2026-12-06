@@ -19,3 +19,6 @@ GPU renderer and assets, storage, permissions, browser networking and an explici
 protocol/transport design. Preserve the existing permission checks and desktop
 features while implementing and validating those pieces. No browser grid
 connectivity should be inferred from this experiment.
+
+See [VIEWER_PORT.md](VIEWER_PORT.md) for the source-level integration audit
+and the checks required before calling a browser build a working viewer.
