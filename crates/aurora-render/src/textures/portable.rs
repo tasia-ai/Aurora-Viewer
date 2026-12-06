@@ -66,6 +66,44 @@ mod direct_draw_tests {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaterialPages(pub [u32; 4]);
 
+/// Snapshot of the pages and layers needed by one environment draw. Pages
+/// are deduplicated in first-use order; the caller must budget the entire
+/// pipeline before creating a matching layout.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EnvironmentPages {
+    pub pages: Vec<u32>,
+    /// For each requested slot, (index into `pages`, array layer).
+    pub locations: Vec<(u32, u32)>,
+}
+
+/// Resolve the actual slots used by a terrain, sky, or water draw. A draw
+/// that exceeds the remaining budget must be split or refused, never
+/// silently mapped to a different texture.
+pub fn environment_pages(slots: &[u32], locations: &[u32], remaining_textures: u32) -> Result<EnvironmentPages, Error> {
+    let mut pages = Vec::new();
+    let mut resolved = Vec::with_capacity(slots.len());
+    for &slot in slots {
+        let location = *locations.get(slot as usize).ok_or(Error::SlotOutOfRange(slot))?;
+        let page = location >> LAYER_BITS;
+        let layer = location & ((1 << LAYER_BITS) - 1);
+        let index = match pages.iter().position(|&existing| existing == page) {
+            Some(index) => index,
+            None => {
+                pages.push(page);
+                pages.len() - 1
+            }
+        };
+        resolved.push((index as u32, layer));
+    }
+    if pages.len() > remaining_textures as usize {
+        return Err(Error::InsufficientSampledTextures {
+            available: remaining_textures,
+            required: pages.len() as u32,
+        });
+    }
+    Ok(EnvironmentPages { pages, locations: resolved })
+}
+
 /// WGSL material sampling functions for a browser scene pipeline. Append this
 /// to the consuming shader and pass each draw's `Plan::layers` in tex order.
 pub const MATERIAL_WGSL: &str = include_str!("../shaders/portable_material.wgsl");
@@ -619,6 +657,24 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             .collect();
         bindings.sort_unstable();
         assert_eq!(bindings, vec![(2, 0), (2, 1), (2, 2), (2, 3), (2, 4), (3, 0)]);
+    }
+
+    #[test]
+    fn environment_pages_deduplicate_without_remapping_and_enforce_budget() {
+        let loc = [0x10001, 0x20002, 0x10003];
+        assert_eq!(
+            environment_pages(&[2, 1, 0, 2], &loc, 2),
+            Ok(EnvironmentPages {
+                pages: vec![1, 2],
+                locations: vec![(0, 3), (1, 2), (0, 1), (0, 3)],
+            })
+        );
+        assert_eq!(
+            environment_pages(&[0, 1], &loc, 1),
+            Err(Error::InsufficientSampledTextures { available: 1, required: 2 })
+        );
+        assert_eq!(environment_pages(&[3], &loc, 10), Err(Error::SlotOutOfRange(3)));
+        assert_eq!(environment_pages(&[], &loc, 0), Ok(EnvironmentPages { pages: vec![], locations: vec![] }));
     }
 
     #[test]
