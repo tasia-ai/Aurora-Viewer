@@ -3099,9 +3099,8 @@ fn blend_unpack(word: u32) -> vec3<f32> {
 // after the fragments under the cut left, and a fragment that left gives
 // its neighbours no derivative.
 fn blend_sample(idx: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
-    let loc = tex_loc.values[idx];
     let bias = exp2(frame.tex_lod.x);
-    return textureSampleGrad(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, dx * bias, dy * bias);
+    return sample_tex_grad(idx, uv, dx * bias, dy * bias);
 }
 
 // The glow of a blended fragment (`glow_amount`, which leaves where this

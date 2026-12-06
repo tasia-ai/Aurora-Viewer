@@ -2709,6 +2709,19 @@ mod tests {
     }
 
     #[test]
+    fn terrain_and_blend_route_gradients_through_the_shared_texture_access() {
+        let common = include_str!("shaders/common.wgsl");
+        let terrain = include_str!("shaders/env.wgsl");
+        let object = include_str!("shaders/object.wgsl");
+        assert!(common.contains("textureSampleGrad(tex_pages[texture_page_index(loc)], image_sampler, uv, loc & 0xffffu, gx, gy)"));
+        assert!(!terrain.contains("tex_pages["));
+        assert!(!object.contains("tex_pages["));
+        assert!(terrain.contains("sample_tex_grad_with_sampler(6u, uv, gx, gy, clamp_sampler)"));
+        assert!(terrain.contains("sample_tex_grad_with_sampler(slot, uv, dx.xy / rec.mat_uv.xy, dy.xy / rec.mat_uv.xy, clamp_sampler)"));
+        assert!(object.contains("sample_tex_grad(idx, uv, dx * bias, dy * bias)"));
+    }
+
+    #[test]
     fn mips_chain() {
         let m = build_mips(8, 4, vec![255u8; 8 * 4 * 4], 16);
         let dims: Vec<_> = m.iter().map(|(w, h, _)| (*w, *h)).collect();

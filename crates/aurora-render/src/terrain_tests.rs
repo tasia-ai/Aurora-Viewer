@@ -46,6 +46,15 @@ fn pbr_terrain_samples_all_layers_maps_and_triplanar_normals_on_gpu() {
 @group(0) @binding(4) var<storage, read_write> result: array<vec4<f32>>;
 @group(0) @binding(5) var lin_clamp: sampler;
 @group(0) @binding(6) var alpha_ramp: texture_2d_array<f32>;
+fn sample_tex_grad_with_sampler(slot: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, image_sampler: sampler) -> vec4<f32> {{
+    if slot == 6u {{
+        return textureSampleGrad(alpha_ramp, image_sampler, uv, 0, gx, gy);
+    }}
+    return textureSampleGrad(tex_pages, image_sampler, uv, i32(tex_loc[slot] & 0xffffu), gx, gy);
+}}
+fn sample_tex_grad(slot: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {{
+    return sample_tex_grad_with_sampler(slot, uv, gx, gy, tex_sampler);
+}}
 {}
 {}
 @compute @workgroup_size(1)

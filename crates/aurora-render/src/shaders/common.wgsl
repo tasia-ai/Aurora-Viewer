@@ -524,8 +524,14 @@ fn sample_tex_level(idx: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
 // With the pixel's own uv derivatives (`gx`, `gy`), filtered by the
 // anisotropic sampler as they say: where the control flow is not uniform.
 fn sample_tex_grad(idx: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+    return sample_tex_grad_with_sampler(idx, uv, gx, gy, tex_sampler);
+}
+
+// Keep page selection in this shared access point, including terrain's clamp
+// sampler. A non-bindless backend must replace this operation as well.
+fn sample_tex_grad_with_sampler(idx: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, image_sampler: sampler) -> vec4<f32> {
     let loc = tex_loc.values[idx];
-    return textureSampleGrad(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, gx, gy);
+    return textureSampleGrad(tex_pages[texture_page_index(loc)], image_sampler, uv, loc & 0xffffu, gx, gy);
 }
 
 fn in_reflection_pass() -> bool {
