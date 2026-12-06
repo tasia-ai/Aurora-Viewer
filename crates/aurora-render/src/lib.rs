@@ -21,8 +21,8 @@ pub mod clouds_noise;
 mod contact_shadows;
 pub mod curvature;
 mod cutout;
-// (Vulkan only: Metal textures stay with wgpu's allocator)
-#[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
+// Vulkan only: other backends use wgpu's allocator.
+#[cfg_attr(any(target_os = "macos", target_arch = "wasm32"), path = "dedicated_none.rs")]
 mod dedicated;
 mod device_lost;
 pub use device_lost::{
@@ -177,12 +177,27 @@ pub use egui;
 pub use egui_wgpu;
 pub use wgpu;
 
-/// Native graphics API for this platform.
-pub const BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
-    wgpu::Backends::METAL
-} else {
-    wgpu::Backends::VULKAN
-};
+/// Graphics API selected for this target. Browser initialization still needs
+/// its own asynchronous adapter and surface setup.
+#[cfg(target_arch = "wasm32")]
+pub const BACKENDS: wgpu::Backends = wgpu::Backends::BROWSER_WEBGPU;
+#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+pub const BACKENDS: wgpu::Backends = wgpu::Backends::METAL;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+pub const BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN;
+
+#[cfg(test)]
+mod backend_tests {
+    #[test]
+    fn backend_matches_target() {
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(super::BACKENDS, wgpu::Backends::BROWSER_WEBGPU);
+        #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+        assert_eq!(super::BACKENDS, wgpu::Backends::METAL);
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+        assert_eq!(super::BACKENDS, wgpu::Backends::VULKAN);
+    }
+}
 
 pub(crate) const COMMON_SHADER: &str = concat!(
     include_str!("shaders/common.wgsl"),
