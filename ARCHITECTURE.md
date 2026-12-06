@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+`aurora-render/src/textures/portable.rs` provides an ordered, contiguous
+material-page draw planner and individual page bind groups as groundwork for
+a portable scene pipeline. Each draw retains its four channel layers and the
+planner never sorts transparent or other draws. Plans and bindings are
+snapshots invalidated by texture maintenance or sampler changes. This is not
+connected to scene shaders or draw submission; native rendering is unchanged.
+
 `aurora-browser` isolates the actual viewer `cmdline/calc.rs` module for a
 small offline WebAssembly entry. Its byte-oriented ABI carries expressions and
 formatted results to `web/viewer.mjs`; it does not include the native viewer

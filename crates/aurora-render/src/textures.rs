@@ -33,6 +33,8 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+pub mod portable;
+
 /// Reserved slots.
 pub const WHITE: u32 = 0;
 pub const FLAT_NORMAL: u32 = 1;
