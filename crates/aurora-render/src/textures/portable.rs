@@ -101,7 +101,177 @@ pub fn environment_pages(slots: &[u32], locations: &[u32], remaining_textures: u
             required: pages.len() as u32,
         });
     }
-    Ok(EnvironmentPages { pages, locations: resolved })
+    Ok(EnvironmentPages {
+        pages,
+        locations: resolved,
+    })
+}
+
+/// A draw-specific environment layout and shader. Rebuild whenever the
+/// texture table or the set of slots used by the draw changes.
+pub struct EnvironmentBindings {
+    pub layout: wgpu::BindGroupLayout,
+    pub group: wgpu::BindGroup,
+    pub shader: String,
+    pub plan: EnvironmentPages,
+}
+
+fn environment_budget(pages: usize, textures: u32, samplers: u32, bindings: u32) -> Result<(), Error> {
+    if pages > textures as usize {
+        return Err(Error::InsufficientSampledTextures {
+            available: textures,
+            required: pages as u32,
+        });
+    }
+    if samplers == 0 {
+        return Err(Error::InsufficientSamplers);
+    }
+    let required = u32::try_from(pages).ok().and_then(|n| n.checked_add(1)).ok_or(Error::InvalidPlan)?;
+    if required > bindings {
+        return Err(Error::InsufficientBindings {
+            available: bindings,
+            required,
+        });
+    }
+    Ok(())
+}
+
+/// Generate static page accesses, not a feature-gated binding array. The
+/// slot-to-layer mapping is embedded in the same snapshot as the bind group.
+fn environment_shader(slots: &[u32], plan: &EnvironmentPages, group: u32) -> Result<String, Error> {
+    if slots.len() != plan.locations.len() {
+        return Err(Error::InvalidPlan);
+    }
+    let mut source = String::new();
+    for i in 0..plan.pages.len() {
+        source.push_str(&format!("@group({group}) @binding({i}) var env_page_{i}: texture_2d_array<f32>;\n"));
+    }
+    source.push_str(&format!(
+        "@group({group}) @binding({}) var env_sampler: sampler;\n",
+        plan.pages.len()
+    ));
+    for (name, args, sample) in [
+        ("env_sample_level", "lod: f32", "textureSampleLevel"),
+        (
+            "env_sample_grad_with_sampler",
+            "gx: vec2<f32>, gy: vec2<f32>, image_sampler: sampler",
+            "textureSampleGrad",
+        ),
+    ] {
+        source.push_str(&format!(
+            "fn {name}(slot: u32, uv: vec2<f32>, {args}) -> vec4<f32> {{\n switch slot {{\n"
+        ));
+        let mut seen = Vec::new();
+        for (&slot, &(page, layer)) in slots.iter().zip(&plan.locations) {
+            if page as usize >= plan.pages.len() {
+                return Err(Error::InvalidPlan);
+            }
+            if let Some((_, old)) = seen.iter().find(|(s, _)| *s == slot) {
+                if *old != (page, layer) {
+                    return Err(Error::InvalidPlan);
+                }
+                continue;
+            }
+            seen.push((slot, (page, layer)));
+            let tail = if sample == "textureSampleLevel" {
+                "env_sampler, uv, LAYER, lod"
+            } else {
+                "image_sampler, uv, LAYER, gx, gy"
+            };
+            let tail = tail.replace("LAYER", &format!("{layer}u"));
+            source.push_str(&format!(" case {slot}u: {{ return {sample}(env_page_{page}, {tail}); }}\n"));
+        }
+        source.push_str(" default: { return vec4<f32>(0.0); }\n }\n}\n");
+    }
+    source.push_str("fn env_sample_grad(slot: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> { return env_sample_grad_with_sampler(slot, uv, gx, gy, env_sampler); }\n");
+    source.push_str("fn env_sample(slot: u32, uv: vec2<f32>) -> vec4<f32> { let bias = exp2(frame.tex_lod.x); return env_sample_grad(slot, uv, dpdx(uv) * bias, dpdy(uv) * bias); }\n");
+    Ok(source)
+}
+
+/// Adapt the real environment shader, leaving native shader text untouched.
+pub fn portable_environment_wgsl(shader: &str) -> String {
+    shader
+        .replace("sample_tex_grad_with_sampler(", "env_sample_grad_with_sampler(")
+        .replace("sample_tex_grad(", "env_sample_grad(")
+        .replace("sample_tex_level(", "env_sample_level(")
+        .replace("sample_tex(", "env_sample(")
+}
+
+impl EnvironmentBindings {
+    /// Budgets are what remains after every other resource in this pipeline.
+    /// All referenced pages are resolved before any GPU object is created.
+    pub fn new(
+        device: &wgpu::Device,
+        table: &TextureTable,
+        slots: &[u32],
+        group_index: u32,
+        textures: u32,
+        samplers: u32,
+    ) -> Result<Self, Error> {
+        let limits = device.limits();
+        if group_index >= limits.max_bind_groups {
+            return Err(Error::InvalidPlan);
+        }
+        let textures = textures.min(limits.max_sampled_textures_per_shader_stage);
+        let plan = environment_pages(slots, &table.store.loc, textures)?;
+        environment_budget(
+            plan.pages.len(),
+            textures,
+            samplers.min(limits.max_samplers_per_shader_stage),
+            limits.max_bindings_per_bind_group,
+        )?;
+        let shader = environment_shader(slots, &plan, group_index)?;
+        let views = plan
+            .pages
+            .iter()
+            .map(|&page| table.store.page(page).map(|p| &p.view).ok_or(Error::MissingPage(page)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut layouts: Vec<_> = (0..views.len())
+            .map(|binding| wgpu::BindGroupLayoutEntry {
+                binding: binding as u32,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            })
+            .collect();
+        layouts.push(wgpu::BindGroupLayoutEntry {
+            binding: views.len() as u32,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("portable environment pages"),
+            entries: &layouts,
+        });
+        let mut entries: Vec<_> = views
+            .iter()
+            .enumerate()
+            .map(|(binding, view)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: wgpu::BindingResource::TextureView(view),
+            })
+            .collect();
+        entries.push(wgpu::BindGroupEntry {
+            binding: views.len() as u32,
+            resource: wgpu::BindingResource::Sampler(&table.sampler),
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("portable environment pages"),
+            layout: &layout,
+            entries: &entries,
+        });
+        Ok(Self {
+            layout,
+            group,
+            shader,
+            plan,
+        })
+    }
 }
 
 /// WGSL material sampling functions for a browser scene pipeline. Append this
@@ -674,7 +844,56 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             Err(Error::InsufficientSampledTextures { available: 1, required: 2 })
         );
         assert_eq!(environment_pages(&[3], &loc, 10), Err(Error::SlotOutOfRange(3)));
-        assert_eq!(environment_pages(&[], &loc, 0), Ok(EnvironmentPages { pages: vec![], locations: vec![] }));
+        assert_eq!(
+            environment_pages(&[], &loc, 0),
+            Ok(EnvironmentPages {
+                pages: vec![],
+                locations: vec![]
+            })
+        );
+    }
+
+    #[test]
+    fn environment_shader_preserves_slots_layers_and_native_environment() {
+        let slots = [2, 1, 0, 2];
+        let plan = environment_pages(&slots, &[0x10001, 0x20002, 0x10003], 2).unwrap();
+        let generated = environment_shader(&slots, &plan, 2).unwrap();
+        assert!(generated.contains("case 2u: { return textureSampleLevel(env_page_0, env_sampler, uv, 3u, lod); }"));
+        assert!(generated.contains("case 1u: { return textureSampleLevel(env_page_1, env_sampler, uv, 2u, lod); }"));
+        assert_eq!(generated.matches("case 2u:").count(), 2);
+        let source = format!(
+            "struct Frame {{ tex_lod: vec4<f32> }}\n@group(0) @binding(0) var<uniform> frame: Frame;\n{generated}\n@fragment fn test(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {{ return env_sample(2u, uv) + env_sample_level(1u, uv, 0.0); }}"
+        );
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap();
+        let native = include_str!("../shaders/env.wgsl");
+        let portable = portable_environment_wgsl(native);
+        assert!(native.contains("sample_tex(rec.tex.x, tc)"));
+        assert!(portable.contains("env_sample(rec.tex.x, tc)"));
+        assert!(portable.contains("env_sample_level(slot, vec2<f32>(rad + 0.5"));
+        assert!(portable.contains("env_sample(slot, big)"));
+        assert!(portable.contains("env_sample_grad_with_sampler(6u, uv"));
+    }
+
+    #[test]
+    fn environment_binding_budget_and_snapshot_validation_fail_closed() {
+        assert_eq!(
+            environment_budget(2, 1, 1, 3),
+            Err(Error::InsufficientSampledTextures { available: 1, required: 2 })
+        );
+        assert_eq!(environment_budget(2, 2, 0, 3), Err(Error::InsufficientSamplers));
+        assert_eq!(
+            environment_budget(2, 2, 1, 2),
+            Err(Error::InsufficientBindings { available: 2, required: 3 })
+        );
+        assert_eq!(environment_budget(2, 2, 1, 3), Ok(()));
+        let invalid = EnvironmentPages {
+            pages: vec![0],
+            locations: vec![(0, 1), (0, 2)],
+        };
+        assert_eq!(environment_shader(&[4, 4], &invalid, 2), Err(Error::InvalidPlan));
     }
 
     #[test]
@@ -737,8 +956,7 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         let portable = MATERIAL_WGSL.replace("\r\n", "\n");
         let begin = portable.find("struct MaterialSamples {").expect("material samples");
         let end = portable[begin..].find("\n}\n").expect("end of samples") + begin + 3;
-        let portable = format!("{}{}", &portable[..begin], &portable[end..])
-            .replace("@group(3) @binding(0)", "@group(3) @binding(32)");
+        let portable = format!("{}{}", &portable[..begin], &portable[end..]).replace("@group(3) @binding(0)", "@group(3) @binding(32)");
         let source = format!(
             "{common}\n{portable}\n{}\n{}\n{}",
             r#"
