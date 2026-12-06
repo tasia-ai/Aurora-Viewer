@@ -2555,6 +2555,7 @@ impl PortableBlendScene {
         remaining_textures: u32,
         remaining_samplers: u32,
     ) -> Result<Self, crate::textures::portable::Error> {
+        crate::textures::portable::check_scene_groups(device.limits().max_bind_groups)?;
         let materials = crate::textures::portable::Bindings::new(device, remaining_textures, remaining_samplers)?;
         let layers = crate::textures::portable::Bindings::layer_layout(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

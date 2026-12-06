@@ -38,6 +38,18 @@ mod direct_draw_tests {
     use super::*;
 
     #[test]
+    fn portable_scene_requires_all_four_bind_groups() {
+        assert_eq!(
+            check_scene_groups(3),
+            Err(Error::InsufficientBindGroups {
+                available: 3,
+                required: 4
+            })
+        );
+        assert_eq!(check_scene_groups(4), Ok(()));
+    }
+
+    #[test]
     fn preserves_record_and_geometry_and_rejects_overflow() {
         let mut draw = DrawCmd {
             index_count: 6,
@@ -302,10 +314,25 @@ pub enum Error {
     InsufficientSampledTextures { available: u32, required: u32 },
     InsufficientSamplers,
     InsufficientBindings { available: u32, required: u32 },
+    InsufficientBindGroups { available: u32, required: u32 },
     InvalidFrame,
     InvalidPlan,
     InvalidDraw,
     MissingFrame,
+}
+
+/// The ordered scene pass needs frame, records, material and draw-layer
+/// groups. Refuse before creating a pipeline layout on a smaller device.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn check_scene_groups(available: u32) -> Result<(), Error> {
+    const REQUIRED: u32 = 4;
+    if available < REQUIRED {
+        return Err(Error::InsufficientBindGroups {
+            available,
+            required: REQUIRED,
+        });
+    }
+    Ok(())
 }
 
 /// Validate the entire ordered transaction before recording any GPU commands.
