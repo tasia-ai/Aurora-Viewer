@@ -2554,9 +2554,31 @@ impl PortableBlendScene {
         records_layout: &wgpu::BindGroupLayout,
         remaining_textures: u32,
         remaining_samplers: u32,
+        dynamic: &crate::textures::portable::DynamicFrame,
+        environment_slots: &[u32],
     ) -> Result<Self, crate::textures::portable::Error> {
         crate::textures::portable::check_scene_groups(device.limits().max_bind_groups)?;
-        let materials = crate::textures::portable::Bindings::new(device, remaining_textures, remaining_samplers)?;
+        for &slot in environment_slots {
+            let slots = &dynamic.slots;
+            if !slots.particles.contains(&slot)
+                && !slots.projectors.iter().flatten().any(|&value| value == slot)
+                && !slots.terrain.iter().any(|draw| draw.contains(&slot))
+                && !slots.sky.contains(&slot)
+                && !slots.water.contains(&slot)
+                && !slots.snow.contains(&slot)
+            {
+                return Err(crate::textures::portable::Error::UnresolvedSlot(slot));
+            }
+        }
+        let materials = crate::textures::portable::Bindings::with_environment(
+            device,
+            remaining_textures,
+            remaining_samplers,
+            environment_slots,
+            &dynamic.locations,
+            &dynamic.pages,
+            Some(dynamic.frame),
+        )?;
         let layers = crate::textures::portable::Bindings::layer_layout(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("portable ordered blend scene"),

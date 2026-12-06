@@ -584,6 +584,40 @@ fn plan_with(draws: &[DrawCmd], locations: &[u32], mut textures: impl FnMut(u32)
     Ok(result)
 }
 
+fn unified_budget(pages: usize, textures: u32, samplers: u32, bindings: u32) -> Result<(), Error> {
+    check_budget(textures, samplers, bindings)?;
+    let pages = u32::try_from(pages).map_err(|_| Error::InvalidPlan)?;
+    let required = pages.checked_add(4).ok_or(Error::InvalidPlan)?;
+    if textures < required {
+        return Err(Error::InsufficientSampledTextures { available: textures, required });
+    }
+    if samplers == 0 {
+        return Err(Error::InsufficientSamplers);
+    }
+    let required = pages.checked_add(5).ok_or(Error::InvalidPlan)?;
+    if bindings < required {
+        return Err(Error::InsufficientBindings { available: bindings, required });
+    }
+    Ok(())
+}
+
+fn unified_environment_shader(slots: &[u32], plan: &EnvironmentPages) -> Result<String, Error> {
+    let source = environment_shader(slots, plan, 2)?;
+    let mut result = String::new();
+    for line in source.lines() {
+        if line.contains("var env_sampler: sampler;") {
+            continue;
+        }
+        if let Some(index) = (0..plan.pages.len()).find(|i| line.contains(&format!("var env_page_{i}:"))) {
+            result.push_str(&format!("@group(2) @binding({}) var env_page_{index}: texture_2d_array<f32>;\n", 5 + index));
+        } else {
+            result.push_str(&line.replace("env_sampler", "material_sampler"));
+            result.push('\n');
+        }
+    }
+    Ok(result)
+}
+
 /// A retired slot can retain a location whose page has since been reused.
 /// Checking that page alone would bind another texture without reporting it.
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -658,6 +692,9 @@ impl BlendPass {
     ) -> Result<Self, Error> {
         use wgpu::util::DeviceExt;
 
+        if bindings.environment_frame.is_some_and(|snapshot| snapshot != frame.frame) {
+            return Err(Error::InvalidFrame);
+        }
         let draws = validate_draws(
             frame.frame,
             expected_frame,
@@ -683,6 +720,10 @@ impl BlendPass {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&frame.sampler),
                 });
+                entries.extend(bindings.environment.iter().enumerate().map(|(index, view)| wgpu::BindGroupEntry {
+                    binding: 5 + index as u32,
+                    resource: wgpu::BindingResource::TextureView(view),
+                }));
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("portable frame material"),
                     layout: &bindings.layout,
@@ -838,6 +879,11 @@ impl TextureTable {
 /// groups in the intended pipeline have been accounted for.
 pub struct Bindings {
     pub layout: wgpu::BindGroupLayout,
+    /// Environment pages occupy bindings 5 onward in the same group as the
+    /// four material channels. Both use the material sampler at binding 4.
+    environment: Vec<wgpu::TextureView>,
+    pub environment_shader: String,
+    pub environment_frame: Option<u64>,
 }
 
 /// One bind group for each ordered batch; the corresponding draw layers
@@ -868,10 +914,32 @@ impl Bindings {
     }
 
     pub fn new(device: &wgpu::Device, sampled_texture_budget: u32, sampler_budget: u32) -> Result<Self, Error> {
+        Self::with_environment(device, sampled_texture_budget, sampler_budget, &[], &[], &[], None)
+    }
+
+    /// The budgets exclude all other groups in the pipeline. The environment
+    /// snapshot and the material batches must come from the same frame.
+    pub(crate) fn with_environment(
+        device: &wgpu::Device,
+        sampled_texture_budget: u32,
+        sampler_budget: u32,
+        slots: &[u32],
+        locations: &[u32],
+        pages: &[(u32, wgpu::TextureView)],
+        frame: Option<u64>,
+    ) -> Result<Self, Error> {
+        if !slots.is_empty() && frame.is_none() {
+            return Err(Error::InvalidFrame);
+        }
         let limits = device.limits();
         let sampled_texture_budget = sampled_texture_budget.min(limits.max_sampled_textures_per_shader_stage);
         let sampler_budget = sampler_budget.min(limits.max_samplers_per_shader_stage);
-        check_budget(sampled_texture_budget, sampler_budget, limits.max_bindings_per_bind_group)?;
+        let plan = environment_pages(slots, locations, u32::MAX)?;
+        unified_budget(plan.pages.len(), sampled_texture_budget, sampler_budget, limits.max_bindings_per_bind_group)?;
+        let environment = plan.pages.iter().map(|id| {
+            pages.iter().find(|(page, _)| page == id).map(|(_, view)| view.clone()).ok_or(Error::MissingPage(*id))
+        }).collect::<Result<Vec<_>, _>>()?;
+        let environment_shader = unified_environment_shader(slots, &plan)?;
         let mut entries: Vec<_> = (0..4)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -890,11 +958,24 @@ impl Bindings {
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         });
+        entries.extend((0..environment.len()).map(|index| wgpu::BindGroupLayoutEntry {
+            binding: 5 + index as u32,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        }));
         Ok(Self {
             layout: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("portable material pages"),
                 entries: &entries,
             }),
+            environment,
+            environment_shader,
+            environment_frame: frame,
         })
     }
 
@@ -912,6 +993,10 @@ impl Bindings {
             binding: 4,
             resource: wgpu::BindingResource::Sampler(&table.sampler),
         });
+        entries.extend(self.environment.iter().enumerate().map(|(index, view)| wgpu::BindGroupEntry {
+            binding: 5 + index as u32,
+            resource: wgpu::BindingResource::TextureView(view),
+        }));
         Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("portable material pages"),
             layout: &self.layout,
@@ -1088,6 +1173,35 @@ mod tests {
             Err(Error::InsufficientBindings { available: 4, required: 5 })
         );
         assert_eq!(check_budget(4, 1, 5), Ok(()));
+    }
+
+    #[test]
+    fn unified_scene_group_reserves_material_and_environment_resources() {
+        assert_eq!(unified_budget(2, 6, 1, 7), Ok(()));
+        assert_eq!(
+            unified_budget(2, 5, 1, 7),
+            Err(Error::InsufficientSampledTextures { available: 5, required: 6 })
+        );
+        assert_eq!(
+            unified_budget(2, 6, 1, 6),
+            Err(Error::InsufficientBindings { available: 6, required: 7 })
+        );
+        assert_eq!(unified_budget(2, 6, 0, 7), Err(Error::InsufficientSamplers));
+        let slots = [0, 1];
+        let plan = environment_pages(&slots, &[0x10001, 0x20002], 2).unwrap();
+        let env = unified_environment_shader(&slots, &plan).unwrap();
+        let source = format!(
+            "struct Frame {{ tex_lod: vec4<f32> }}\n@group(0) @binding(0) var<uniform> frame: Frame;\n{MATERIAL_WGSL}\n{env}\n@fragment fn test(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {{ return portable_base_level(0u, uv, 0.0) + env_sample_level(1u, uv, 0.0); }}"
+        );
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap();
+        let mut group: Vec<_> = module.global_variables.iter().filter_map(|(_, variable)| {
+            variable.binding.as_ref().filter(|binding| binding.group == 2).map(|binding| binding.binding)
+        }).collect();
+        group.sort_unstable();
+        assert_eq!(group, vec![0, 1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
