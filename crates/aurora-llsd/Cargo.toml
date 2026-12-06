@@ -12,5 +12,8 @@ chrono = "0.4.45"
 thiserror = "2.0.21"
 uuid = { version = "1.27.0", features = ["v4"] }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { version = "1.27.0", features = ["js"] }
+
 [lints]
 workspace = true
