@@ -618,6 +618,101 @@ fn unified_environment_shader(slots: &[u32], plan: &EnvironmentPages) -> Result<
     Ok(result)
 }
 
+/// Assemble the complete scene module against the unified material/environment
+/// group. This deliberately fails if a native shader anchor changes: leaving a
+/// native texture operation behind would otherwise produce a misleading module.
+pub fn scene_wgsl(environment: &str, material_locations: &[(u32, u32)]) -> Result<String, Error> {
+    for required in ["fn env_sample(", "fn env_sample_level(", "fn env_sample_grad(", "fn env_sample_grad_with_sampler("] {
+        if !environment.contains(required) {
+            return Err(Error::InvalidPlan);
+        }
+    }
+    fn replace_one(source: &mut String, from: &str, to: &str) -> Result<(), Error> {
+        if source.matches(from).count() != 1 {
+            return Err(Error::InvalidPlan);
+        }
+        *source = source.replacen(from, to, 1);
+        Ok(())
+    }
+    fn remove_between(source: &mut String, start: &str, end: &str) -> Result<(), Error> {
+        if source.matches(start).count() != 1 || source.matches(end).count() != 1 {
+            return Err(Error::InvalidPlan);
+        }
+        let a = source.find(start).ok_or(Error::InvalidPlan)?;
+        let b = source.find(end).ok_or(Error::InvalidPlan)?;
+        if b <= a {
+            return Err(Error::InvalidPlan);
+        }
+        source.replace_range(a..b, "");
+        Ok(())
+    }
+
+    let mut common = crate::COMMON_SHADER.replace("\r\n", "\n");
+    replace_one(&mut common, "enable wgpu_binding_array;\n", "")?;
+    remove_between(&mut common, "// Bindless textures pooled in pages", "// Local lights of a fragment")?;
+    remove_between(&mut common, "fn sample_tex(idx:", "// Keep the material evaluation itself")?;
+    remove_between(&mut common, "fn sample_material(tex:", "// Individual material reads")?;
+    remove_between(&mut common, "fn sample_tex_unbiased(idx:", "fn in_reflection_pass()")?;
+    replace_one(
+        &mut common,
+        "return sample_tex(slot, uv);\n}\n\nfn sample_material_emissive",
+        "return portable_base_sample(slot, uv, frame.tex_lod.x);\n}\n\nfn sample_material_emissive",
+    )?;
+    replace_one(
+        &mut common,
+        "fn sample_material_emissive(slot: u32, uv: vec2<f32>) -> vec4<f32> {\n    return sample_tex(slot, uv);",
+        "fn sample_material_emissive(slot: u32, uv: vec2<f32>) -> vec4<f32> {\n    return portable_emissive_sample(slot, uv, frame.tex_lod.x);",
+    )?;
+    for channel in ["base", "normal", "specular"] {
+        replace_one(
+            &mut common,
+            &format!("fn sample_material_{channel}_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {{\n    return sample_tex_level(slot, uv, lod);"),
+            &format!("fn sample_material_{channel}_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {{\n    return portable_{channel}_level(slot, uv, lod);"),
+        )?;
+    }
+    replace_one(&mut common, "return sample_tex_unbiased(slot, uv);", "return portable_base_unbiased(slot, uv);")?;
+    replace_one(&mut common, "return sample_tex_grad(slot, uv, dx, dy);", "return portable_base_grad(slot, uv, dx, dy);")?;
+    let mut material = MATERIAL_WGSL.replace("\r\n", "\n");
+    remove_between(&mut material, "struct MaterialSamples {", "fn portable_material_sample(")?;
+    // The rez effect compares the base slot's physical location with slot 4,
+    // not its numeric slot. Require an explicit location for every material
+    // slot used by the frame, including the placeholder.
+    let placeholder = material_locations.iter().find(|(slot, _)| *slot == 4).ok_or(Error::UnresolvedSlot(4))?.1;
+    let mut grey = String::from("fn portable_rez_still_grey(slot: u32) -> bool {\n switch slot {\n");
+    for (i, &(slot, location)) in material_locations.iter().enumerate() {
+        if material_locations[..i].iter().any(|&(prior, _)| prior == slot) {
+            return Err(Error::InvalidPlan);
+        }
+        grey.push_str(&format!(" case {slot}u: {{ return {}; }}\n", location == placeholder));
+    }
+    // An unplanned slot must never masquerade as loaded.
+    grey.push_str(" default: { return true; }\n }\n}\n");
+    let mut object = crate::object_shader_source(wgpu::Features::empty());
+    replace_one(
+        &mut object,
+        "return tex_loc.values[rec.tex.x] == tex_loc.values[4u];",
+        "return portable_rez_still_grey(rec.tex.x);",
+    )?;
+    replace_one(
+        &mut object,
+        "sample_tex(select(rec.tex.x, 0u, terrain_pbr), in.uv)",
+        "select(portable_base_sample(rec.tex.x, in.uv, frame.tex_lod.x), env_sample(0u, in.uv), terrain_pbr)",
+    )?;
+    let env = include_str!("../shaders/env.wgsl");
+    let scene = format!(
+        "{common}\n{material}\n{environment}\n{grey}\n\
+         fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>, uv_s: vec2<f32>, uv_e: vec2<f32>) -> MaterialSamples {{\n\
+             return portable_material_sample(portable_draw_layers, uv, uv_n, uv_s, uv_e, frame.tex_lod.x);\n\
+         }}\n{object}\n{env}"
+    );
+    // All non-material native slot accesses go through the explicit snapshot.
+    let scene = portable_environment_wgsl(&scene);
+    if scene.contains("binding_array") || scene.contains("tex_pages") || scene.contains("tex_loc") {
+        return Err(Error::InvalidPlan);
+    }
+    Ok(scene)
+}
+
 /// A retired slot can retain a location whose page has since been reused.
 /// Checking that page alone would bind another texture without reporting it.
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -1391,5 +1486,33 @@ fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    }
+
+    #[test]
+    fn full_portable_scene_has_no_native_binding_array_and_validates() {
+        let slots = [0, 4, 7];
+        let plan = EnvironmentPages {
+            pages: vec![0, 1],
+            locations: vec![(0, 0), (0, 4), (1, 2)],
+        };
+        let env = unified_environment_shader(&slots, &plan).unwrap();
+        let source = scene_wgsl(&env, &[(4, 4), (7, 4), (8, 65538)]).unwrap();
+        assert!(!source.contains("binding_array"));
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        let mut bindings = std::collections::HashSet::new();
+        for (_, variable) in module.global_variables.iter() {
+            if let Some(binding) = &variable.binding {
+                assert!(binding.group < 4);
+                if binding.group == 2 {
+                    assert!(bindings.insert(binding.binding), "duplicate unified material/environment binding");
+                }
+            }
+        }
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        assert_eq!(scene_wgsl("", &[(4, 4)]), Err(Error::InvalidPlan));
+        assert_eq!(scene_wgsl(&env, &[(7, 7)]), Err(Error::UnresolvedSlot(4)));
+        assert_eq!(scene_wgsl(&env, &[(4, 4), (4, 5)]), Err(Error::InvalidPlan));
     }
 }
