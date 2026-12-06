@@ -96,6 +96,7 @@ pub struct DynamicSlots {
     pub terrain: Vec<Vec<u32>>,
     pub sky: Vec<u32>,
     pub water: Vec<u32>,
+    pub snow: Vec<u32>,
 }
 
 impl DynamicSlots {
@@ -106,6 +107,7 @@ impl DynamicSlots {
             terrain: Vec::new(),
             sky: Vec::new(),
             water: Vec::new(),
+            snow: Vec::new(),
         }
     }
 
@@ -121,6 +123,12 @@ impl DynamicSlots {
     }
 }
 
+/// Match the packed snow slots consumed by `snow_cover_lit` in env.wgsl.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn snow_slots(packed: u32) -> Vec<u32> {
+    [packed % 4096, packed / 4096].into_iter().filter(|&slot| slot != 0).collect()
+}
+
 /// Validate actual allocated slots, rather than accepting a stale zeroed
 /// location as page zero. Location zero itself is valid for an allocated slot.
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -133,6 +141,7 @@ fn validate_dynamic_slots(slots: &DynamicSlots, allocated: impl Fn(u32) -> bool)
         .chain(slots.terrain.iter().flatten().copied())
         .chain(slots.sky.iter().copied())
         .chain(slots.water.iter().copied())
+        .chain(slots.snow.iter().copied())
     {
         if !allocated(slot) {
             return Err(Error::UnresolvedSlot(slot));
@@ -179,6 +188,7 @@ mod dynamic_slot_tests {
             terrain: vec![],
             sky: vec![],
             water: vec![],
+            snow: vec![],
         };
         assert_eq!(validate_dynamic_slots(&slots, |s| s != 3), Err(Error::UnresolvedSlot(3)));
         assert_eq!(validate_dynamic_slots(&slots, |s| s != 5), Err(Error::UnresolvedSlot(5)));
@@ -193,14 +203,23 @@ mod dynamic_slot_tests {
             terrain: vec![vec![6, 12], vec![13]],
             sky: vec![14],
             water: vec![0, 15],
+            snow: vec![16, 17],
         };
-        for missing in [0, 6, 12, 13, 14, 15] {
+        for missing in [0, 6, 12, 13, 14, 15, 16, 17] {
             assert_eq!(
                 validate_dynamic_slots(&slots, |s| s != missing),
                 Err(Error::UnresolvedSlot(missing))
             );
         }
         assert_eq!(validate_dynamic_slots(&slots, |_| true), Ok(()));
+    }
+
+    #[test]
+    fn packed_snow_slots_are_independent_and_zero_is_absent() {
+        assert_eq!(snow_slots(0), Vec::<u32>::new());
+        assert_eq!(snow_slots(8), vec![8]);
+        assert_eq!(snow_slots(9 * 4096), vec![9]);
+        assert_eq!(snow_slots(9 * 4096 + 8), vec![8, 9]);
     }
 }
 
@@ -729,6 +748,9 @@ impl TextureTable {
                 slots.water.push(params.rain_look.water_foam);
             }
         }
+        // The frame uniform packs normal/height and colour slots in base
+        // 4096; env.wgsl samples both independently when nonzero.
+        slots.snow = snow_slots(params.rain_look.snow_detail);
         for draw in &lists.terrain {
             let record = records.get(draw.record).ok_or(Error::RecordOutOfRange(draw.record))?;
             slots.terrain.push(record.tex.to_vec());
@@ -749,6 +771,7 @@ impl TextureTable {
         all.extend(slots.terrain.iter().flatten().copied());
         all.extend(slots.sky.iter().copied());
         all.extend(slots.water.iter().copied());
+        all.extend(slots.snow.iter().copied());
         let plan = environment_pages(&all, &self.store.loc, u32::MAX)?;
         let pages = plan
             .pages
