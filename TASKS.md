@@ -1,4 +1,8 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser direct blend pass: packet snapshots can prepare ordered material
+  bindings and per-draw layer uniforms for a direct indexed encoder. The actual
+  portable scene shader, pipeline, render integration and validation remain
+  outstanding; device startup stays fail-closed. No local builds or grid tests.
 - 🔧 Browser scene material packets: the ordinary blended list now carries a per-frame ordered page/layer snapshot and retained page resources on wasm, with explicit errors; the portable scene pass and other lists remain to be implemented. Tests added but not run (no local builds requested).
 - 🔧 Browser material bindings: ordered page plans can now produce per-batch bind groups, and a WGSL sampling fragment uses the four planned layers and distinct material UV channels. Shader validation tests are added but not run. Browser scene pipeline integration, draw-layer delivery, other sampling paths and runtime validation remain open; native rendering is unchanged.
 - 🔧 Browser texture binding groundwork: ordered material-page runs retain per-draw channel layers and use individual texture bindings with explicit budget and missing-page errors. Shader, draw submission, invalidation and browser validation remain to do; no build or test run for this increment.

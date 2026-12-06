@@ -1,5 +1,5 @@
 //! Ordered material-page planning and browser material bindings. The scene
-//! pipeline does not yet consume these; the native draw path is unchanged.
+//! pipeline remains gated until its matching shader and resources are wired.
 //!
 //! A plan is a snapshot: rebuild it and its bind groups after texture table
 //! maintenance, compaction, or a sampler change. Draws must use the same
@@ -48,7 +48,11 @@ mod direct_draw_tests {
         };
         assert_eq!(
             direct_draw(&draw),
-            Some(DirectDraw { indices: 7..13, base_vertex: -2, instances: 42..43 })
+            Some(DirectDraw {
+                indices: 7..13,
+                base_vertex: -2,
+                instances: 42..43
+            })
         );
         draw.record = u32::MAX;
         assert_eq!(direct_draw(&draw), None);
@@ -82,7 +86,7 @@ pub struct Plan {
     pub layers: Vec<[u32; 4]>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     RecordOutOfRange(u32),
     SlotOutOfRange(u32),
@@ -90,6 +94,49 @@ pub enum Error {
     InsufficientSampledTextures { available: u32, required: u32 },
     InsufficientSamplers,
     InsufficientBindings { available: u32, required: u32 },
+    InvalidFrame,
+    InvalidPlan,
+    InvalidDraw,
+    MissingFrame,
+}
+
+/// Validate the entire ordered transaction before recording any GPU commands.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn validate_draws(
+    frame: u64,
+    expected_frame: u64,
+    draws: &[DrawCmd],
+    plan: &Plan,
+    page_count: usize,
+    index_count: u64,
+    record_count: usize,
+) -> Result<Vec<DirectDraw>, Error> {
+    if frame != expected_frame {
+        return Err(Error::InvalidFrame);
+    }
+    if plan.layers.len() != draws.len() || plan.batches.len() != page_count {
+        return Err(Error::InvalidPlan);
+    }
+    let mut end = 0;
+    for batch in &plan.batches {
+        if batch.draws.start != end || batch.draws.end <= end || batch.draws.end > draws.len() {
+            return Err(Error::InvalidPlan);
+        }
+        end = batch.draws.end;
+    }
+    if end != draws.len() {
+        return Err(Error::InvalidPlan);
+    }
+    draws
+        .iter()
+        .map(|draw| {
+            let direct = direct_draw(draw).ok_or(Error::InvalidDraw)?;
+            if u64::from(direct.indices.end) > index_count || draw.record as usize >= record_count {
+                return Err(Error::InvalidDraw);
+            }
+            Ok(direct)
+        })
+        .collect()
 }
 
 fn check_budget(textures: u32, samplers: u32, bindings: u32) -> Result<(), Error> {
@@ -117,11 +164,7 @@ pub fn plan(draws: &[DrawCmd], records: &[DrawRecord], locations: &[u32]) -> Res
     plan_with(draws, locations, |id| records.get(id as usize).map(|record| record.tex))
 }
 
-fn plan_with(
-    draws: &[DrawCmd],
-    locations: &[u32],
-    mut textures: impl FnMut(u32) -> Option<[u32; 4]>,
-) -> Result<Plan, Error> {
+fn plan_with(draws: &[DrawCmd], locations: &[u32], mut textures: impl FnMut(u32) -> Option<[u32; 4]>) -> Result<Plan, Error> {
     let mut result = Plan {
         batches: Vec::<Batch>::new(),
         layers: Vec::with_capacity(draws.len()),
@@ -153,7 +196,6 @@ fn plan_with(
 /// This is rebuilt for every packet, after scene maintenance: no cached plan
 /// can survive a slot remap, record edit, page reuse or sampler replacement.
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code)] // Retained by the packet until a portable scene pass consumes it.
 pub(crate) struct FrameBlend {
     pub frame: u64,
     pub draws: Vec<DrawCmd>,
@@ -163,24 +205,141 @@ pub(crate) struct FrameBlend {
     pub sampler: wgpu::Sampler,
 }
 
+/// An executable ordered blend pass. The caller must provide a matching scene
+/// pipeline: groups 0 and 1 are scene resources, group 2 is `Bindings`, and
+/// group 3 binding 0 is the per-draw `vec4<u32>` layer uniform. Preparing
+/// this pass does not make the incomplete browser renderer safe to start.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)] // Kept unreachable until the portable scene pipeline exists.
+pub(crate) struct BlendPass {
+    batches: Vec<Batch>,
+    draws: Vec<DirectDraw>,
+    materials: Vec<wgpu::BindGroup>,
+    layers: Vec<wgpu::BindGroup>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+impl BlendPass {
+    pub(crate) fn prepare_packet(
+        device: &wgpu::Device,
+        bindings: &Bindings,
+        layer_layout: &wgpu::BindGroupLayout,
+        packet: &crate::packet::FramePacket,
+    ) -> Result<Self, Error> {
+        let frame = packet
+            .portable_blend
+            .as_ref()
+            .ok_or(Error::MissingFrame)?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Self::prepare(device, bindings, layer_layout, frame, packet.index, &packet.scene)
+    }
+
+    pub(crate) fn prepare(
+        device: &wgpu::Device,
+        bindings: &Bindings,
+        layer_layout: &wgpu::BindGroupLayout,
+        frame: &FrameBlend,
+        expected_frame: u64,
+        scene: &crate::packet::SceneGpu,
+    ) -> Result<Self, Error> {
+        use wgpu::util::DeviceExt;
+
+        let draws = validate_draws(
+            frame.frame,
+            expected_frame,
+            &frame.draws,
+            &frame.plan,
+            frame.pages.len(),
+            scene.indices.size() / 2,
+            scene.record_slots,
+        )?;
+        let materials = frame
+            .pages
+            .iter()
+            .map(|pages| {
+                let mut entries: Vec<_> = pages
+                    .iter()
+                    .enumerate()
+                    .map(|(binding, view)| wgpu::BindGroupEntry {
+                        binding: binding as u32,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    })
+                    .collect();
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&frame.sampler),
+                });
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("portable frame material"),
+                    layout: &bindings.layout,
+                    entries: &entries,
+                })
+            })
+            .collect();
+        let layers = frame
+            .plan
+            .layers
+            .iter()
+            .map(|layer| {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("portable draw layers"),
+                    contents: bytemuck::cast_slice(layer),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("portable draw layers"),
+                    layout: layer_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                })
+            })
+            .collect();
+        Ok(Self {
+            batches: frame.plan.batches.clone(),
+            draws,
+            materials,
+            layers,
+        })
+    }
+
+    /// Encode within an existing render pass, preserving the original blend
+    /// order, including repeated non-adjacent material pages.
+    pub(crate) fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        scene: &crate::packet::SceneGpu,
+        globals: &wgpu::BindGroup,
+        records: &wgpu::BindGroup,
+    ) {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, globals, &[]);
+        pass.set_bind_group(1, records, &[]);
+        pass.set_vertex_buffer(0, scene.vertices.slice(..));
+        pass.set_vertex_buffer(1, scene.skin.slice(..));
+        pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
+        for (batch, material) in self.batches.iter().zip(&self.materials) {
+            pass.set_bind_group(2, material, &[]);
+            for index in batch.draws.clone() {
+                pass.set_bind_group(3, &self.layers[index], &[]);
+                self.draws[index].encode(pass);
+            }
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 impl TextureTable {
-    pub(crate) fn snapshot_blend(
-        &self,
-        frame: u64,
-        draws: &[DrawCmd],
-        records: &crate::arena::RecordStore,
-    ) -> Result<FrameBlend, Error> {
+    pub(crate) fn snapshot_blend(&self, frame: u64, draws: &[DrawCmd], records: &crate::arena::RecordStore) -> Result<FrameBlend, Error> {
         let plan = plan_with(draws, &self.store.loc, |id| records.get(id).map(|record| record.tex))?;
         let mut pages = Vec::with_capacity(plan.batches.len());
         for batch in &plan.batches {
             let [a, b, c, d] = batch.pages.0;
-            let view = |page| {
-                self.store
-                    .page(page)
-                    .map(|page| page.view.clone())
-                    .ok_or(Error::MissingPage(page))
-            };
+            let view = |page| self.store.page(page).map(|page| page.view.clone()).ok_or(Error::MissingPage(page));
             pages.push([view(a)?, view(b)?, view(c)?, view(d)?]);
         }
         Ok(FrameBlend {
@@ -207,6 +366,25 @@ pub struct BoundPlan {
 }
 
 impl Bindings {
+    /// Layout for the group 3 per-draw layer uniform used by `BlendPass`.
+    #[cfg(target_arch = "wasm32")]
+    #[allow(dead_code)]
+    pub(crate) fn layer_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("portable draw layer layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        })
+    }
+
     pub fn new(device: &wgpu::Device, sampled_texture_budget: u32, sampler_budget: u32) -> Result<Self, Error> {
         let limits = device.limits();
         let sampled_texture_budget = sampled_texture_budget.min(limits.max_sampled_textures_per_shader_stage);
@@ -352,11 +530,39 @@ mod tests {
     }
 
     #[test]
+    fn blend_transaction_rejects_stale_incomplete_and_out_of_bounds_draws() {
+        let draws = [draw(0), draw(1), draw(0)];
+        let records = [
+            DrawRecord {
+                tex: [0; 4],
+                ..Default::default()
+            },
+            DrawRecord {
+                tex: [0; 4],
+                ..Default::default()
+            },
+        ];
+        let mut plan = plan(&draws, &records, &[0]).unwrap();
+        assert_eq!(validate_draws(4, 5, &draws, &plan, 1, 3, 2), Err(Error::InvalidFrame));
+        assert_eq!(validate_draws(5, 5, &draws, &plan, 1, 3, 2).unwrap().len(), 3);
+        assert_eq!(validate_draws(5, 5, &draws, &plan, 1, 2, 2), Err(Error::InvalidDraw));
+        assert_eq!(validate_draws(5, 5, &draws, &plan, 1, 3, 1), Err(Error::InvalidDraw));
+        plan.batches[0].draws.start = 1;
+        assert_eq!(validate_draws(5, 5, &draws, &plan, 1, 3, 2), Err(Error::InvalidPlan));
+    }
+
+    #[test]
     fn snapshots_recompute_after_record_and_location_changes() {
         let draws = [draw(0), draw(1), draw(0)];
         let mut records = [
-            DrawRecord { tex: [0; 4], ..Default::default() },
-            DrawRecord { tex: [1; 4], ..Default::default() },
+            DrawRecord {
+                tex: [0; 4],
+                ..Default::default()
+            },
+            DrawRecord {
+                tex: [1; 4],
+                ..Default::default()
+            },
         ];
         let mut loc = [0x10001, 0x20002];
         let first = plan(&draws, &records, &loc).unwrap();
@@ -393,7 +599,7 @@ mod tests {
             r#"
 @fragment
 fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
-    let m = portable_material_sample(vec4<u32>(1u, 2u, 3u, 4u), uv, uv, uv, uv, 0.0);
+    let m = portable_material_sample(portable_draw_layers, uv, uv, uv, uv, 0.0);
     return m.base + m.normal + m.specular + m.emissive;
 }
 "#
@@ -408,6 +614,6 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             .filter_map(|(_, variable)| variable.binding.as_ref().map(|b| (b.group, b.binding)))
             .collect();
         bindings.sort_unstable();
-        assert_eq!(bindings, vec![(2, 0), (2, 1), (2, 2), (2, 3), (2, 4)]);
+        assert_eq!(bindings, vec![(2, 0), (2, 1), (2, 2), (2, 3), (2, 4), (3, 0)]);
     }
 }

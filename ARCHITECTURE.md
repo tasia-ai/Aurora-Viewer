@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The browser's portable blend preparation consumes the frame packet's ordered
+material-page snapshot, validates its frame and draw ranges, and builds an
+ordered direct-indexed encoder with per-draw layer uniforms. It is not connected
+to a complete scene pipeline; browser startup remains fail-closed and native
+rendering is unchanged.
+
 The browser frame packet snapshots the ordinary blended draw list with ordered
 portable material batches, per-draw layers, page views and sampler. Each
 snapshot is rebuilt from the current records and locations and tagged with its
