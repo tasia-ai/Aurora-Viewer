@@ -6,7 +6,7 @@
 @group(2) @binding(3) var material_emissive: texture_2d_array<f32>;
 @group(2) @binding(4) var material_sampler: sampler;
 // Updated for every direct draw by textures::portable::BlendPass.
-@group(3) @binding(0) var<uniform> portable_draw_layers: vec4<u32>;
+@group(3) @binding(6) var<uniform> portable_draw_layers: vec4<u32>;
 
 // The slot argument keeps the native and portable call sites identical; the
 // corresponding page and layer were resolved from that slot for this draw.

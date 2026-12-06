@@ -290,6 +290,10 @@ impl EnvironmentBindings {
 /// to the consuming shader and pass each draw's `Plan::layers` in tex order.
 pub const MATERIAL_WGSL: &str = include_str!("../shaders/portable_material.wgsl");
 
+// Bindings 0–5 are used by the shared scene and GI shaders.
+#[cfg(any(test, target_arch = "wasm32"))]
+const DRAW_LAYERS_BINDING: u32 = 6;
+
 /// A contiguous run in the original draw list; never sorted, including alpha.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Batch {
@@ -442,7 +446,7 @@ pub(crate) struct FrameBlend {
 
 /// An executable ordered blend pass. The caller must provide a matching scene
 /// pipeline: groups 0 and 1 are scene resources, group 2 is `Bindings`, and
-/// group 3 binding 0 is the per-draw `vec4<u32>` layer uniform. Preparing
+/// group 3 binding 6 is the per-draw `vec4<u32>` layer uniform. Preparing
 /// this pass does not make the incomplete browser renderer safe to start.
 #[cfg(target_arch = "wasm32")]
 #[allow(dead_code)] // Kept unreachable until the portable scene pipeline exists.
@@ -527,7 +531,7 @@ impl BlendPass {
                     label: Some("portable draw layers"),
                     layout: layer_layout,
                     entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
+                        binding: DRAW_LAYERS_BINDING,
                         resource: buffer.as_entire_binding(),
                     }],
                 })
@@ -608,7 +612,7 @@ impl Bindings {
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("portable draw layer layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
+                binding: DRAW_LAYERS_BINDING,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
@@ -853,7 +857,7 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             .filter_map(|(_, variable)| variable.binding.as_ref().map(|b| (b.group, b.binding)))
             .collect();
         bindings.sort_unstable();
-        assert_eq!(bindings, vec![(2, 0), (2, 1), (2, 2), (2, 3), (2, 4), (3, 0)]);
+        assert_eq!(bindings, vec![(2, 0), (2, 1), (2, 2), (2, 3), (2, 4), (3, DRAW_LAYERS_BINDING)]);
     }
 
     #[test]
@@ -983,7 +987,7 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         let portable = MATERIAL_WGSL.replace("\r\n", "\n");
         let begin = portable.find("struct MaterialSamples {").expect("material samples");
         let end = portable[begin..].find("\n}\n").expect("end of samples") + begin + 3;
-        let portable = format!("{}{}", &portable[..begin], &portable[end..]).replace("@group(3) @binding(0)", "@group(3) @binding(32)");
+        let portable = format!("{}{}", &portable[..begin], &portable[end..]);
         let source = format!(
             "{common}\n{portable}\n{}\n{}\n{}",
             r#"
@@ -996,6 +1000,21 @@ fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
             include_str!("../shaders/env.wgsl")
         );
         let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        let layer_binding = (3, DRAW_LAYERS_BINDING);
+        assert_eq!(
+            module
+                .global_variables
+                .iter()
+                .filter(|(_, variable)| {
+                    variable
+                        .binding
+                        .as_ref()
+                        .is_some_and(|binding| (binding.group, binding.binding) == layer_binding)
+                })
+                .count(),
+            1,
+            "portable layer uniform conflicts with another scene resource"
+        );
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
