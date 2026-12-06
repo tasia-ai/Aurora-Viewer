@@ -540,6 +540,23 @@ fn sample_material_emissive(slot: u32, uv: vec2<f32>) -> vec4<f32> {
 
 // Without the frame's mip bias: the shadow maps have their own size, and
 // their pass binds no frame uniform
+// Channel-specific operations retain native slot and LOD semantics.
+fn sample_material_base_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    return sample_tex_level(slot, uv, lod);
+}
+fn sample_material_normal_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    return sample_tex_level(slot, uv, lod);
+}
+fn sample_material_specular_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    return sample_tex_level(slot, uv, lod);
+}
+fn sample_material_base_unbiased(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    return sample_tex_unbiased(slot, uv);
+}
+fn sample_material_base_grad(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    return sample_tex_grad(slot, uv, dx, dy);
+}
+
 fn sample_tex_unbiased(idx: u32, uv: vec2<f32>) -> vec4<f32> {
     let loc = tex_loc.values[idx];
     return textureSample(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu);

@@ -18,6 +18,23 @@ fn portable_emissive_sample(slot: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
     return textureSampleBias(material_emissive, material_sampler, uv, portable_draw_layers.w, bias);
 }
 
+// Explicit LOD reads do not acquire the implicit frame bias.
+fn portable_base_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    return textureSampleLevel(material_base, material_sampler, uv, portable_draw_layers.x, lod);
+}
+fn portable_normal_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    return textureSampleLevel(material_normal, material_sampler, uv, portable_draw_layers.y, lod);
+}
+fn portable_specular_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    return textureSampleLevel(material_specular, material_sampler, uv, portable_draw_layers.z, lod);
+}
+fn portable_base_unbiased(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    return textureSample(material_base, material_sampler, uv, portable_draw_layers.x);
+}
+fn portable_base_grad(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    return textureSampleGrad(material_base, material_sampler, uv, portable_draw_layers.x, dx, dy);
+}
+
 struct MaterialSamples {
     base: vec4<f32>,
     normal: vec4<f32>,

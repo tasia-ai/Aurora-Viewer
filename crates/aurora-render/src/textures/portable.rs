@@ -601,7 +601,10 @@ mod tests {
 fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let m = portable_material_sample(portable_draw_layers, uv, uv, uv, uv, 0.0);
     return m.base + m.normal + m.specular + m.emissive
-        + portable_base_sample(0u, uv, 0.0) + portable_emissive_sample(0u, uv, 0.0);
+        + portable_base_sample(0u, uv, 0.0) + portable_emissive_sample(0u, uv, 0.0)
+        + portable_base_level(0u, uv, 16.0) + portable_normal_level(0u, uv, 16.0)
+        + portable_specular_level(0u, uv, 16.0) + portable_base_unbiased(0u, uv)
+        + portable_base_grad(0u, uv, dpdx(uv), dpdy(uv));
 }
 "#
         );
@@ -616,6 +619,27 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             .collect();
         bindings.sort_unstable();
         assert_eq!(bindings, vec![(2, 0), (2, 1), (2, 2), (2, 3), (2, 4), (3, 0)]);
+    }
+
+    #[test]
+    fn individual_material_reads_preserve_channels_and_sampling_modes() {
+        let shader = MATERIAL_WGSL.replace("\r\n", "\n");
+        for (channel, layer) in [("base", "x"), ("normal", "y"), ("specular", "z")] {
+            assert!(
+                shader.contains(&format!(
+                    "textureSampleLevel(material_{channel}, material_sampler, uv, portable_draw_layers.{layer}, lod)"
+                )),
+                "wrong explicit LOD binding for {channel}"
+            );
+        }
+        assert!(shader.contains("textureSample(material_base, material_sampler, uv, portable_draw_layers.x)"));
+        assert!(shader.contains("textureSampleGrad(material_base, material_sampler, uv, portable_draw_layers.x, dx, dy)"));
+        let object = include_str!("../shaders/object.wgsl");
+        for channel in ["x", "y", "z", "w"] {
+            assert!(!object.contains(&format!("sample_tex_level(rec.tex.{channel},")));
+            assert!(!object.contains(&format!("sample_tex_unbiased(rec.tex.{channel},")));
+        }
+        assert!(object.contains("sample_material_base_grad(idx, uv, dx * bias, dy * bias)"));
     }
 
     // This hybrid validates the real object material evaluator with the
@@ -637,6 +661,22 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         );
         assert!(common.contains("return portable_base_sample(slot, uv, frame.tex_lod.x);"));
         assert!(common.contains("return portable_emissive_sample(slot, uv, frame.tex_lod.x);"));
+        for channel in ["base", "normal", "specular"] {
+            let native = format!(
+                "fn sample_material_{channel}_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {{\n    return sample_tex_level(slot, uv, lod);"
+            );
+            let portable = format!(
+                "fn sample_material_{channel}_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {{\n    return portable_{channel}_level(slot, uv, lod);"
+            );
+            assert!(common.contains(&native), "missing native {channel} level helper");
+            common = common.replace(&native, &portable);
+        }
+        let native = "return sample_tex_unbiased(slot, uv);";
+        assert!(common.contains(native));
+        common = common.replace(native, "return portable_base_unbiased(slot, uv);");
+        let native = "return sample_tex_grad(slot, uv, dx, dy);";
+        assert!(common.contains(native));
+        common = common.replace(native, "return portable_base_grad(slot, uv, dx, dy);");
         common = common.replace("@group(2)", "@group(4)");
         let portable = MATERIAL_WGSL.replace("\r\n", "\n");
         let begin = portable.find("struct MaterialSamples {").expect("material samples");

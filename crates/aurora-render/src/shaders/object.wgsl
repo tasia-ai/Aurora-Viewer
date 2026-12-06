@@ -1374,7 +1374,7 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     // (a face with no material, or a Legacy one that gives it no specular,
     // glossiness nor environment: nothing said of its surface)
     var says_nothing = !pbr && (rec.flags.x & FLAG_LEGACY_MAT) == 0u;
-    let avg = sample_tex_level(rec.tex.z, vec2<f32>(0.5), 16.0);
+    let avg = sample_material_specular_level(rec.tex.z, vec2<f32>(0.5), 16.0);
     if (pbr) {
         // (skin, plating, leather: a roughness of 0.4 to 0.65; cloth 0.8 and up)
         face_metal = clamp(rec.params.y * avg.b, 0.0, 1.0);
@@ -1385,7 +1385,7 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
         // (the specular is linear: a map's mid grey, or "Low" shininess,
         // is some 0.05; a skin's specular map is dark, a few hundredths)
         let spec = srgb_to_linear(avg.rgb) * rec.spec_color.rgb;
-        let gloss = rec.legacy.z * select(sample_tex_level(rec.tex.y, vec2<f32>(0.5), 16.0).a, 1.0, rec.tex.y == 1u);
+        let gloss = rec.legacy.z * select(sample_material_normal_level(rec.tex.y, vec2<f32>(0.5), 16.0).a, 1.0, rec.tex.y == 1u);
         // and a glossiness set above the default (51: 0.2) is a surface made
         // smooth on purpose, sealed whatever its specular: a head's skin kept
         // its specular map dark (some 0.003, hardly a highlight dry) and its
@@ -1400,7 +1400,7 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     if (says_nothing) {
         // then its colour: a skin's tone is skin (sealed), anything else in
         // between as before
-        let tint = sample_tex_level(rec.tex.x, vec2<f32>(0.5), 16.0).rgb * rec.base_color.rgb;
+        let tint = sample_material_base_level(rec.tex.x, vec2<f32>(0.5), 16.0).rgb * rec.base_color.rgb;
         absorb = mix(0.5, 0.05, avatar_wet_skin_tone(tint));
     }
     if (strand) { absorb = max(absorb, 0.6); }
@@ -3101,7 +3101,7 @@ fn blend_unpack(word: u32) -> vec3<f32> {
 // its neighbours no derivative.
 fn blend_sample(idx: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     let bias = exp2(frame.tex_lod.x);
-    return sample_tex_grad(idx, uv, dx * bias, dy * bias);
+    return sample_material_base_grad(idx, uv, dx * bias, dy * bias);
 }
 
 // The glow of a blended fragment (`glow_amount`, which leaves where this
@@ -3757,7 +3757,7 @@ fn fs_hud_debug(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) v
 // preserve ownership and the west/south boundary flags at any distance.
 fn parcel_cell(rec: DrawRecord, cell: vec2<f32>) -> vec4<f32> {
     let clamped = clamp(cell, vec2<f32>(0.0), rec.uv_st.xy - vec2<f32>(1.0));
-    return sample_tex_level(rec.tex.x, (clamped + vec2<f32>(0.5)) / rec.uv_st.xy, 0.0);
+    return sample_material_base_level(rec.tex.x, (clamped + vec2<f32>(0.5)) / rec.uv_st.xy, 0.0);
 }
 
 @fragment
@@ -4243,7 +4243,7 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
     // them the cover under a tree broke into bare texels
     let both_ways = (rec.flags.x & (FLAG_DOUBLE_SIDED | FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) != 0u;
     if (shadow_params.kind.x == 1u && !both_ways && !front) { discard; }
-    let tex_alpha = sample_tex_unbiased(rec.tex.x, in.uv).a;
+    let tex_alpha = sample_material_base_unbiased(rec.tex.x, in.uv).a;
     let alpha = tex_alpha * rec.base_color.a;
     // the rain's shelter map: any blended texel that is there at all keeps
     // the rain off (glass); masked ones as they cast
@@ -4283,7 +4283,7 @@ fn fs_shore(in: ShadowOut, @builtin(front_facing) front: bool) -> @location(0) v
     // what is not there stands for nothing: a masked texel under its cutoff,
     // a blended one nearly clear (glass stands in the water as any wall)
     if ((rec.flags.x & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) != 0u) {
-        let alpha = sample_tex_unbiased(rec.tex.x, in.uv).a * rec.base_color.a;
+        let alpha = sample_material_base_unbiased(rec.tex.x, in.uv).a * rec.base_color.a;
         let cutoff = select(0.02, rec.params.w, (rec.flags.x & FLAG_ALPHA_BLEND) == 0u);
         if (alpha < cutoff) { discard; }
     }
@@ -4311,7 +4311,7 @@ struct FogVoxelGrid {
 fn fs_fog_voxel(in: ShadowOut) -> @location(0) vec4<f32> {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
-    let alpha = sample_tex_unbiased(rec.tex.x, in.uv).a * rec.base_color.a;
+    let alpha = sample_material_base_unbiased(rec.tex.x, in.uv).a * rec.base_color.a;
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u && alpha < 0.02) { discard; }
     if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && alpha < rec.params.w) { discard; }
     let c = (in.world_pos - fog_voxel_grid.origin.xyz) / fog_voxel_grid.origin.w;
