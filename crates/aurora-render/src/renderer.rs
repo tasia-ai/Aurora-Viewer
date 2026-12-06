@@ -2534,6 +2534,75 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
+/// The ordinary ordered blend pass's scene resources. This is only one part
+/// of the browser renderer: constructing it must not enable device startup.
+/// The eventual scene shader must use these exact four group layouts.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+struct PortableBlendScene {
+    materials: crate::textures::portable::Bindings,
+    layers: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+impl PortableBlendScene {
+    fn new(
+        device: &wgpu::Device,
+        frame_layout: &wgpu::BindGroupLayout,
+        records_layout: &wgpu::BindGroupLayout,
+        remaining_textures: u32,
+        remaining_samplers: u32,
+    ) -> Result<Self, crate::textures::portable::Error> {
+        let materials = crate::textures::portable::Bindings::new(device, remaining_textures, remaining_samplers)?;
+        let layers = crate::textures::portable::Bindings::layer_layout(device);
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("portable ordered blend scene"),
+            bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(&materials.layout), Some(&layers)],
+            immediate_size: 0,
+        });
+        Ok(Self {
+            materials,
+            layers,
+            pipeline_layout,
+        })
+    }
+
+    /// Validate and bind the packet's exact record and material snapshots before
+    /// opening the render pass. An invalid snapshot draws nothing.
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        records_layout: &wgpu::BindGroupLayout,
+        packet: &FramePacket,
+    ) -> Result<PreparedPortableBlend, crate::textures::portable::Error> {
+        let draws = crate::textures::portable::BlendPass::prepare_packet(device, &self.materials, &self.layers, packet)?;
+        let records = Backend::make_records_bg(device, records_layout, &packet.scene);
+        Ok(PreparedPortableBlend {
+            draws,
+            records,
+            scene: packet.scene.clone(),
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+struct PreparedPortableBlend {
+    draws: crate::textures::portable::BlendPass,
+    records: wgpu::BindGroup,
+    scene: SceneGpu,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+impl PreparedPortableBlend {
+    fn encode(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline, frame: &wgpu::BindGroup) {
+        self.draws.encode(pass, pipeline, &self.scene, frame, &self.records);
+    }
+}
+
 fn particle_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: [wgpu::VertexAttribute; 7] = [
         wgpu::VertexAttribute {
