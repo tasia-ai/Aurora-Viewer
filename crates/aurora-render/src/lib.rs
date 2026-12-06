@@ -111,6 +111,10 @@ mod ui_glass;
 mod ui_world;
 pub mod upload;
 mod vr_control;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod vram;
+#[cfg(target_arch = "wasm32")]
+#[path = "vram_web.rs"]
 pub mod vram;
 pub mod vulkan_drivers;
 pub mod vulkan_layers;
