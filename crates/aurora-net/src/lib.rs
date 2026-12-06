@@ -5,6 +5,7 @@ pub mod abuse_report;
 mod agent_update;
 mod attachment_detach;
 pub mod bridge;
+pub mod browser_bridge;
 pub mod build;
 pub mod caps;
 mod chat_reply;
