@@ -584,6 +584,25 @@ fn plan_with(draws: &[DrawCmd], locations: &[u32], mut textures: impl FnMut(u32)
     Ok(result)
 }
 
+/// A retired slot can retain a location whose page has since been reused.
+/// Checking that page alone would bind another texture without reporting it.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn validate_material_slots(
+    draws: &[DrawCmd],
+    mut textures: impl FnMut(u32) -> Option<[u32; 4]>,
+    allocated: impl Fn(u32) -> bool,
+) -> Result<(), Error> {
+    for draw in draws {
+        let slots = textures(draw.record).ok_or(Error::RecordOutOfRange(draw.record))?;
+        for slot in slots {
+            if !allocated(slot) {
+                return Err(Error::UnresolvedSlot(slot));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One frame's ordered blended draws and the exact page views they reference.
 /// Views and sampler retain their resources even if the table replaces a page.
 /// This is rebuilt for every packet, after scene maintenance: no cached plan
@@ -793,6 +812,11 @@ impl TextureTable {
     }
 
     pub(crate) fn snapshot_blend(&self, frame: u64, draws: &[DrawCmd], records: &crate::arena::RecordStore) -> Result<FrameBlend, Error> {
+        validate_material_slots(
+            draws,
+            |id| records.get(id).map(|record| record.tex),
+            |slot| self.store.slots.get(slot as usize).is_some_and(Option::is_some),
+        )?;
         let plan = plan_with(draws, &self.store.loc, |id| records.get(id).map(|record| record.tex))?;
         let mut pages = Vec::with_capacity(plan.batches.len());
         for batch in &plan.batches {
@@ -984,6 +1008,22 @@ mod tests {
                 batches: vec![],
                 layers: vec![]
             })
+        );
+    }
+
+    #[test]
+    fn retired_material_slot_is_rejected_even_if_its_location_still_exists() {
+        let draws = [draw(0), draw(1)];
+        let records = [[0, 1, 2, 3], [0, 4, 2, 3]];
+        let textures = |id: u32| records.get(id as usize).copied();
+        assert_eq!(
+            validate_material_slots(&draws, textures, |slot| slot != 4),
+            Err(Error::UnresolvedSlot(4))
+        );
+        assert_eq!(validate_material_slots(&draws, textures, |_| true), Ok(()));
+        assert_eq!(
+            validate_material_slots(&[draw(2)], textures, |_| true),
+            Err(Error::RecordOutOfRange(2))
         );
     }
 
