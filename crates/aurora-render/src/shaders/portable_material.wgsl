@@ -8,6 +8,16 @@
 // Updated for every direct draw by textures::portable::BlendPass.
 @group(3) @binding(0) var<uniform> portable_draw_layers: vec4<u32>;
 
+// The slot argument keeps the native and portable call sites identical; the
+// corresponding page and layer were resolved from that slot for this draw.
+fn portable_base_sample(slot: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
+    return textureSampleBias(material_base, material_sampler, uv, portable_draw_layers.x, bias);
+}
+
+fn portable_emissive_sample(slot: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
+    return textureSampleBias(material_emissive, material_sampler, uv, portable_draw_layers.w, bias);
+}
+
 struct MaterialSamples {
     base: vec4<f32>,
     normal: vec4<f32>,

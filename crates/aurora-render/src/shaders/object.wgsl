@@ -805,7 +805,7 @@ fn fs_depth_portal(in: DepthOut) {
 fn fs_depth_mask(in: VsOut) {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
-    let a = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
+    let a = sample_material_base(rec.tex.x, in.uv).a * rec.base_color.a;
     if (a < rec.params.w) {
         discard;
     }
@@ -902,7 +902,7 @@ fn fs_depth_portal_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) 
 fn fs_depth_mask_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
-    let a = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
+    let a = sample_material_base(rec.tex.x, in.uv).a * rec.base_color.a;
     if (a < rec.params.w) {
         discard;
     }
@@ -967,7 +967,7 @@ fn depth_contact(record: u32, uv: vec2<f32>, world_pos: vec3<f32>) -> f32 {
     }
     portal_clip(rec, world_pos);
     water_clip(world_pos);
-    let alpha = sample_tex(rec.tex.x, uv).a * rec.base_color.a;
+    let alpha = sample_material_base(rec.tex.x, uv).a * rec.base_color.a;
     if (alpha < DEPTH_CONTACT_ALPHA) {
         discard;
     }
@@ -1047,7 +1047,7 @@ fn fs_depth_opaque(in: VsOut, @builtin(front_facing) front: bool) {
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     portal_clip(rec, in.world_pos);
     water_clip(in.world_pos);
-    if (sample_tex(rec.tex.x, in.uv).a * rec.base_color.a < 0.95) {
+    if (sample_material_base(rec.tex.x, in.uv).a * rec.base_color.a < 0.95) {
         discard;
     }
 }
@@ -2537,7 +2537,7 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     // material, which the other pass's texels then never evaluate
     if (BLEND_SPLIT != 0u) {
         let rec = records[in.record];
-        let half = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a >= 0.5;
+        let half = sample_material_base(rec.tex.x, in.uv).a * rec.base_color.a >= 0.5;
         if ((BLEND_SPLIT == 1u) != half) {
             discard;
         }
@@ -2677,7 +2677,7 @@ fn st_material_alpha(rec: DrawRecord, in: VsOut) -> f32 {
         return rec.base_color.a;
     }
     // (PBR and legacy alike: the texture alpha times the face colour's)
-    return sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
+    return sample_material_base(rec.tex.x, in.uv).a * rec.base_color.a;
 }
 
 // A blended legacy material that can glare (materialF.glsl: al = max(diffuse
@@ -3115,7 +3115,7 @@ fn blend_glow(in: VsOut, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
     var a = 0.0;
     if (rec.emissive.w > 0.0) {
         if ((rec.flags.x & FLAG_PBR) != 0u) {
-            let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
+            let e = rec.emissive.rgb * srgb_to_linear(sample_material_emissive(rec.tex.w, in.uv_e).rgb);
             a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
         } else {
             a = blend_sample(rec.tex.x, in.uv, dx, dy).a * rec.emissive.w;
@@ -3715,13 +3715,13 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;
     }
-    let base = sample_tex(rec.tex.x, in.uv);
+    let base = sample_material_base(rec.tex.x, in.uv);
     var a: f32;
     if ((rec.flags.x & FLAG_PBR) != 0u) {
         if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && base.a * rec.base_color.a < rec.params.w) {
             discard;
         }
-        let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
+        let e = rec.emissive.rgb * srgb_to_linear(sample_material_emissive(rec.tex.w, in.uv_e).rgb);
         a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
     } else {
         a = base.a * rec.emissive.w;
@@ -3792,7 +3792,7 @@ fn fs_selection_mask(in: VsOut) -> @location(0) vec4<f32> {
     portal_clip(records[in.record], in.world_pos);
     let rec = records[in.record];
     if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u) {
-        let alpha = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
+        let alpha = sample_material_base(rec.tex.x, in.uv).a * rec.base_color.a;
         if (rec.base_color.a >= 0.004 && alpha < rec.params.w) { discard; }
     }
     return vec4<f32>(1.0, 0.0, 0.0, 1.0);
@@ -3936,7 +3936,7 @@ fn poser_part_texel_shown(rec: DrawRecord, uv: vec2<f32>, front: bool) -> bool {
     if (!masked && !blended) {
         return true;
     }
-    let alpha = sample_tex(rec.tex.x, uv).a * rec.base_color.a;
+    let alpha = sample_material_base(rec.tex.x, uv).a * rec.base_color.a;
     if (masked && rec.base_color.a >= 0.004 && alpha < rec.params.w) {
         return false;
     }
@@ -4070,7 +4070,7 @@ fn fs_glow_suppress(in: VsOut, @builtin(front_facing) front: bool) -> @location(
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;
     }
-    let a = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
+    let a = sample_material_base(rec.tex.x, in.uv).a * rec.base_color.a;
     if (a <= 0.0) {
         discard;
     }
@@ -4146,13 +4146,13 @@ fn fs_pick(in: PickOut) -> @location(0) vec4<u32> {
     let rec = records[in.record];
     pick_clip(rec, in.world_pos);
     let world_left = WORLD_LEFT_PICK && (rec.flags.w & FLAG_WORLD_BLEND_PICK) != 0u;
-    if (world_left && sample_tex(rec.tex.x, in.uv).a <= PICK_ALPHA_CUTOFF) {
+    if (world_left && sample_material_base(rec.tex.x, in.uv).a <= PICK_ALPHA_CUTOFF) {
         discard;
     }
     if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && !world_left) {
         // (the level the scene samples: each texel of the target is a
         // pixel of the screen)
-        let a = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
+        let a = sample_material_base(rec.tex.x, in.uv).a * rec.base_color.a;
         if (a < rec.params.w) {
             discard;
         }

@@ -600,7 +600,8 @@ mod tests {
 @fragment
 fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let m = portable_material_sample(portable_draw_layers, uv, uv, uv, uv, 0.0);
-    return m.base + m.normal + m.specular + m.emissive;
+    return m.base + m.normal + m.specular + m.emissive
+        + portable_base_sample(0u, uv, 0.0) + portable_emissive_sample(0u, uv, 0.0);
 }
 "#
         );
@@ -626,6 +627,16 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         let begin = common.find("fn sample_material(").expect("native material sampler");
         let end = common[begin..].find("\n}\n").expect("end of sampler") + begin + 3;
         let mut common = format!("{}{}", &common[..begin], &common[end..]);
+        common = common.replace(
+            "return sample_tex(slot, uv);\n}\n\nfn sample_material_emissive",
+            "return portable_base_sample(slot, uv, frame.tex_lod.x);\n}\n\nfn sample_material_emissive",
+        );
+        common = common.replace(
+            "fn sample_material_emissive(slot: u32, uv: vec2<f32>) -> vec4<f32> {\n    return sample_tex(slot, uv);",
+            "fn sample_material_emissive(slot: u32, uv: vec2<f32>) -> vec4<f32> {\n    return portable_emissive_sample(slot, uv, frame.tex_lod.x);",
+        );
+        assert!(common.contains("return portable_base_sample(slot, uv, frame.tex_lod.x);"));
+        assert!(common.contains("return portable_emissive_sample(slot, uv, frame.tex_lod.x);"));
         common = common.replace("@group(2)", "@group(4)");
         let portable = MATERIAL_WGSL.replace("\r\n", "\n");
         let begin = portable.find("struct MaterialSamples {").expect("material samples");

@@ -528,6 +528,16 @@ fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
     );
 }
 
+// Individual material reads retain their channel when the page table is
+// replaced by per-draw bindings. The slot remains authoritative on native.
+fn sample_material_base(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    return sample_tex(slot, uv);
+}
+
+fn sample_material_emissive(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    return sample_tex(slot, uv);
+}
+
 // Without the frame's mip bias: the shadow maps have their own size, and
 // their pass binds no frame uniform
 fn sample_tex_unbiased(idx: u32, uv: vec2<f32>) -> vec4<f32> {
