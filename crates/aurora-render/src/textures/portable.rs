@@ -85,14 +85,17 @@ pub struct EnvironmentPages {
     pub locations: Vec<(u32, u32)>,
 }
 
-/// Dynamic slots from the exact particle and light lists handed to a frame.
+/// Dynamic slots from the lists and parameters handed to one view.
 /// Particle order and light indices are retained; lights without a projector
-/// have no texture. Consumers combine these with the other slots their draw
-/// can sample before planning its environment bindings.
+/// have no texture. Terrain entries retain draw order.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DynamicSlots {
     pub particles: Vec<u32>,
     pub projectors: Vec<Option<u32>>,
+    /// Texture slots for each classic and PBR terrain draw, in draw order.
+    pub terrain: Vec<Vec<u32>>,
+    pub sky: Vec<u32>,
+    pub water: Vec<u32>,
 }
 
 impl DynamicSlots {
@@ -100,6 +103,9 @@ impl DynamicSlots {
         Self {
             particles: particles.iter().map(|p| p.texture).collect(),
             projectors: lights.iter().map(|l| l.projector.map(|p| p.texture)).collect(),
+            terrain: Vec::new(),
+            sky: Vec::new(),
+            water: Vec::new(),
         }
     }
 
@@ -119,7 +125,15 @@ impl DynamicSlots {
 /// location as page zero. Location zero itself is valid for an allocated slot.
 #[cfg(any(test, target_arch = "wasm32"))]
 fn validate_dynamic_slots(slots: &DynamicSlots, allocated: impl Fn(u32) -> bool) -> Result<(), Error> {
-    for slot in slots.particles.iter().copied().chain(slots.projectors.iter().flatten().copied()) {
+    for slot in slots
+        .particles
+        .iter()
+        .copied()
+        .chain(slots.projectors.iter().flatten().copied())
+        .chain(slots.terrain.iter().flatten().copied())
+        .chain(slots.sky.iter().copied())
+        .chain(slots.water.iter().copied())
+    {
         if !allocated(slot) {
             return Err(Error::UnresolvedSlot(slot));
         }
@@ -162,16 +176,37 @@ mod dynamic_slot_tests {
         let slots = DynamicSlots {
             particles: vec![0, 3],
             projectors: vec![Some(5)],
+            terrain: vec![],
+            sky: vec![],
+            water: vec![],
         };
         assert_eq!(validate_dynamic_slots(&slots, |s| s != 3), Err(Error::UnresolvedSlot(3)));
         assert_eq!(validate_dynamic_slots(&slots, |s| s != 5), Err(Error::UnresolvedSlot(5)));
         assert_eq!(validate_dynamic_slots(&slots, |_| true), Ok(()));
     }
+
+    #[test]
+    fn environment_slots_are_checked_alongside_dynamic_slots() {
+        let slots = DynamicSlots {
+            particles: vec![],
+            projectors: vec![],
+            terrain: vec![vec![6, 12], vec![13]],
+            sky: vec![14],
+            water: vec![0, 15],
+        };
+        for missing in [0, 6, 12, 13, 14, 15] {
+            assert_eq!(
+                validate_dynamic_slots(&slots, |s| s != missing),
+                Err(Error::UnresolvedSlot(missing))
+            );
+        }
+        assert_eq!(validate_dynamic_slots(&slots, |_| true), Ok(()));
+    }
 }
 
 /// Owned texture locations and page views from the same frame as the lists.
-/// Other environment sources must still be collected before this is usable as
-/// a complete environment snapshot.
+/// This snapshot is not yet a complete environment snapshot: other passes and
+/// secondary views still need their own slot collection.
 #[cfg(target_arch = "wasm32")]
 #[allow(dead_code)]
 pub(crate) struct DynamicFrame {
@@ -676,14 +711,44 @@ impl TextureTable {
     pub(crate) fn snapshot_dynamic(
         &self,
         frame: u64,
-        particles: &[crate::types::ParticleInstance],
-        lights: &[crate::types::PointLight],
+        lists: &crate::types::DrawLists,
+        params: &crate::types::FrameParams,
+        records: &crate::arena::RecordStore,
     ) -> Result<DynamicFrame, Error> {
-        let slots = DynamicSlots::collect(particles, lights);
+        let mut slots = DynamicSlots::collect(&lists.particles, &params.lights);
+        let s = &params.sky;
+        slots.sky.extend(
+            [s.cloud_texture, s.sun_texture, s.moon_texture, s.rainbow_texture, s.halo_texture]
+                .into_iter()
+                .filter(|&s| s != 0),
+        );
+        if !lists.water.is_empty() {
+            // The water shader samples slot zero too, even for analytic waves.
+            slots.water.push(params.water.normal_texture);
+            if params.rain_look.water_foam != 0 {
+                slots.water.push(params.rain_look.water_foam);
+            }
+        }
+        for draw in &lists.terrain {
+            let record = records.get(draw.record).ok_or(Error::RecordOutOfRange(draw.record))?;
+            slots.terrain.push(record.tex.to_vec());
+        }
+        for draw in lists.terrain_pbr.iter().chain(&lists.terrain_mask) {
+            let record = records.get(draw.record).ok_or(Error::RecordOutOfRange(draw.record))?;
+            let mut used = vec![if record.flags[2] == 0 { 6 } else { record.flags[2] }];
+            for id in record.tex {
+                let layer = records.get(id).ok_or(Error::RecordOutOfRange(id))?;
+                used.extend(layer.tex);
+            }
+            slots.terrain.push(used);
+        }
         validate_dynamic_slots(&slots, |slot| {
             self.store.slots.get(slot as usize).is_some_and(Option::is_some) && self.store.loc.get(slot as usize).is_some()
         })?;
-        let all = slots.for_draw(0..slots.particles.len(), true)?;
+        let mut all = slots.for_draw(0..slots.particles.len(), true)?;
+        all.extend(slots.terrain.iter().flatten().copied());
+        all.extend(slots.sky.iter().copied());
+        all.extend(slots.water.iter().copied());
         let plan = environment_pages(&all, &self.store.loc, u32::MAX)?;
         let pages = plan
             .pages

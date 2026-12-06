@@ -1840,7 +1840,7 @@ impl Renderer {
         let index = self.frames;
         let packet = FramePacket {
             #[cfg(target_arch = "wasm32")]
-            portable_dynamic: Some(self.textures.snapshot_dynamic(index, &spent.lists.particles, &params.lights)),
+            portable_dynamic: Some(self.textures.snapshot_dynamic(index, &spent.lists, &params, &self.records)),
             #[cfg(target_arch = "wasm32")]
             portable_blend: Some(self.textures.snapshot_blend(index, &spent.lists.blend, &self.records)),
             output,
