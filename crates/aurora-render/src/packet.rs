@@ -112,6 +112,9 @@ pub(crate) struct Spent {
 }
 
 pub(crate) struct FramePacket {
+    /// Dynamic inputs are snapshotted with the frame, including failures.
+    #[cfg(target_arch = "wasm32")]
+    pub portable_dynamic: Option<Result<crate::textures::portable::DynamicFrame, crate::textures::portable::Error>>,
     /// Snapshot of the ordinary blended list only. An error is retained, not
     /// replaced with wrong pages; the portable pass can prepare it but remains
     /// gated until its matching scene pipeline is integrated.

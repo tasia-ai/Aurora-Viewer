@@ -41,10 +41,7 @@ mod direct_draw_tests {
     fn portable_scene_requires_all_four_bind_groups() {
         assert_eq!(
             check_scene_groups(3),
-            Err(Error::InsufficientBindGroups {
-                available: 3,
-                required: 4
-            })
+            Err(Error::InsufficientBindGroups { available: 3, required: 4 })
         );
         assert_eq!(check_scene_groups(4), Ok(()));
     }
@@ -86,6 +83,103 @@ pub struct EnvironmentPages {
     pub pages: Vec<u32>,
     /// For each requested slot, (index into `pages`, array layer).
     pub locations: Vec<(u32, u32)>,
+}
+
+/// Dynamic slots from the exact particle and light lists handed to a frame.
+/// Particle order and light indices are retained; lights without a projector
+/// have no texture. Consumers combine these with the other slots their draw
+/// can sample before planning its environment bindings.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DynamicSlots {
+    pub particles: Vec<u32>,
+    pub projectors: Vec<Option<u32>>,
+}
+
+impl DynamicSlots {
+    pub fn collect(particles: &[crate::types::ParticleInstance], lights: &[crate::types::PointLight]) -> Self {
+        Self {
+            particles: particles.iter().map(|p| p.texture).collect(),
+            projectors: lights.iter().map(|l| l.projector.map(|p| p.texture)).collect(),
+        }
+    }
+
+    /// Include every projector potentially sampled by a lit draw and the
+    /// particles in that draw's instance range, without changing draw order.
+    pub fn for_draw(&self, particles: Range<usize>, include_projectors: bool) -> Result<Vec<u32>, Error> {
+        let instances = self.particles.get(particles).ok_or(Error::InvalidDraw)?;
+        let mut slots = instances.to_vec();
+        if include_projectors {
+            slots.extend(self.projectors.iter().flatten().copied());
+        }
+        Ok(slots)
+    }
+}
+
+/// Validate actual allocated slots, rather than accepting a stale zeroed
+/// location as page zero. Location zero itself is valid for an allocated slot.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn validate_dynamic_slots(slots: &DynamicSlots, allocated: impl Fn(u32) -> bool) -> Result<(), Error> {
+    for slot in slots.particles.iter().copied().chain(slots.projectors.iter().flatten().copied()) {
+        if !allocated(slot) {
+            return Err(Error::UnresolvedSlot(slot));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod dynamic_slot_tests {
+    use super::*;
+
+    #[test]
+    fn draw_slots_preserve_instances_and_all_projectors() {
+        let particles = [
+            crate::types::ParticleInstance {
+                texture: 7,
+                ..Default::default()
+            },
+            crate::types::ParticleInstance {
+                texture: 2,
+                ..Default::default()
+            },
+            crate::types::ParticleInstance {
+                texture: 7,
+                ..Default::default()
+            },
+        ];
+        let slots = DynamicSlots::collect(&particles, &[]);
+        let slots = DynamicSlots {
+            projectors: vec![None, Some(9), Some(2)],
+            ..slots
+        };
+        assert_eq!(slots.for_draw(1..3, true), Ok(vec![2, 7, 9, 2]));
+        assert_eq!(slots.for_draw(0..1, false), Ok(vec![7]));
+        assert_eq!(slots.for_draw(0..4, true), Err(Error::InvalidDraw));
+    }
+
+    #[test]
+    fn missing_slot_fails_even_when_location_would_be_zero() {
+        let slots = DynamicSlots {
+            particles: vec![0, 3],
+            projectors: vec![Some(5)],
+        };
+        assert_eq!(validate_dynamic_slots(&slots, |s| s != 3), Err(Error::UnresolvedSlot(3)));
+        assert_eq!(validate_dynamic_slots(&slots, |s| s != 5), Err(Error::UnresolvedSlot(5)));
+        assert_eq!(validate_dynamic_slots(&slots, |_| true), Ok(()));
+    }
+}
+
+/// Owned texture locations and page views from the same frame as the lists.
+/// Other environment sources must still be collected before this is usable as
+/// a complete environment snapshot.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+pub(crate) struct DynamicFrame {
+    pub frame: u64,
+    pub slots: DynamicSlots,
+    pub locations: Vec<u32>,
+    pub pages: Vec<(u32, wgpu::TextureView)>,
+    pub sampler: wgpu::Sampler,
 }
 
 /// Resolve the actual slots used by a terrain, sky, or water draw. A draw
@@ -193,7 +287,7 @@ fn environment_shader(slots: &[u32], plan: &EnvironmentPages, group: u32) -> Res
             let tail = tail.replace("LAYER", &format!("{layer}u"));
             source.push_str(&format!(" case {slot}u: {{ return {sample}(env_page_{page}, {tail}); }}\n"));
         }
-        source.push_str(" default: { return vec4<f32>(0.0); }\n }\n}\n");
+        source.push_str(" default: { return vec4<f32>(1.0, 0.0, 1.0, 1.0); }\n }\n}\n");
     }
     source.push_str("fn env_sample_grad(slot: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> { return env_sample_grad_with_sampler(slot, uv, gx, gy, env_sampler); }\n");
     source.push_str("fn env_sample(slot: u32, uv: vec2<f32>) -> vec4<f32> { let bias = exp2(frame.tex_lod.x); return env_sample_grad(slot, uv, dpdx(uv) * bias, dpdy(uv) * bias); }\n");
@@ -223,6 +317,11 @@ impl EnvironmentBindings {
         let limits = device.limits();
         if group_index >= limits.max_bind_groups {
             return Err(Error::InvalidPlan);
+        }
+        for &slot in slots {
+            if !table.store.slots.get(slot as usize).is_some_and(Option::is_some) {
+                return Err(Error::UnresolvedSlot(slot));
+            }
         }
         let textures = textures.min(limits.max_sampled_textures_per_shader_stage);
         let plan = environment_pages(slots, &table.store.loc, textures)?;
@@ -314,6 +413,7 @@ pub struct Plan {
 pub enum Error {
     RecordOutOfRange(u32),
     SlotOutOfRange(u32),
+    UnresolvedSlot(u32),
     MissingPage(u32),
     InsufficientSampledTextures { available: u32, required: u32 },
     InsufficientSamplers,
@@ -573,6 +673,37 @@ impl BlendPass {
 
 #[cfg(target_arch = "wasm32")]
 impl TextureTable {
+    pub(crate) fn snapshot_dynamic(
+        &self,
+        frame: u64,
+        particles: &[crate::types::ParticleInstance],
+        lights: &[crate::types::PointLight],
+    ) -> Result<DynamicFrame, Error> {
+        let slots = DynamicSlots::collect(particles, lights);
+        validate_dynamic_slots(&slots, |slot| {
+            self.store.slots.get(slot as usize).is_some_and(Option::is_some) && self.store.loc.get(slot as usize).is_some()
+        })?;
+        let all = slots.for_draw(0..slots.particles.len(), true)?;
+        let plan = environment_pages(&all, &self.store.loc, u32::MAX)?;
+        let pages = plan
+            .pages
+            .into_iter()
+            .map(|id| {
+                self.store
+                    .page(id)
+                    .map(|page| (id, page.view.clone()))
+                    .ok_or(Error::MissingPage(id))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(DynamicFrame {
+            frame,
+            slots,
+            locations: self.store.loc.clone(),
+            pages,
+            sampler: self.sampler.clone(),
+        })
+    }
+
     pub(crate) fn snapshot_blend(&self, frame: u64, draws: &[DrawCmd], records: &crate::arena::RecordStore) -> Result<FrameBlend, Error> {
         let plan = plan_with(draws, &self.store.loc, |id| records.get(id).map(|record| record.tex))?;
         let mut pages = Vec::with_capacity(plan.batches.len());

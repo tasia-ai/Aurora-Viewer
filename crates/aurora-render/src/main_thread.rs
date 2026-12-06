@@ -456,13 +456,15 @@ impl Renderer {
             .create_surface(window.clone())
             .map_err(|e| RenderError::Surface(e.to_string()))?;
         #[cfg(target_arch = "wasm32")]
-        let mut adapters = vec![instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| RenderError::NoAdapter(e.to_string()))?];
+        let mut adapters = vec![
+            instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    compatible_surface: Some(&surface),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| RenderError::NoAdapter(e.to_string()))?,
+        ];
         // Some AMD switchable-graphics layer versions return VK_INCOMPLETE
         // from physical-device enumeration on hybrid laptops. Preserve the
         // normal path, but try a fresh plain instance without the layer before
@@ -1838,6 +1840,8 @@ impl Renderer {
         let index = self.frames;
         let packet = FramePacket {
             #[cfg(target_arch = "wasm32")]
+            portable_dynamic: Some(self.textures.snapshot_dynamic(index, &spent.lists.particles, &params.lights)),
+            #[cfg(target_arch = "wasm32")]
             portable_blend: Some(self.textures.snapshot_blend(index, &spent.lists.blend, &self.records)),
             output,
             index,
@@ -2372,7 +2376,9 @@ async fn open_device(
     .map_err(|message| RenderError::Device(message.into()))?;
     // Never open the native renderer with portable limits by accident.
     if path == DevicePath::Portable {
-        return Err(RenderError::Device("portable scene pipeline is not wired to renderer startup".into()));
+        return Err(RenderError::Device(
+            "portable scene pipeline is not wired to renderer startup".into(),
+        ));
     }
     let mut features = bindless_feats;
     if afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {

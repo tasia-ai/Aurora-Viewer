@@ -9293,6 +9293,8 @@ impl Backend {
         other_lists.copy_from(&packet.lists);
         let mut other = FramePacket {
             #[cfg(target_arch = "wasm32")]
+            portable_dynamic: None,
+            #[cfg(target_arch = "wasm32")]
             portable_blend: None,
             output: None,
             index: packet.index,
@@ -9679,7 +9681,9 @@ impl Backend {
         }
         let FramePacket {
             #[cfg(target_arch = "wasm32")]
-            portable_blend: _portable_blend,
+                portable_dynamic: _portable_dynamic,
+            #[cfg(target_arch = "wasm32")]
+                portable_blend: _portable_blend,
             output,
             index,
             mut writes,

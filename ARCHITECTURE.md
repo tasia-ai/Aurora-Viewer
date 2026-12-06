@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The browser renderer's `textures::portable::DynamicFrame` snapshots particle
+instance and projector texture slots with the submitted frame, including their
+allocated page views and sampler. Draw-range collection preserves particle
+order and can include all frame projectors. This is not yet a complete
+environment snapshot or a connected portable render pass.
+
 The browser's portable blend preparation consumes the frame packet's ordered
 material-page snapshot, validates its frame and draw ranges, and builds an
 ordered direct-indexed encoder with per-draw layer uniforms. It is not connected
