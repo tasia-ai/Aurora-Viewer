@@ -2453,7 +2453,7 @@ fn no_adapter_listed() -> &'static str {
 
 /// Size of the largest device-local memory heap (the GPU's own VRAM on a
 /// discrete card), read from Vulkan.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 fn detect_vram_mb(adapter: &wgpu::Adapter) -> Option<u64> {
     use ash::vk;
     // SAFETY: the hal adapter is only borrowed for this call; the physical
@@ -2480,7 +2480,7 @@ fn gpu_memory_label(dedicated: Option<u64>, shared: Option<u64>, integrated: boo
 }
 
 /// The Vulkan driver's version and limits the viewer statistics report.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 fn vulkan_limits(adapter: &wgpu::Adapter) -> Option<VulkanLimits> {
     use ash::vk;
     // SAFETY: the hal adapter is only borrowed for this call; the physical
@@ -2503,7 +2503,7 @@ fn vulkan_limits(adapter: &wgpu::Adapter) -> Option<VulkanLimits> {
 }
 
 /// Metal: no Vulkan driver.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 fn vulkan_limits(_adapter: &wgpu::Adapter) -> Option<VulkanLimits> {
     None
 }
@@ -2522,10 +2522,15 @@ fn detect_vram_mb(adapter: &wgpu::Adapter) -> Option<u64> {
     (bytes > 0).then_some(bytes / (1024 * 1024))
 }
 
+#[cfg(target_arch = "wasm32")]
+fn detect_vram_mb(_adapter: &wgpu::Adapter) -> Option<u64> {
+    None
+}
+
 /// `maxUpdateAfterBindDescriptorsInAllPools`, which bounds the pools of the
 /// binding arrays: wgpu keeps it to itself. `None` without the query
 /// (a Vulkan 1.0 instance or device) or another backend.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 fn descriptors_in_all_pools(adapter: &wgpu::Adapter) -> Option<u32> {
     use ash::vk;
     // SAFETY: the hal adapter is only borrowed for this call; the physical
@@ -2550,7 +2555,7 @@ fn descriptors_in_all_pools(adapter: &wgpu::Adapter) -> Option<u32> {
     Some(indexing.max_update_after_bind_descriptors_in_all_pools)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 fn descriptors_in_all_pools(_adapter: &wgpu::Adapter) -> Option<u32> {
     None
 }
