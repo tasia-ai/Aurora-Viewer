@@ -9,6 +9,55 @@ use super::{LAYER_BITS, TextureTable};
 use crate::types::{DrawCmd, DrawRecord};
 use std::ops::Range;
 
+/// Direct indexed draws retain the record in the instance index without the
+/// optional indirect-first-instance feature. Reject overflow before encoding.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DirectDraw {
+    pub indices: Range<u32>,
+    pub base_vertex: i32,
+    pub instances: Range<u32>,
+}
+
+impl DirectDraw {
+    /// The caller sets the pipeline, buffers and material group first.
+    pub fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.draw_indexed(self.indices.clone(), self.base_vertex, self.instances.clone());
+    }
+}
+
+pub fn direct_draw(draw: &DrawCmd) -> Option<DirectDraw> {
+    Some(DirectDraw {
+        indices: draw.first_index..draw.first_index.checked_add(draw.index_count)?,
+        base_vertex: draw.base_vertex,
+        instances: draw.record..draw.record.checked_add(1)?,
+    })
+}
+
+#[cfg(test)]
+mod direct_draw_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_record_and_geometry_and_rejects_overflow() {
+        let mut draw = DrawCmd {
+            index_count: 6,
+            first_index: 7,
+            base_vertex: -2,
+            record: 42,
+            bounds: [0.0; 4],
+        };
+        assert_eq!(
+            direct_draw(&draw),
+            Some(DirectDraw { indices: 7..13, base_vertex: -2, instances: 42..43 })
+        );
+        draw.record = u32::MAX;
+        assert_eq!(direct_draw(&draw), None);
+        draw.record = 0;
+        draw.first_index = u32::MAX;
+        assert_eq!(direct_draw(&draw), None);
+    }
+}
+
 /// One page per material channel, in `DrawRecord::tex` order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaterialPages(pub [u32; 4]);

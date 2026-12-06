@@ -2275,6 +2275,68 @@ fn ray_tracing_support(card: bool, opened: bool, vr: bool) -> crate::RayTracingS
 /// no longer falls on the pages.
 const MEMORY_BLOCK: u64 = 16 << 20;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DevicePath {
+    Native,
+    Portable,
+}
+
+/// This checks the material group alone; the portable scene pipeline must
+/// separately establish its complete resource budget before it can be enabled.
+#[allow(clippy::too_many_arguments)]
+fn device_path(
+    portable: bool,
+    bindless: bool,
+    indirect_first_instance: bool,
+    storage_buffers: u32,
+    sampled_textures: u32,
+    samplers: u32,
+    bindings: u32,
+    portable_scene_ready: bool,
+) -> Result<DevicePath, &'static str> {
+    if portable {
+        if sampled_textures < 4 || samplers < 1 || bindings < 5 {
+            return Err("portable material bindings exceed device limits");
+        }
+        if !portable_scene_ready {
+            return Err("portable scene pipeline is not ready");
+        }
+        return Ok(DevicePath::Portable);
+    }
+    if !bindless {
+        return Err("the GPU driver lacks descriptor indexing (texture binding arrays)");
+    }
+    if !indirect_first_instance {
+        return Err("INDIRECT_FIRST_INSTANCE unsupported");
+    }
+    if storage_buffers < 5 {
+        return Err("the GPU driver allows fewer than 5 storage buffers per shader stage");
+    }
+    Ok(DevicePath::Native)
+}
+
+#[cfg(test)]
+mod device_path_tests {
+    use super::{DevicePath, device_path};
+
+    #[test]
+    fn native_requires_its_existing_features() {
+        assert_eq!(device_path(false, true, true, 5, 0, 0, 0, false), Ok(DevicePath::Native));
+        assert!(device_path(false, false, true, 5, 4, 1, 5, true).is_err());
+        assert!(device_path(false, true, false, 5, 4, 1, 5, true).is_err());
+        assert!(device_path(false, true, true, 4, 4, 1, 5, true).is_err());
+    }
+
+    #[test]
+    fn portable_requires_material_budget_and_scene_readiness() {
+        assert!(device_path(true, false, false, 0, 4, 1, 5, false).is_err());
+        assert!(device_path(true, false, false, 0, 3, 1, 5, true).is_err());
+        assert!(device_path(true, false, false, 0, 4, 0, 5, true).is_err());
+        assert!(device_path(true, false, false, 0, 4, 1, 4, true).is_err());
+        assert_eq!(device_path(true, false, false, 0, 4, 1, 5, true), Ok(DevicePath::Portable));
+    }
+}
+
 /// Open `adapter` with the features the renderer needs and the optional
 /// ones it has; an error when it lacks a needed one or the device fails.
 async fn open_device(
@@ -2295,10 +2357,22 @@ async fn open_device(
         alim.max_storage_buffers_per_shader_stage
     );
     let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
-    if !bindless {
-        return Err(RenderError::Device(
-            "the GPU driver lacks descriptor indexing (texture binding arrays)".into(),
-        ));
+    // The portable material planner is not a scene pipeline. Keep this false
+    // until every pass and its full resource requirements have been validated.
+    let path = device_path(
+        cfg!(target_arch = "wasm32"),
+        bindless,
+        afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE),
+        alim.max_storage_buffers_per_shader_stage,
+        alim.max_sampled_textures_per_shader_stage,
+        alim.max_samplers_per_shader_stage,
+        alim.max_bindings_per_bind_group,
+        false,
+    )
+    .map_err(|message| RenderError::Device(message.into()))?;
+    // Never open the native renderer with portable limits by accident.
+    if path == DevicePath::Portable {
+        return Err(RenderError::Device("portable scene pipeline is not wired to renderer startup".into()));
     }
     let mut features = bindless_feats;
     if afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
