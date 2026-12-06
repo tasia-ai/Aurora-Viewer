@@ -395,7 +395,16 @@ impl Renderer {
     /// The device is opened with ray queries where the graphics card has
     /// them, whatever the settings ask (`GpuInfo::ray_tracing`): ray
     /// tracing turned on later needs no other device.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new<W>(window: Arc<W>, width: u32, height: u32, vsync: bool, gpu: &str, xr: bool) -> Result<Renderer, RenderError>
+    where
+        W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
+    {
+        pollster::block_on(Self::new_async(window, width, height, vsync, gpu, xr))
+    }
+
+    /// Open the renderer without blocking the browser event loop.
+    pub async fn new_async<W>(window: Arc<W>, width: u32, height: u32, vsync: bool, gpu: &str, xr: bool) -> Result<Renderer, RenderError>
     where
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
     {
@@ -438,7 +447,22 @@ impl Renderer {
         let mut instance = wgpu::Instance::new(desc());
         // ---- the GPU: every adapter listed, then tried in our order
         // (adapter_choice.rs), the next one if one fails to open
-        let mut adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut adapters = instance.enumerate_adapters(crate::BACKENDS).await;
+        // Browser WebGPU cannot enumerate adapters. Select one compatible
+        // with the canvas and retain its window for the surface's lifetime.
+        #[cfg(target_arch = "wasm32")]
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| RenderError::Surface(e.to_string()))?;
+        #[cfg(target_arch = "wasm32")]
+        let mut adapters = vec![instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| RenderError::NoAdapter(e.to_string()))?];
         // Some AMD switchable-graphics layer versions return VK_INCOMPLETE
         // from physical-device enumeration on hybrid laptops. Preserve the
         // normal path, but try a fresh plain instance without the layer before
@@ -491,7 +515,7 @@ impl Renderer {
                 drop(instance);
                 xr_graphics = None;
                 instance = wgpu::Instance::new(desc());
-                adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
+                adapters = instance.enumerate_adapters(crate::BACKENDS).await;
                 if adapters.is_empty() {
                     log::warn!(
                         "Vulkan raw physical-device count after {retry:?}: {}",
@@ -520,6 +544,7 @@ impl Renderer {
         // surface and drops after it (`Host`'s field order and join), or
         // stays with a render thread left behind; an abandoned surface is
         // never used again once its device is lost.
+        #[cfg(not(target_arch = "wasm32"))]
         let surface = unsafe {
             let target =
                 wgpu::SurfaceTargetUnsafe::from_display_and_window(&*window, &*window).map_err(|e| RenderError::Surface(e.to_string()))?;
@@ -540,7 +565,8 @@ impl Renderer {
                     // Keep adapter selection's existing device-local size
                     // preference unchanged; shared RAM is reported separately.
                     vram_mb: detect_vram_mb(a),
-                    surface: a.is_surface_supported(&surface),
+                    // The browser request already required this surface.
+                    surface: cfg!(target_arch = "wasm32") || a.is_surface_supported(&surface),
                 }
             })
             .collect();
@@ -575,9 +601,9 @@ impl Renderer {
         let mut failure = RenderError::NoAdapter("no native GPU adapter can present to the window".into());
         for (n, &i) in plan.order.iter().enumerate() {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            let opened_device = open_device(&adapters[i], xr_graphics.as_ref());
+            let opened_device = open_device(&adapters[i], xr_graphics.as_ref()).await;
             #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-            let opened_device = open_device(&adapters[i]);
+            let opened_device = open_device(&adapters[i]).await;
             match opened_device {
                 Ok(o) => {
                     let why = match (n, plan.reason) {
@@ -2249,7 +2275,7 @@ const MEMORY_BLOCK: u64 = 16 << 20;
 
 /// Open `adapter` with the features the renderer needs and the optional
 /// ones it has; an error when it lacks a needed one or the device fails.
-fn open_device(
+async fn open_device(
     adapter: &wgpu::Adapter,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] xr: Option<&crate::xr_device::Graphics>,
 ) -> Result<OpenedDevice, RenderError> {
@@ -2407,14 +2433,6 @@ fn open_device(
     // A driver that lists ray queries and does not open with them keeps its
     // card: the device is opened without, and ray tracing is not offered.
     let asked = features;
-    let mut request = || match pollster::block_on(adapter.request_device(&descriptor(features))) {
-        Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
-            log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
-            features.remove(crate::rt_shadows::FEATURES);
-            pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| RenderError::Device(e.to_string()))
-        }
-        opened => opened.map_err(|e| RenderError::Device(e.to_string())),
-    };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {
         let graphics = xr
@@ -2423,10 +2441,10 @@ fn open_device(
         log::info!("OpenXR-compatible viewer graphics device: {}", adapter.get_info().name);
         graphics
     } else {
-        request()?
+        request_device(adapter, &descriptor, &mut features).await?
     };
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    let (device, queue) = request()?;
+    let (device, queue) = request_device(adapter, &descriptor, &mut features).await?;
     let ray_queries = ray_queries && features.contains(crate::rt_shadows::FEATURES) == asked.contains(crate::rt_shadows::FEATURES);
     Ok(OpenedDevice {
         device,
@@ -2520,6 +2538,24 @@ fn detect_vram_mb(adapter: &wgpu::Adapter) -> Option<u64> {
     let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }?;
     let bytes = hal.raw_device().recommendedMaxWorkingSetSize();
     (bytes > 0).then_some(bytes / (1024 * 1024))
+}
+
+async fn request_device(
+    adapter: &wgpu::Adapter,
+    descriptor: &impl Fn(wgpu::Features) -> wgpu::DeviceDescriptor<'static>,
+    features: &mut wgpu::Features,
+) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    match adapter.request_device(&descriptor(*features)).await {
+        Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
+            log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
+            features.remove(crate::rt_shadows::FEATURES);
+            adapter
+                .request_device(&descriptor(*features))
+                .await
+                .map_err(|e| RenderError::Device(e.to_string()))
+        }
+        opened => opened.map_err(|e| RenderError::Device(e.to_string())),
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

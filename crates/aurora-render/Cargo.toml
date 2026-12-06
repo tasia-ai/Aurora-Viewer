@@ -33,7 +33,7 @@ intel_tex_2 = "0.5.0"
 
 # Vulkan under wgpu: memory budget (vram.rs), texture pages in memory of
 # their own (dedicated.rs); macOS draws through Metal instead
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
 ash = "0.38"
 
 # Metal under wgpu: memory budget and size of the device (vram.rs); the
