@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+`aurora-browser` isolates the actual viewer `cmdline/calc.rs` module for a
+small offline WebAssembly entry. Its byte-oriented ABI carries expressions and
+formatted results to `web/viewer.mjs`; it does not include the native viewer
+dependencies, renderer, or grid transport.
+
 `web/` contains an independent, offline browser platform probe. Its event adapter
 normalizes canvas dimensions, pointer coordinates, keyboard events and lifecycle
 cleanup for a future browser host; its Canvas 2D marker is not the Rust renderer,
