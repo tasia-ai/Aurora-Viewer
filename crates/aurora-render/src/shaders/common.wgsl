@@ -509,6 +509,25 @@ fn sample_tex(idx: u32, uv: vec2<f32>) -> vec4<f32> {
     return textureSampleBias(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, frame.tex_lod.x);
 }
 
+// Keep the material evaluation itself independent of page binding. The
+// portable implementation has the same interface but uses per-draw layers.
+struct MaterialSamples {
+    base: vec4<f32>,
+    normal: vec4<f32>,
+    specular: vec4<f32>,
+    emissive: vec4<f32>,
+}
+
+fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
+                   uv_s: vec2<f32>, uv_e: vec2<f32>) -> MaterialSamples {
+    return MaterialSamples(
+        sample_tex(tex.x, uv),
+        sample_tex(tex.y, uv_n),
+        sample_tex(tex.z, uv_s),
+        sample_tex(tex.w, uv_e),
+    );
+}
+
 // Without the frame's mip bias: the shadow maps have their own size, and
 // their pass binds no frame uniform
 fn sample_tex_unbiased(idx: u32, uv: vec2<f32>) -> vec4<f32> {

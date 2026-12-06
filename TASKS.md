@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser scene material sampling: the native object evaluator now uses a shared four-channel sampling interface, and a hybrid shader validation exercises that evaluator with the portable page bindings. This is not a browser scene pipeline: other scene texture accesses, resources, device limits and pass wiring remain to be ported and validated. No local build or test was run.
 - 🔧 Browser direct blend pass: packet snapshots can prepare ordered material
   bindings and per-draw layer uniforms for a direct indexed encoder. The actual
   portable scene shader, pipeline, render integration and validation remain

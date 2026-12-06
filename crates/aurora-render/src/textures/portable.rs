@@ -616,4 +616,36 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         bindings.sort_unstable();
         assert_eq!(bindings, vec![(2, 0), (2, 1), (2, 2), (2, 3), (2, 4), (3, 0)]);
     }
+
+    // This hybrid validates the real object material evaluator with the
+    // portable four-channel sampler. The native table is moved out of the
+    // way for all the other scene functions: it is NOT a WebGPU pipeline.
+    #[test]
+    fn shared_scene_material_evaluator_accepts_portable_sampling() {
+        let common = crate::COMMON_SHADER.replace("\r\n", "\n");
+        let begin = common.find("fn sample_material(").expect("native material sampler");
+        let end = common[begin..].find("\n}\n").expect("end of sampler") + begin + 3;
+        let mut common = format!("{}{}", &common[..begin], &common[end..]);
+        common = common.replace("@group(2)", "@group(4)");
+        let portable = MATERIAL_WGSL.replace("\r\n", "\n");
+        let begin = portable.find("struct MaterialSamples {").expect("material samples");
+        let end = portable[begin..].find("\n}\n").expect("end of samples") + begin + 3;
+        let portable = format!("{}{}", &portable[..begin], &portable[end..])
+            .replace("@group(3) @binding(0)", "@group(3) @binding(32)");
+        let source = format!(
+            "{common}\n{portable}\n{}\n{}\n{}",
+            r#"
+fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
+                   uv_s: vec2<f32>, uv_e: vec2<f32>) -> MaterialSamples {
+    return portable_material_sample(portable_draw_layers, uv, uv_n, uv_s, uv_e, frame.tex_lod.x);
+}
+"#,
+            include_str!("../shaders/object.wgsl"),
+            include_str!("../shaders/env.wgsl")
+        );
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    }
 }

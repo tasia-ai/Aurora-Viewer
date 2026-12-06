@@ -8,7 +8,7 @@
 // Updated for every direct draw by textures::portable::BlendPass.
 @group(3) @binding(0) var<uniform> portable_draw_layers: vec4<u32>;
 
-struct PortableMaterialSamples {
+struct MaterialSamples {
     base: vec4<f32>,
     normal: vec4<f32>,
     specular: vec4<f32>,
@@ -17,8 +17,8 @@ struct PortableMaterialSamples {
 
 // DrawRecord::tex order and object.wgsl's distinct UV sets and mip bias.
 fn portable_material_sample(layers: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
-                            uv_s: vec2<f32>, uv_e: vec2<f32>, bias: f32) -> PortableMaterialSamples {
-    return PortableMaterialSamples(
+                            uv_s: vec2<f32>, uv_e: vec2<f32>, bias: f32) -> MaterialSamples {
+    return MaterialSamples(
         textureSampleBias(material_base, material_sampler, uv, layers.x, bias),
         textureSampleBias(material_normal, material_sampler, uv_n, layers.y, bias),
         textureSampleBias(material_specular, material_sampler, uv_s, layers.z, bias),

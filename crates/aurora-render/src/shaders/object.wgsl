@@ -1628,11 +1628,12 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     rez_fw = fwidth(in.world_pos);
     let rec = records[in.record];
     var m: Material;
-    let base_s = sample_tex(rec.tex.x, in.uv);
-    // each map with its own transform (legacy and PBR materials)
-    let nrm_s = sample_tex(rec.tex.y, in.uv_n);
-    let mr_s = sample_tex(rec.tex.z, in.uv_s);
-    let em_s = sample_tex(rec.tex.w, in.uv_e);
+    // Each map keeps its own transform (legacy and PBR materials).
+    let samples = sample_material(rec.tex, in.uv, in.uv_n, in.uv_s, in.uv_e);
+    let base_s = samples.base;
+    let nrm_s = samples.normal;
+    let mr_s = samples.specular;
+    let em_s = samples.emissive;
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
