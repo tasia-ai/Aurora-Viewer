@@ -162,6 +162,10 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     // captures them
     params.probes.capture = None;
     FramePacket {
+        // The second camera re-sorts blend, so the main camera's snapshot
+        // cannot describe it. Its own portable plan is not implemented yet.
+        #[cfg(target_arch = "wasm32")]
+        portable_blend: None,
         output: None,
         index: main.index,
         writes: Default::default(),

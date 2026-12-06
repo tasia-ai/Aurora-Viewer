@@ -9222,6 +9222,8 @@ impl Backend {
         let mut other_lists = DrawLists::default();
         other_lists.copy_from(&packet.lists);
         let mut other = FramePacket {
+            #[cfg(target_arch = "wasm32")]
+            portable_blend: None,
             output: None,
             index: packet.index,
             writes: Default::default(),
@@ -9606,6 +9608,8 @@ impl Backend {
             self.remake_refused(&packet.scene, packet.settings);
         }
         let FramePacket {
+            #[cfg(target_arch = "wasm32")]
+            portable_blend: _portable_blend,
             output,
             index,
             mut writes,

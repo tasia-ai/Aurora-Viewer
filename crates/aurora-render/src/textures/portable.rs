@@ -65,15 +65,23 @@ fn check_budget(textures: u32, samplers: u32, bindings: u32) -> Result<(), Error
 /// Builds only adjacent runs: even A/B/A must stay A/B/A for blended
 /// surfaces and for passes with other ordering constraints.
 pub fn plan(draws: &[DrawCmd], records: &[DrawRecord], locations: &[u32]) -> Result<Plan, Error> {
+    plan_with(draws, locations, |id| records.get(id as usize).map(|record| record.tex))
+}
+
+fn plan_with(
+    draws: &[DrawCmd],
+    locations: &[u32],
+    mut textures: impl FnMut(u32) -> Option<[u32; 4]>,
+) -> Result<Plan, Error> {
     let mut result = Plan {
         batches: Vec::<Batch>::new(),
         layers: Vec::with_capacity(draws.len()),
     };
     for (index, draw) in draws.iter().enumerate() {
-        let record = records.get(draw.record as usize).ok_or(Error::RecordOutOfRange(draw.record))?;
+        let tex = textures(draw.record).ok_or(Error::RecordOutOfRange(draw.record))?;
         let mut pages = [0; 4];
         let mut layers = [0; 4];
-        for (channel, &slot) in record.tex.iter().enumerate() {
+        for (channel, &slot) in tex.iter().enumerate() {
             let loc = *locations.get(slot as usize).ok_or(Error::SlotOutOfRange(slot))?;
             pages[channel] = loc >> LAYER_BITS;
             layers[channel] = loc & ((1 << LAYER_BITS) - 1);
@@ -89,6 +97,51 @@ pub fn plan(draws: &[DrawCmd], records: &[DrawRecord], locations: &[u32]) -> Res
         result.layers.push(layers);
     }
     Ok(result)
+}
+
+/// One frame's ordered blended draws and the exact page views they reference.
+/// Views and sampler retain their resources even if the table replaces a page.
+/// This is rebuilt for every packet, after scene maintenance: no cached plan
+/// can survive a slot remap, record edit, page reuse or sampler replacement.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)] // Retained by the packet until a portable scene pass consumes it.
+pub(crate) struct FrameBlend {
+    pub frame: u64,
+    pub draws: Vec<DrawCmd>,
+    pub plan: Plan,
+    /// One entry per batch, in the same order and channel order as the plan.
+    pub pages: Vec<[wgpu::TextureView; 4]>,
+    pub sampler: wgpu::Sampler,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl TextureTable {
+    pub(crate) fn snapshot_blend(
+        &self,
+        frame: u64,
+        draws: &[DrawCmd],
+        records: &crate::arena::RecordStore,
+    ) -> Result<FrameBlend, Error> {
+        let plan = plan_with(draws, &self.store.loc, |id| records.get(id).map(|record| record.tex))?;
+        let mut pages = Vec::with_capacity(plan.batches.len());
+        for batch in &plan.batches {
+            let [a, b, c, d] = batch.pages.0;
+            let view = |page| {
+                self.store
+                    .page(page)
+                    .map(|page| page.view.clone())
+                    .ok_or(Error::MissingPage(page))
+            };
+            pages.push([view(a)?, view(b)?, view(c)?, view(d)?]);
+        }
+        Ok(FrameBlend {
+            frame,
+            draws: draws.to_vec(),
+            plan,
+            pages,
+            sampler: self.sampler.clone(),
+        })
+    }
 }
 
 /// The caller supplies the remaining fragment-stage budget after all other
@@ -247,6 +300,27 @@ mod tests {
                 layers: vec![]
             })
         );
+    }
+
+    #[test]
+    fn snapshots_recompute_after_record_and_location_changes() {
+        let draws = [draw(0), draw(1), draw(0)];
+        let mut records = [
+            DrawRecord { tex: [0; 4], ..Default::default() },
+            DrawRecord { tex: [1; 4], ..Default::default() },
+        ];
+        let mut loc = [0x10001, 0x20002];
+        let first = plan(&draws, &records, &loc).unwrap();
+        records[0].tex = [1; 4];
+        loc[1] = 0x30004;
+        let second = plan(&draws, &records, &loc).unwrap();
+        assert_eq!(first.batches.len(), 3);
+        assert_eq!(first.layers, vec![[1; 4], [2; 4], [1; 4]]);
+        assert_eq!(second.batches.len(), 1);
+        assert_eq!(second.batches[0].draws, 0..3);
+        assert_eq!(second.batches[0].pages, MaterialPages([3; 4]));
+        assert_eq!(second.layers, vec![[4; 4]; 3]);
+        assert_eq!(first.batches[0].pages, MaterialPages([1; 4]));
     }
 
     #[test]

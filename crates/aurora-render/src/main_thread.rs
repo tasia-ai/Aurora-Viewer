@@ -1837,6 +1837,8 @@ impl Renderer {
         self.rt_gathered = rt_on;
         let index = self.frames;
         let packet = FramePacket {
+            #[cfg(target_arch = "wasm32")]
+            portable_blend: Some(self.textures.snapshot_blend(index, &spent.lists.blend, &self.records)),
             output,
             index,
             writes: spent.writes,

@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The browser frame packet snapshots the ordinary blended draw list with ordered
+portable material batches, per-draw layers, page views and sampler. Each
+snapshot is rebuilt from the current records and locations and tagged with its
+frame index; missing references remain an explicit error. It retains page
+handles across table changes. The portable scene pass and snapshots for other
+draw lists and the re-sorted second camera are not implemented yet.
+
 The portable material planner exposes an ordered bound plan and a WGSL
 sampling fragment with four individual page bindings in DrawRecord texture
 order. It is not yet connected to a browser scene pipeline; native rendering

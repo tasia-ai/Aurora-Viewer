@@ -112,6 +112,10 @@ pub(crate) struct Spent {
 }
 
 pub(crate) struct FramePacket {
+    /// Snapshot of the ordinary blended list only. An error is retained, not
+    /// replaced with wrong pages; no portable scene pass consumes it yet.
+    #[cfg(target_arch = "wasm32")]
+    pub portable_blend: Option<Result<crate::textures::portable::FrameBlend, crate::textures::portable::Error>>,
     /// Optional caller-owned output, retained through GPU submission. None
     /// acquires the desktop swapchain (or the existing snapshot target).
     pub output: Option<wgpu::Texture>,
