@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+`web/` contains an independent, offline browser platform probe. Its event adapter
+normalizes canvas dimensions, pointer coordinates, keyboard events and lifecycle
+cleanup for a future browser host; its Canvas 2D marker is not the Rust renderer,
+the desktop demo, or a grid client. It does not alter desktop startup or settings.
+
 Android startup writes a private, fixed-stage marker before NativeActivity loads
 the native library and keeps it until the first frame is presented.
 `StartupActivity` checks it on the next launch and offers a retry without exposing logs or credentials;

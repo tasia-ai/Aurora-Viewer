@@ -1,0 +1,5 @@
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #171323; color: #eee8ff; }
+body { margin: 0; }
+main { max-width: 70rem; margin: auto; padding: 1rem; }
+canvas { display: block; width: 100%; height: min(60vh, 36rem); background: #252036; touch-action: none; }
+canvas:focus-visible { outline: 2px solid #c3a9ff; }
