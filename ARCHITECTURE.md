@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The portable material planner exposes an ordered bound plan and a WGSL
+sampling fragment with four individual page bindings in DrawRecord texture
+order. It is not yet connected to a browser scene pipeline; native rendering
+continues to use the bindless shader.
+
 `aurora-render/src/textures/portable.rs` provides an ordered, contiguous
 material-page draw planner and individual page bind groups as groundwork for
 a portable scene pipeline. Each draw retains its four channel layers and the

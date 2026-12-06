@@ -1,5 +1,5 @@
-//! Ordered material-page planning and individual bindings for a future
-//! portable scene pipeline. This does not change the native draw path.
+//! Ordered material-page planning and browser material bindings. The scene
+//! pipeline does not yet consume these; the native draw path is unchanged.
 //!
 //! A plan is a snapshot: rebuild it and its bind groups after texture table
 //! maintenance, compaction, or a sampler change. Draws must use the same
@@ -13,6 +13,10 @@ use std::ops::Range;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaterialPages(pub [u32; 4]);
 
+/// WGSL material sampling functions for a browser scene pipeline. Append this
+/// to the consuming shader and pass each draw's `Plan::layers` in tex order.
+pub const MATERIAL_WGSL: &str = include_str!("../shaders/portable_material.wgsl");
+
 /// A contiguous run in the original draw list; never sorted, including alpha.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Batch {
@@ -21,7 +25,7 @@ pub struct Batch {
 }
 
 /// Per-draw layer indices, in the same order as the input draw list. The
-/// future shader must read these alongside the corresponding draw, not infer
+/// shader must read these alongside the corresponding draw, not infer
 /// a layer from a page or a material identity.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -93,6 +97,13 @@ pub struct Bindings {
     pub layout: wgpu::BindGroupLayout,
 }
 
+/// One bind group for each ordered batch; the corresponding draw layers
+/// remain in `plan.layers` in original draw order.
+pub struct BoundPlan {
+    pub plan: Plan,
+    pub groups: Vec<wgpu::BindGroup>,
+}
+
 impl Bindings {
     pub fn new(device: &wgpu::Device, sampled_texture_budget: u32, sampler_budget: u32) -> Result<Self, Error> {
         let limits = device.limits();
@@ -144,6 +155,24 @@ impl Bindings {
             layout: &self.layout,
             entries: &entries,
         }))
+    }
+
+    /// Resolve a complete snapshot before issuing any draws. If a page is
+    /// missing, return an error instead of producing a partially bound plan.
+    pub fn bind_plan(
+        &self,
+        device: &wgpu::Device,
+        table: &TextureTable,
+        draws: &[DrawCmd],
+        records: &[DrawRecord],
+    ) -> Result<BoundPlan, Error> {
+        let plan = table.portable_plan(draws, records)?;
+        let groups = plan
+            .batches
+            .iter()
+            .map(|batch| self.bind(device, table, batch.pages))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(BoundPlan { plan, groups })
     }
 }
 
@@ -232,5 +261,30 @@ mod tests {
             Err(Error::InsufficientBindings { available: 4, required: 5 })
         );
         assert_eq!(check_budget(4, 1, 5), Ok(()));
+    }
+
+    #[test]
+    fn browser_material_shader_validates_and_matches_the_layout() {
+        let source = format!(
+            "{MATERIAL_WGSL}\n{}",
+            r#"
+@fragment
+fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    let m = portable_material_sample(vec4<u32>(1u, 2u, 3u, 4u), uv, uv, uv, uv, 0.0);
+    return m.base + m.normal + m.specular + m.emissive;
+}
+"#
+        );
+        let module = naga::front::wgsl::parse_str(&source).expect("portable WGSL parses");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .expect("portable WGSL validates without optional capabilities");
+        let mut bindings: Vec<_> = module
+            .global_variables
+            .iter()
+            .filter_map(|(_, variable)| variable.binding.as_ref().map(|b| (b.group, b.binding)))
+            .collect();
+        bindings.sort_unstable();
+        assert_eq!(bindings, vec![(2, 0), (2, 1), (2, 2), (2, 3), (2, 4)]);
     }
 }
