@@ -9,5 +9,12 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+aurora-render = { path = "../aurora-render" }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Window"] }
+winit = "0.30"
+
 [lints]
 workspace = true

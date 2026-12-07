@@ -1,4 +1,7 @@
-//! Browser entry for the viewer's existing calculator, not a world renderer.
+//! Browser entry for the viewer's calculator and renderer startup.
+
+#[cfg(target_arch = "wasm32")]
+mod startup;
 
 // Compile the actual module used by chat and Build fields, including its tests.
 #[allow(dead_code)]

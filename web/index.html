@@ -3,13 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tasia Viewer offline calculator</title>
+  <title>Tasia Viewer browser startup</title>
   <link rel="stylesheet" href="probe.css">
 </head>
 <body>
   <main>
-    <h1>Tasia Viewer offline calculator</h1>
-    <p>The viewer's calculator runs locally in WebAssembly. World rendering and grid connections are not available.</p>
+    <h1>Tasia Viewer browser startup</h1>
+    <p>The viewer renderer starts locally. Scene submission and grid connections are not available yet.</p>
+    <canvas id="viewer-canvas" width="960" height="540"></canvas>
+    <p id="renderer-status" role="status">Loading renderer…</p>
     <form id="calculator">
       <label for="expression">Expression</label>
       <input id="expression" value="2*3+1" maxlength="4096" autocomplete="off">

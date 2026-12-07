@@ -1,5 +1,9 @@
 # Aurora Viewer architecture
 
+The wasm `aurora-browser` entry owns a canvas-backed winit window and keeps the
+real renderer alive after asynchronous initialization. It reports initialization
+failure instead of substituting a mock; scene submission is not connected yet.
+
 Portable secondary camera rendering is unsupported and fails closed before
 constructing a secondary frame. Its reordered blend and dynamic texture
 snapshots must both be implemented before enabling it; it must not reuse or

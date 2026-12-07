@@ -4,10 +4,13 @@ const status = document.querySelector("#status");
 const button = form.querySelector("button");
 
 try {
-  const response = await fetch("./aurora_browser.wasm");
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
-  const wasm = instance.exports;
+  const bindings = await import("./aurora_browser.js");
+  const wasm = await bindings.default();
+  try {
+    bindings.start_renderer();
+  } catch (error) {
+    document.querySelector("#renderer-status").textContent = `Renderer unavailable: ${error.message}`;
+  }
   button.disabled = false;
   status.textContent = "Ready.";
   form.addEventListener("submit", (event) => {
@@ -28,4 +31,5 @@ try {
   });
 } catch (error) {
   status.textContent = `Calculator unavailable: ${error.message}`;
+  document.querySelector("#renderer-status").textContent = `Renderer unavailable: ${error.message}`;
 }

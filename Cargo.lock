@@ -564,6 +564,13 @@ dependencies = [
 [[package]]
 name = "aurora-browser"
 version = "0.1.0"
+dependencies = [
+ "aurora-render",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "winit",
+]
 
 [[package]]
 name = "aurora-build-gate"
