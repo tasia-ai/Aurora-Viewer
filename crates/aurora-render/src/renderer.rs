@@ -2638,7 +2638,7 @@ fn portable_water_pipeline(
             module: &module,
             entry_point: Some("vs_water_unclipped"),
             compilation_options: Default::default(),
-            buffers: &[vertex_layout()],
+            buffers: &[Some(vertex_layout())],
         },
         primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
         depth_stencil: Some(wgpu::DepthStencilState {
