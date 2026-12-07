@@ -103,6 +103,77 @@ pub struct EnvironmentPages {
     pub locations: Vec<(u32, u32)>,
 }
 
+/// Texture slots read by sky_pixel: white fallback, sun, moon, rainbow and
+/// halo. Capture all four dynamic fields even when their effect is disabled:
+/// they can become visible when the frame parameters change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SkySlots {
+    pub sun: u32,
+    pub moon: u32,
+    pub rainbow: u32,
+    pub halo: u32,
+}
+
+/// A frame-bound sky environment plan; the native star buffer and Milky Way
+/// texture are separate group-0 resources and are not represented here.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SkyResources {
+    pub frame: u64,
+    pub slots: [u32; 5],
+    pub pages: EnvironmentPages,
+}
+
+impl SkyResources {
+    pub fn validate(&self, frame: u64, textures: u32, samplers: u32, bindings: u32) -> Result<(), Error> {
+        if self.frame != frame {
+            return Err(Error::InvalidFrame);
+        }
+        unified_budget(self.pages.pages.len(), textures, samplers, bindings)
+    }
+
+    /// Generate the real sky entry points against the captured unified group.
+    /// Material locations still include slot 4, as required by the shared
+    /// scene module's rez helper even though the sky does not call it.
+    pub fn scene_wgsl(&self, material_locations: &[(u32, u32)]) -> Result<String, Error> {
+        let environment = unified_environment_shader(&self.slots, &self.pages)?;
+        scene_wgsl(&environment, material_locations)
+    }
+}
+
+/// Plan against the same material/environment budget as the portable scene.
+/// The limits are the resources remaining after every other sky binding,
+/// including the integer Milky Way texture, has been accounted for.
+#[allow(clippy::too_many_arguments)]
+pub fn sky_resources(
+    frame: u64,
+    expected_frame: u64,
+    sky: SkySlots,
+    locations: &[u32],
+    allocated: impl Fn(u32) -> bool,
+    page_present: impl Fn(u32) -> bool,
+    textures: u32,
+    samplers: u32,
+    bindings: u32,
+) -> Result<SkyResources, Error> {
+    if frame != expected_frame {
+        return Err(Error::InvalidFrame);
+    }
+    let slots = [0, sky.sun, sky.moon, sky.rainbow, sky.halo];
+    for &slot in &slots {
+        if !allocated(slot) {
+            return Err(Error::UnresolvedSlot(slot));
+        }
+    }
+    let pages = environment_pages(&slots, locations, u32::MAX)?;
+    unified_budget(pages.pages.len(), textures, samplers, bindings)?;
+    for &page in &pages.pages {
+        if !page_present(page) {
+            return Err(Error::MissingPage(page));
+        }
+    }
+    Ok(SkyResources { frame, slots, pages })
+}
+
 /// One PBR terrain draw's paint map and four material records. Channel order
 /// is base colour, normal, metallic-roughness, emissive, as in env.wgsl.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -968,6 +1039,48 @@ pub fn terrain_scene_wgsl(bindings: &TerrainBindings, material_locations: &[(u32
 #[cfg(test)]
 mod terrain_binding_tests {
     use super::*;
+
+    #[test]
+    fn sky_capture_checks_every_dynamic_slot_page_budget_and_frame() {
+        let sky = SkySlots { sun: 1, moon: 2, rainbow: 3, halo: 4 };
+        let locations: Vec<_> = (0..5).map(|i| i << LAYER_BITS).collect();
+        let capture = sky_resources(7, 7, sky, &locations, |_| true, |_| true, 9, 1, 10).unwrap();
+        assert_eq!(capture.slots, [0, 1, 2, 3, 4]);
+        assert_eq!(capture.pages.pages, vec![0, 1, 2, 3, 4]);
+        assert_eq!(capture.validate(8, 9, 1, 10), Err(Error::InvalidFrame));
+        assert!(capture.validate(7, 8, 1, 10).is_err());
+        assert!(capture.validate(7, 9, 0, 10).is_err());
+        assert!(capture.validate(7, 9, 1, 9).is_err());
+        assert_eq!(sky_resources(7, 8, sky, &locations, |_| true, |_| true, 9, 1, 10), Err(Error::InvalidFrame));
+        assert_eq!(sky_resources(7, 7, sky, &locations, |s| s != 4, |_| true, 9, 1, 10), Err(Error::UnresolvedSlot(4)));
+        assert_eq!(sky_resources(7, 7, sky, &locations, |_| true, |p| p != 3, 9, 1, 10), Err(Error::MissingPage(3)));
+    }
+
+    #[test]
+    fn sky_entry_points_use_the_unified_environment_shader() {
+        let capture = SkyResources {
+            frame: 7,
+            slots: [0, 1, 2, 3, 4],
+            pages: EnvironmentPages { pages: vec![0], locations: (0..5).map(|i| (0, i)).collect() },
+        };
+        let source = capture.scene_wgsl(&[(4, 4)]).unwrap();
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        for name in ["vs_sky", "fs_sky", "fs_sky_g"] {
+            assert!(module.entry_points.iter().any(|entry| entry.name == name));
+        }
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::CUBE_ARRAY_TEXTURES
+                | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32
+                | naga::valid::Capabilities::MULTISAMPLED_SHADING,
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        let native = include_str!("../shaders/env.wgsl");
+        for field in ["frame.tex_slots.y", "frame.tex_slots.z", "frame.sky_optics_tex.x", "frame.sky_optics_tex.y"] {
+            assert!(native.contains(field));
+        }
+    }
 
     #[test]
     fn classic_terrain_captures_four_detail_slots() {
