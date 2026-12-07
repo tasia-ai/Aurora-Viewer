@@ -2577,6 +2577,86 @@ fn sky_frame_result<T>(stats: &mut RenderStats, result: Result<T, crate::texture
     result
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn portable_water_target(multisampled: bool, gbuffer: bool) -> Result<(), crate::textures::portable::Error> {
+    if multisampled || gbuffer {
+        return Err(crate::textures::portable::Error::UnsupportedWaterTarget);
+    }
+    Ok(())
+}
+
+/// Construct the forward water pipeline without altering the native path.
+/// Submission and target lifetime remain the caller's responsibility.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code, clippy::too_many_arguments)]
+fn portable_water_pipeline(
+    device: &wgpu::Device,
+    frame_layout: &wgpu::BindGroupLayout,
+    records_layout: &wgpu::BindGroupLayout,
+    dynamic: &crate::textures::portable::DynamicFrame,
+    frame: u64,
+    material_locations: &[(u32, u32)],
+    textures: u32,
+    samplers: u32,
+    multisampled: bool,
+    gbuffer: bool,
+) -> Result<(wgpu::RenderPipeline, wgpu::BindGroup), crate::textures::portable::Error> {
+    use crate::textures::portable::{self, Error};
+    portable_water_target(multisampled, gbuffer)?;
+    portable::check_scene_groups(device.limits().max_bind_groups)?;
+    if dynamic.frame != frame {
+        return Err(Error::InvalidFrame);
+    }
+    for &(slot, location) in material_locations {
+        if dynamic.locations.get(slot as usize).copied() != Some(location) {
+            return Err(Error::UnresolvedSlot(slot));
+        }
+    }
+    let (bindings, group) = portable::Bindings::water(device, dynamic, frame, textures, samplers)?;
+    let source = portable::scene_wgsl(&bindings.environment_shader, material_locations)?;
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("portable water"),
+        bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(&bindings.layout)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("portable water"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        label: Some("portable water"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_water_unclipped"),
+            compilation_options: Default::default(),
+            buffers: &[vertex_layout()],
+        },
+        primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_water_unclipped"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend: Some(premultiplied()),
+                write_mask: wgpu::ColorWrites::COLOR,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    Ok((pipeline, group))
+}
+
 // The cache lives on the renderer, whose device and frame/records layouts are
 // fixed for its lifetime. Target recreation explicitly clears it.
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -2897,6 +2977,16 @@ mod portable_opaque_tests {
         assert_eq!(portable_sky_target(true, false), Err(Error::UnsupportedSkyTarget));
         assert_eq!(portable_sky_target(false, true), Err(Error::UnsupportedSkyTarget));
         assert_eq!(portable_sky_target(true, true), Err(Error::UnsupportedSkyTarget));
+    }
+
+    #[test]
+    fn water_rejects_unsupported_targets() {
+        use super::portable_water_target;
+        use crate::textures::portable::Error;
+        assert_eq!(portable_water_target(false, false), Ok(()));
+        for (msaa, gbuffer) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(portable_water_target(msaa, gbuffer), Err(Error::UnsupportedWaterTarget));
+        }
     }
 
     #[test]

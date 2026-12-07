@@ -597,6 +597,37 @@ mod dynamic_slot_tests {
     }
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn water_environment_slots(slots: &DynamicSlots) -> Vec<u32> {
+    let mut result = vec![0];
+    for slot in slots.water.iter().chain(&slots.sky).copied()
+        .chain(slots.projectors.iter().flatten().copied())
+        .chain(slots.snow.iter().copied())
+    {
+        if !result.contains(&slot) {
+            result.push(slot);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn water_captures_unique_environment_slots_including_white() {
+    let slots = DynamicSlots {
+        particles: vec![99],
+        projectors: vec![None, Some(7)],
+        terrain: vec![],
+        sky: vec![0, 3, 7],
+        water: vec![5, 3],
+        snow: vec![8, 5],
+    };
+    assert_eq!(water_environment_slots(&slots), vec![0, 5, 3, 7, 8]);
+    let pages = environment_pages(&water_environment_slots(&slots), &[0, 0, 0, 3, 0, 65538, 0, 65539, 4], 2).unwrap();
+    assert_eq!(pages.pages, vec![0, 1]);
+    assert_eq!(pages.locations, vec![(0, 0), (1, 2), (0, 3), (1, 3), (0, 4)]);
+}
+
 /// Owned texture locations and page views from the same frame as the lists.
 /// This snapshot is not yet a complete environment snapshot: other passes and
 /// secondary views still need their own slot collection.
@@ -1249,6 +1280,7 @@ pub enum Error {
     InsufficientBindGroups { available: u32, required: u32 },
     InsufficientProbeLayers { available: u32, required: u32 },
     UnsupportedSkyTarget,
+    UnsupportedWaterTarget,
     InvalidFrame,
     InvalidPlan,
     InvalidDraw,
@@ -1963,6 +1995,39 @@ impl Bindings {
             label: Some("portable sky pages"),
             layout: &materials.layout,
             entries: &entries,
+        });
+        Ok((materials, group))
+    }
+
+    /// Build the water group exclusively from the frame's captured pages.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn water(
+        device: &wgpu::Device,
+        snapshot: &DynamicFrame,
+        frame: u64,
+        textures: u32,
+        samplers: u32,
+    ) -> Result<(Self, wgpu::BindGroup), Error> {
+        if snapshot.frame != frame {
+            return Err(Error::InvalidFrame);
+        }
+        let slots = water_environment_slots(&snapshot.slots);
+        let materials = Self::with_environment(device, textures, samplers, &slots,
+            &snapshot.locations, &snapshot.pages, Some(frame))?;
+        let white_page = snapshot.locations.first().ok_or(Error::UnresolvedSlot(0))? >> LAYER_BITS;
+        let white = snapshot.pages.iter().find(|(page, _)| *page == white_page)
+            .map(|(_, view)| view).ok_or(Error::MissingPage(white_page))?;
+        let mut entries: Vec<_> = (0..4).map(|binding| wgpu::BindGroupEntry {
+            binding, resource: wgpu::BindingResource::TextureView(white),
+        }).collect();
+        entries.push(wgpu::BindGroupEntry {
+            binding: 4, resource: wgpu::BindingResource::Sampler(&snapshot.sampler),
+        });
+        entries.extend(materials.environment.iter().enumerate().map(|(index, view)| wgpu::BindGroupEntry {
+            binding: 5 + index as u32, resource: wgpu::BindingResource::TextureView(view),
+        }));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("portable water pages"), layout: &materials.layout, entries: &entries,
         });
         Ok((materials, group))
     }
