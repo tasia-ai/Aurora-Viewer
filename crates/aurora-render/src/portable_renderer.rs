@@ -346,13 +346,16 @@ impl<'window> PortableRenderer<'window> {
         self.queue.submit(Some(encoder.finish()));
         let invalid = validation.pop().await;
         let out_of_memory = oom.pop().await;
-        if let Some(error) = invalid.or(out_of_memory) {
-            return Err(format!("offline plaza rendering failed: {error}"));
+        if let Some(error) = invalid {
+            return Err(format!("gpu:render-copy:{}", diagnostic_validation_class(&error.to_string())));
+        }
+        if out_of_memory.is_some() {
+            return Err("gpu:render-copy:out-of-memory".into());
         }
         self.queue.present(target);
         let result = if let Some((hdr, final_color, _final_texture, width, height)) = readbacks {
-            let hdr_bytes = diagnostic_map(&hdr).await?;
-            let final_bytes = diagnostic_map(&final_color).await?;
+            let hdr_bytes = diagnostic_map(&hdr).await.map_err(|e| format!("gpu:hdr-{e}"))?;
+            let final_bytes = diagnostic_map(&final_color).await.map_err(|e| format!("gpu:final-{e}"))?;
             Some(format!("gpu_complete width={width} height={height} hdr_nonzero={} final_nonzero={}",
                 diagnostic_count(&hdr_bytes, width, height, 8), diagnostic_count(&final_bytes, width, height, 4)))
         } else { None };
@@ -392,6 +395,18 @@ impl<'window> PortableRenderer<'window> {
     }
 }
 
+// Never publish a driver message: it may contain labels or private source.
+fn diagnostic_validation_class(message: &str) -> &'static str {
+    let message = message.to_ascii_lowercase();
+    if message.contains("copy") { "validation-copy" }
+    else if message.contains("render pass") { "validation-render-pass" }
+    else if message.contains("pipeline") { "validation-pipeline" }
+    else if message.contains("bind group") { "validation-bind-group" }
+    else if message.contains("buffer") { "validation-buffer" }
+    else if message.contains("texture") { "validation-texture" }
+    else { "validation-other" }
+}
+
 // A bounded centre crop of synthetic offline content; no pixels leave this process.
 fn diagnostic_buffer(device: &wgpu::Device, height: u32) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
@@ -421,9 +436,9 @@ async fn diagnostic_map(buffer: &wgpu::Buffer) -> Result<Vec<u8>, String> {
         let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
         match state.0 { Some(ok) => std::task::Poll::Ready(ok), None => { state.1 = Some(cx.waker().clone()); std::task::Poll::Pending } }
     }).await;
-    if !success { return Err("offline diagnostic mapping failed".into()); }
+    if !success { return Err("map:failed".into()); }
     let bytes = buffer.slice(..).get_mapped_range()
-        .map_err(|_| "offline diagnostic mapped range unavailable".to_string())?.to_vec();
+        .map_err(|_| "mapped-range:unavailable".to_string())?.to_vec();
     buffer.unmap();
     Ok(bytes)
 }

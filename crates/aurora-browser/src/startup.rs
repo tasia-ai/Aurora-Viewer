@@ -199,7 +199,20 @@ impl ApplicationHandler for App {
                     match renderer.present_offline_plaza(true).await {
                         Ok(Some(summary)) => diagnostic("data-offline-gpu", &summary),
                         Ok(None) => { status("Renderer unavailable: diagnostic missing"); return; },
-                        Err(error) => { diagnostic("data-offline-gpu", "error"); status(&format!("Renderer unavailable: {error}")); return; }
+                        Err(error) => {
+                            let category = match error.as_str() {
+                                "gpu:render-copy:validation-copy" | "gpu:render-copy:validation-render-pass" |
+                                "gpu:render-copy:validation-pipeline" | "gpu:render-copy:validation-bind-group" |
+                                "gpu:render-copy:validation-buffer" | "gpu:render-copy:validation-texture" |
+                                "gpu:render-copy:validation-other" | "gpu:render-copy:out-of-memory" |
+                                "gpu:hdr-map:failed" | "gpu:hdr-mapped-range:unavailable" |
+                                "gpu:final-map:failed" | "gpu:final-mapped-range:unavailable" => error.as_str(),
+                                _ => "gpu:other",
+                            };
+                            diagnostic("data-offline-gpu", category);
+                            status("Renderer unavailable");
+                            return;
+                        }
                     }
                     diagnostic("data-offline-submission", "GPU readback complete");
                     if runtime.borrow().stopped {
