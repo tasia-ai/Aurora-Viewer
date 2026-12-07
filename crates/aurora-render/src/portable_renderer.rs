@@ -9,12 +9,13 @@ use crate::portable_post::{self, PortablePost, PortablePostTargets};
 pub struct PortableRenderer<'window> {
     surface: wgpu::Surface<'window>,
     device: wgpu::Device,
-    _queue: wgpu::Queue,
+    queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     post: PortablePost,
     scene: SceneKind,
+    plaza_buffers: Option<PlazaBuffers>,
     // The producer retains the initial journal until a consumer is ready.
     #[cfg(target_arch = "wasm32")]
     producer: Option<crate::frame_producer::PortableProducer>,
@@ -127,16 +128,49 @@ impl<'window> PortableRenderer<'window> {
         Ok(Self {
             surface,
             device,
-            _queue: queue,
+            queue,
             config,
             sampler,
             uniform,
             post,
             scene,
+            plaza_buffers: None,
             #[cfg(target_arch = "wasm32")]
             producer,
             targets: Some(targets),
         })
+    }
+
+    /// Upload converted offline plaza geometry on this renderer's device.
+    /// This retains buffers only; it does not bind or draw them.
+    pub async fn upload_plaza_geometry(&mut self, vertices: &[crate::types::Vertex], indices: &[u32]) -> Result<(), String> {
+        if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
+            return Err("plaza upload requires the offline opaque renderer".into());
+        }
+        let (vertex_size, index_size) = plaza_buffer_sizes(vertices.len(), indices.len(), self.device.limits().max_buffer_size)?;
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let vertex = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offline plaza vertices"),
+            size: vertex_size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let index = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offline plaza indices"),
+            size: index_size,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&vertex, 0, bytemuck::cast_slice(vertices));
+        self.queue.write_buffer(&index, 0, bytemuck::cast_slice(indices));
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("plaza buffer upload failed: {error}"));
+        }
+        self.plaza_buffers = Some(PlazaBuffers { _vertex: vertex, _index: index });
+        Ok(())
     }
 
     /// Allocate first, then configure. Invalid sizes or allocation failures
@@ -169,6 +203,47 @@ impl<'window> PortableRenderer<'window> {
         }
         let _draws = prepared.map_err(|error| format!("portable scene preparation failed: {error:?}"))?;
         Err("portable scene not ready: frame globals, terrain, sky, water and submission are not connected".into())
+    }
+}
+
+struct PlazaBuffers {
+    _vertex: wgpu::Buffer,
+    _index: wgpu::Buffer,
+}
+
+fn plaza_buffer_sizes(vertices: usize, indices: usize, limit: u64) -> Result<(u64, u64), String> {
+    fn size(count: usize, element: usize, limit: u64, name: &str) -> Result<u64, String> {
+        let bytes = count.checked_mul(element)
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| format!("plaza {name} buffer size overflow"))?;
+        if bytes == 0 {
+            return Err(format!("plaza {name} buffer is empty"));
+        }
+        if bytes > limit {
+            return Err(format!("plaza {name} buffer exceeds device limit"));
+        }
+        Ok(bytes)
+    }
+    Ok((
+        size(vertices, std::mem::size_of::<crate::types::Vertex>(), limit, "vertex")?,
+        size(indices, std::mem::size_of::<u32>(), limit, "index")?,
+    ))
+}
+
+#[cfg(test)]
+mod plaza_size_tests {
+    use super::*;
+
+    #[test]
+    fn sizes_reject_empty_overflow_and_device_limit() {
+        let vertex = std::mem::size_of::<crate::types::Vertex>() as u64;
+        assert_eq!(plaza_buffer_sizes(2, 3, vertex * 2).unwrap(), (vertex * 2, 12));
+        assert!(plaza_buffer_sizes(0, 3, u64::MAX).is_err());
+        assert!(plaza_buffer_sizes(1, 0, u64::MAX).is_err());
+        assert!(plaza_buffer_sizes(usize::MAX, 1, u64::MAX).is_err());
+        assert!(plaza_buffer_sizes(1, usize::MAX, u64::MAX).is_err());
+        assert!(plaza_buffer_sizes(2, 3, vertex * 2 - 1).is_err());
+        assert!(plaza_buffer_sizes(1, 100, vertex).is_err());
     }
 }
 

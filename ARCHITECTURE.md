@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The browser offline opaque startup converts the shared plaza meshes and uploads
+their compact vertices and absolute indices on the portable renderer's own
+device and queue. Scoped allocation/write errors and size limits fail startup;
+the retained geometry and buffers are not yet bound or submitted.
+
 `aurora-browser::plaza_geometry` converts the shared offline plaza's native
 volume faces into renderer `Vertex` data and checked u32 index ranges, retaining
 per-face material and object-space model transforms. It is not yet connected

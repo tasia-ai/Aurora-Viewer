@@ -18,6 +18,7 @@ thread_local! {
 #[derive(Default)]
 struct Runtime {
     renderer: Option<aurora_render::PortableRenderer<'static>>,
+    plaza_geometry: Option<crate::plaza_geometry::Geometry>,
     pending_size: Option<(u32, u32)>,
     resizing: bool,
     stopped: bool,
@@ -103,10 +104,28 @@ impl ApplicationHandler for App {
                 return;
             }
             match result {
-                Ok(renderer) => {
-                    runtime.borrow_mut().renderer = Some(renderer);
+                Ok(mut renderer) => {
+                    let geometry = match crate::plaza_geometry::convert(&crate::demo_plaza::volumes(20.0, 3)) {
+                        Ok(geometry) => geometry,
+                        Err(error) => {
+                            status(&format!("Plaza conversion failed: {error:?}"));
+                            return;
+                        }
+                    };
+                    if let Err(error) = renderer.upload_plaza_geometry(&geometry.vertices, &geometry.indices).await {
+                        status(&format!("Renderer unavailable: {error}"));
+                        return;
+                    }
+                    if runtime.borrow().stopped {
+                        return;
+                    }
+                    {
+                        let mut state = runtime.borrow_mut();
+                        state.plaza_geometry = Some(geometry);
+                        state.renderer = Some(renderer);
+                    }
                     // A device is not a presented scene frame.
-                    status("Offline opaque resources initialized; scene submission is not connected yet.");
+                    status("Offline plaza buffers uploaded; scene submission is not connected yet.");
                     let pending = runtime.borrow().pending_size;
                     if let Some((width, height)) = pending {
                         resize(runtime, width, height);
@@ -144,6 +163,7 @@ pub fn stop_renderer() {
             state.stopped = true;
             state.pending_size = None;
             state.renderer = None;
+            state.plaza_geometry = None;
         }
     });
 }
