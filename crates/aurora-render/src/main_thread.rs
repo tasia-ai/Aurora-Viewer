@@ -2399,7 +2399,15 @@ fn device_path(
 
 #[cfg(test)]
 mod device_path_tests {
-    use super::{DevicePath, PortableSceneReadiness, device_path, portable_device_descriptor, scene_gpu_culling};
+    use super::{DevicePath, PortableSceneReadiness, device_path, portable_device_descriptor, portable_graph_unavailable, scene_gpu_culling};
+
+    #[test]
+    fn portable_graph_failure_names_the_missing_wiring() {
+        let error = portable_graph_unavailable();
+        assert!(error.contains("targets"));
+        assert!(error.contains("bindings"));
+        assert!(error.contains("submission"));
+    }
 
     #[test]
     fn portable_descriptor_uses_assessed_limits_without_native_features() {
@@ -2531,7 +2539,7 @@ async fn open_device(
             .await
             .map_err(|e| RenderError::Device(e.to_string()))?;
         if !portable_scene.ready() {
-            return Err(RenderError::Device("portable scene pipeline is not ready".into()));
+            return Err(RenderError::Device(portable_graph_unavailable().into()));
         }
         // The native renderer must not receive this device, even if a future
         // readiness change accidentally reports success before wiring startup.
@@ -2713,6 +2721,12 @@ async fn open_device(
         max_textures,
         ray_tracing: ray_tracing_support(ray_queries, features.contains(crate::rt_shadows::FEATURES), vr),
     })
+}
+
+// Pipeline creation alone is not a frame graph. Keep this failure explicit
+// until the browser owns the post targets, bindings and submission as well.
+fn portable_graph_unavailable() -> &'static str {
+    "portable scene frame graph is unavailable: postprocess targets, bindings and frame submission are not wired"
 }
 
 /// The start error when the graphics API lists no adapter at all: Metal on
