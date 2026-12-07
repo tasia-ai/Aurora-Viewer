@@ -176,6 +176,8 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         // cannot describe it. Its own portable plan is not implemented yet.
         #[cfg(target_arch = "wasm32")]
         portable_blend: None,
+        #[cfg(target_arch = "wasm32")]
+        portable_opaque: None,
         output: None,
         index: main.index,
         writes: Default::default(),

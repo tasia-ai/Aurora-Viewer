@@ -1843,6 +1843,8 @@ impl Renderer {
             portable_dynamic: Some(self.textures.snapshot_dynamic(index, &spent.lists, &params, &self.records)),
             #[cfg(target_arch = "wasm32")]
             portable_blend: Some(self.textures.snapshot_blend(index, &spent.lists.blend, &self.records)),
+            #[cfg(target_arch = "wasm32")]
+            portable_opaque: Some(self.textures.snapshot_blend(index, &spent.lists.opaque, &self.records)),
             output,
             index,
             writes: spent.writes,

@@ -1646,6 +1646,8 @@ fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
         let source = scene_wgsl(&env, &[(4, 4), (7, 4), (8, 65538)]).unwrap();
         assert!(!source.contains("binding_array"));
         let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        assert!(module.entry_points.iter().any(|entry| entry.name == "fs_opaque"));
+        assert!(module.entry_points.iter().any(|entry| entry.name == "fs_blend"));
         let mut bindings = std::collections::HashSet::new();
         for (_, variable) in module.global_variables.iter() {
             if let Some(binding) = &variable.binding {

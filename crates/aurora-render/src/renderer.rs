@@ -2534,7 +2534,23 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-/// The ordinary ordered blend pass's scene resources. This is only one part
+#[cfg(any(test, target_arch = "wasm32"))]
+fn portable_opaque_supported(multisampled: bool, gbuffer: bool) -> bool {
+    !multisampled && !gbuffer
+}
+
+#[cfg(test)]
+mod portable_opaque_tests {
+    #[test]
+    fn opaque_pass_rejects_incompatible_targets() {
+        assert!(super::portable_opaque_supported(false, false));
+        assert!(!super::portable_opaque_supported(true, false));
+        assert!(!super::portable_opaque_supported(false, true));
+        assert!(!super::portable_opaque_supported(true, true));
+    }
+}
+
+/// The ordered opaque or blend pass's scene resources. This is only one part
 /// of the browser renderer: constructing it must not enable device startup.
 /// The specialized scene shader uses these exact four group layouts.
 /// This single-sided, single-sample pass is not the complete renderer.
@@ -2557,6 +2573,7 @@ impl PortableBlendScene {
         dynamic: &crate::textures::portable::DynamicFrame,
         environment_slots: &[u32],
         material_locations: &[(u32, u32)],
+        opaque: bool,
     ) -> Result<Self, crate::textures::portable::Error> {
         crate::textures::portable::check_scene_groups(device.limits().max_bind_groups)?;
         // The frame group needs at least the global environment cube; the
@@ -2616,7 +2633,7 @@ impl PortableBlendScene {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
+                depth_write_enabled: Some(opaque),
                 depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -2624,11 +2641,11 @@ impl PortableBlendScene {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs_blend"),
+                entry_point: Some(if opaque { "fs_opaque" } else { "fs_blend" }),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState {
+                    blend: (!opaque).then_some(wgpu::BlendState {
                         color: premultiplied().color,
                         alpha: wgpu::BlendComponent {
                             src_factor: wgpu::BlendFactor::Zero,
@@ -2657,11 +2674,12 @@ impl PortableBlendScene {
         device: &wgpu::Device,
         records_layout: &wgpu::BindGroupLayout,
         packet: &FramePacket,
+        frame: &crate::textures::portable::FrameBlend,
     ) -> Result<PreparedPortableBlend, crate::textures::portable::Error> {
         if packet.index != self.frame {
             return Err(crate::textures::portable::Error::InvalidFrame);
         }
-        let draws = crate::textures::portable::BlendPass::prepare_packet(device, &self.materials, &self.layers, packet)?;
+        let draws = crate::textures::portable::BlendPass::prepare(device, &self.materials, &self.layers, frame, packet.index, &packet.scene)?;
         let records = Backend::make_records_bg(device, records_layout, &packet.scene);
         Ok(PreparedPortableBlend {
             draws,
@@ -9381,6 +9399,8 @@ impl Backend {
             portable_dynamic: None,
             #[cfg(target_arch = "wasm32")]
             portable_blend: None,
+            #[cfg(target_arch = "wasm32")]
+            portable_opaque: None,
             output: None,
             index: packet.index,
             writes: Default::default(),
@@ -9766,7 +9786,7 @@ impl Backend {
 
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
         #[cfg(target_arch = "wasm32")]
-        let portable_blend = (|| {
+        let prepare_portable = |frame: Option<&Result<crate::textures::portable::FrameBlend, crate::textures::portable::Error>>, opaque| {
             use crate::textures::portable::Error;
             let dynamic = packet
                 .portable_dynamic
@@ -9774,12 +9794,7 @@ impl Backend {
                 .ok_or(Error::MissingFrame)?
                 .as_ref()
                 .map_err(Clone::clone)?;
-            let blend = packet
-                .portable_blend
-                .as_ref()
-                .ok_or(Error::MissingFrame)?
-                .as_ref()
-                .map_err(Clone::clone)?;
+            let blend = frame.ok_or(Error::MissingFrame)?.as_ref().map_err(Clone::clone)?;
             if dynamic.frame != packet.index || blend.frame != packet.index {
                 return Err(Error::InvalidFrame);
             }
@@ -9800,13 +9815,22 @@ impl Backend {
                 dynamic,
                 &slots,
                 &blend.material_locations,
+                opaque,
             )?;
-            let prepared = pipeline.prepare(&self.device, &self.records_layout, &packet)?;
+            let prepared = pipeline.prepare(&self.device, &self.records_layout, &packet, blend)?;
             Ok::<_, Error>((pipeline, prepared))
-        })();
+        };
+        #[cfg(target_arch = "wasm32")]
+        let portable_blend = prepare_portable(packet.portable_blend.as_ref(), false);
+        #[cfg(target_arch = "wasm32")]
+        let portable_opaque = prepare_portable(packet.portable_opaque.as_ref(), true);
         #[cfg(target_arch = "wasm32")]
         if let Err(error) = &portable_blend {
             log::warn!("portable ordered blend unavailable for frame {}: {error:?}", packet.index);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Err(error) = &portable_opaque {
+            log::warn!("portable opaque unavailable for frame {}: {error:?}", packet.index);
         }
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
@@ -9818,6 +9842,8 @@ impl Backend {
                 portable_dynamic: _portable_dynamic,
             #[cfg(target_arch = "wasm32")]
                 portable_blend: _portable_blend,
+            #[cfg(target_arch = "wasm32")]
+                portable_opaque: _portable_opaque,
             output,
             index,
             mut writes,
@@ -12986,15 +13012,24 @@ impl Backend {
             draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_pbr);
             draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_mask);
             pass_mark(&mut pass, MARK_TERRAIN_END);
+            #[cfg(not(target_arch = "wasm32"))]
             let scene_pipes = [
                 (&self.pipelines.opaque, rg.opaque),
                 (&self.pipelines.opaque_2s, rg.opaque_2s),
                 (&self.pipelines.mask, rg.mask),
                 (&self.pipelines.mask_2s, rg.mask_2s),
             ];
+            #[cfg(not(target_arch = "wasm32"))]
             for (b, (pipe, r)) in scene_pipes.into_iter().enumerate() {
                 draw(&mut pass, pipe, r);
                 draw_bin(&mut pass, Some(pipe), b, b);
+            }
+            #[cfg(target_arch = "wasm32")]
+            if portable_opaque_supported(self.targets.depth_msaa.is_some(), scene_gbuf.is_some())
+                && let Ok((pipeline, prepared)) = &portable_opaque
+            {
+                pipeline.encode(prepared, &mut pass, &self.groups.a);
+                bind_mesh(&mut pass, &self.groups.a);
             }
             pass_mark(&mut pass, MARK_OBJECTS_END);
             // impostor cards (last: they rebind vertex buffer 0)
