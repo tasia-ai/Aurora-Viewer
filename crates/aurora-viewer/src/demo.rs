@@ -12,6 +12,9 @@ use glam::{Quat, Vec3};
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[path = "demo_terrain_data.rs"]
+mod terrain_data;
+
 #[path = "demo_anti_spam.rs"]
 pub mod anti_spam;
 #[path = "demo_beacons.rs"]
@@ -487,33 +490,15 @@ pub fn agent_jitter_offset(frame: u64, mm: f32) -> Vec3 {
 }
 
 fn height(x: f32, y: f32) -> f32 {
-    let hill = 14.0 * (-((x - 190.0).powi(2) + (y - 170.0).powi(2)) / 2500.0).exp();
-    let dune = 2.5 * (x / 23.0).sin() * (y / 31.0).cos();
-    // a beach and a lagoon to the west (water at 20 m)
-    let shore = ((x - 75.0) / 9.0).clamp(-6.0, 9.0);
-    static TERRAIN_SLOPES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let slopes = *TERRAIN_SLOPES.get_or_init(|| std::env::var("AURORA_DEMO_REGION").is_ok_and(|v| v.split(':').any(|p| p == "pbr-slopes")));
-    let relief = if slopes {
-        7.0 * (-((x - 123.0).powi(2) / 9.0 + (y - 49.0).powi(2) / 25.0)).exp()
-            - 2.0 * (-((x - 128.0).powi(2) + (y - 46.0).powi(2)) / 8.0).exp()
-    } else {
-        0.0
-    };
-    21.5 + shore + hill + dune + relief + sea_island(x, y) + altitude()
+    terrain_data::height(x, y, terrain_options())
 }
 
-/// The water demo's sea modes (`AURORA_DEMO_WATER=…sea…`): a small island
-/// in the lagoon, its top 2 m above the water on a sloping shelf, for the
-/// swell refracting round it and its shadow.
-fn sea_island(x: f32, y: f32) -> f32 {
+fn terrain_options() -> terrain_data::TerrainOptions {
+    static TERRAIN_SLOPES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let slopes = *TERRAIN_SLOPES.get_or_init(|| std::env::var("AURORA_DEMO_REGION").is_ok_and(|v| v.split(':').any(|p| p == "pbr-slopes")));
     static SEA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*SEA.get_or_init(|| water::mode().is_some_and(|m| m.contains("sea"))) {
-        return 0.0;
-    }
-    let r2 = (x - 26.0).powi(2) + (y - 152.0).powi(2);
-    // and an inland lake, about 90 m across, in a hollow of the dunes
-    let lake2 = (x - 150.0).powi(2) / 1.6 + (y - 80.0).powi(2);
-    7.5 * (-r2 / 220.0).exp() - 14.0 * (-lake2 / 1400.0).exp()
+    let sea = *SEA.get_or_init(|| water::mode().is_some_and(|m| m.contains("sea")));
+    terrain_data::TerrainOptions { altitude: altitude(), slopes, sea }
 }
 
 /// `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]`: the panes (from
@@ -5185,20 +5170,12 @@ pub fn events() -> Vec<NetEvent> {
     }
     // terrain
     let mut patches = Vec::new();
+    let options = terrain_options();
     for py in 0..16u32 {
         for px in 0..16u32 {
-            let mut h = Vec::with_capacity(256);
-            for j in 0..16 {
-                for i in 0..16 {
-                    h.push(height((px * 16 + i) as f32, (py * 16 + j) as f32));
-                }
+            if let Some(heights) = terrain_data::patch(px, py, options) {
+                patches.push(TerrainPatch { x: px, y: py, size: 16, heights });
             }
-            patches.push(TerrainPatch {
-                x: px,
-                y: py,
-                size: 16,
-                heights: h,
-            });
         }
     }
     ev.push(NetEvent::Terrain { handle: HANDLE, patches });

@@ -8,6 +8,10 @@ mod startup;
 #[path = "../../aurora-viewer/src/cmdline/calc.rs"]
 mod calc;
 
+/// Pure inputs shared with the desktop offline demo; no grid session is opened.
+#[path = "../../aurora-viewer/src/demo_terrain_data.rs"]
+pub mod demo_terrain;
+
 #[cfg(any(target_arch = "wasm32", test))]
 use std::cell::RefCell;
 

@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The desktop offline demo and `aurora-browser::demo_terrain` share the pure
+`demo_terrain_data.rs` height and patch generator. The desktop selects its
+existing altitude, slope and sea options; browser callers supply options
+explicitly. This exposes terrain inputs only, not a complete browser scene.
+
 `aurora-render/src/frame_producer.rs` shares native scene mirror flushing,
 upload collection and journal/draw-list handoff independently of the surface.
 The portable renderer owns a same-device producer capable of constructing a
