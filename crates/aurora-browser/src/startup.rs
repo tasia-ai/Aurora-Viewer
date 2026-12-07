@@ -217,7 +217,18 @@ impl ApplicationHandler for App {
                     }
                     window.request_redraw();
                 }
-                Err(error) => status(&format!("Renderer unavailable: {error}")),
+                Err(error) => {
+                    // This is a fixed startup category, never an underlying driver message.
+                    let category = match error.as_str() {
+                        "startup:surface" | "startup:adapter" | "startup:device" |
+                        "startup:surface-format" | "startup:surface-copy-unavailable" |
+                        "startup:post" | "startup:scene" | "startup:offline-opaque" |
+                        "startup:configure" => error.as_str(),
+                        _ => "startup:other",
+                    };
+                    diagnostic("data-offline-startup", category);
+                    status("Renderer unavailable");
+                },
             }
         });
     }

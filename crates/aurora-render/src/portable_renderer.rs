@@ -57,20 +57,20 @@ impl<'window> PortableRenderer<'window> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = crate::BACKENDS;
         let instance = wgpu::Instance::new(desc);
-        let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
+        let surface = instance.create_surface(window).map_err(|_| "startup:surface")?;
         let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
             ..Default::default()
-        }).await.map_err(|e| e.to_string())?;
+        }).await.map_err(|_| "startup:adapter")?;
         let (device, queue) = adapter.request_device(&crate::main_thread::portable_device_descriptor(&adapter.limits()))
-            .await.map_err(|e| e.to_string())?;
+            .await.map_err(|_| "startup:device")?;
         let caps = surface.get_capabilities(&adapter);
         let format = caps.formats.iter().copied()
             .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
             .or_else(|| caps.formats.first().copied())
-            .ok_or("no surface formats")?;
+            .ok_or("startup:surface-format")?;
         if matches!(mode, StartupMode::OfflineOpaque) && !caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
-            return Err("offline diagnostic surface copy unavailable".into());
+            return Err("startup:surface-copy-unavailable".into());
         }
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | if matches!(mode, StartupMode::OfflineOpaque) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
@@ -122,17 +122,17 @@ impl<'window> PortableRenderer<'window> {
         let (post, targets) = portable_post::create_with_targets(
             &device, config.format, config.width, config.height, &sampler, &uniform,
         )
-        .await?;
+        .await.map_err(|_| "startup:post")?;
         let scene = match mode {
-            StartupMode::Full => SceneKind::Full(SceneResources::create(&device).await?),
-            StartupMode::OfflineOpaque => SceneKind::OfflineOpaque(crate::portable_opaque::OfflineOpaque::create(&device).await?),
+            StartupMode::Full => SceneKind::Full(SceneResources::create(&device).await.map_err(|_| "startup:scene")?),
+            StartupMode::OfflineOpaque => SceneKind::OfflineOpaque(crate::portable_opaque::OfflineOpaque::create(&device).await.map_err(|_| "startup:offline-opaque")?),
         };
         #[cfg(target_arch = "wasm32")]
         let producer = match mode {
             StartupMode::Full => Some(create_scene_producer(&device).await?),
             StartupMode::OfflineOpaque => None,
         };
-        configure(&surface, &device, &config).await?;
+        configure(&surface, &device, &config).await.map_err(|_| "startup:configure")?;
         Ok(Self {
             surface,
             device,
