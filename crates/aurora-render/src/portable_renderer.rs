@@ -14,6 +14,7 @@ pub(crate) struct PortableRenderer<'window> {
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     post: PortablePost,
+    scene: SceneResources,
     // None after a failed surface reconfiguration: never use mismatched targets.
     targets: Option<PortablePostTargets>,
 }
@@ -34,6 +35,7 @@ impl<'window> PortableRenderer<'window> {
             &device, config.format, config.width, config.height, &sampler, &uniform,
         )
         .await?;
+        let scene = SceneResources::create(&device).await?;
         configure(&surface, &device, &config).await?;
         Ok(Self {
             surface,
@@ -43,6 +45,7 @@ impl<'window> PortableRenderer<'window> {
             sampler,
             uniform,
             post,
+            scene,
             targets: Some(targets),
         })
     }
@@ -57,6 +60,93 @@ impl<'window> PortableRenderer<'window> {
         install_after_configure(&mut self.targets, targets, configure(&self.surface, &self.device, &config).await)?;
         self.config = config;
         Ok(())
+    }
+}
+
+// These are the layouts consumed by the existing portable scene pipelines,
+// which still use the renderer's frame and record shader interfaces. This
+// full interface can exceed browser limits; scoped validation rejects it.
+// Owning it does not imply that bind groups or frame submission exist.
+#[allow(dead_code)]
+struct SceneResources {
+    frame_layout: wgpu::BindGroupLayout,
+    records_layout: wgpu::BindGroupLayout,
+    frame_buffer: wgpu::Buffer,
+}
+
+fn scene_entries() -> (Vec<wgpu::BindGroupLayoutEntry>, Vec<wgpu::BindGroupLayoutEntry>) {
+    use wgpu::{BindingType as B, BufferBindingType as Buf, ShaderStages as S, TextureSampleType as T, TextureViewDimension as D};
+    let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+    let buffer = |ty| B::Buffer { ty, has_dynamic_offset: false, min_binding_size: None };
+    let texture = |sample_type, view_dimension| B::Texture { sample_type, view_dimension, multisampled: false };
+    let float = T::Float { filterable: true };
+    let unfilterable = T::Float { filterable: false };
+    let mut frame = vec![
+        entry(0, S::VERTEX_FRAGMENT, buffer(Buf::Uniform)),
+        entry(1, S::VERTEX_FRAGMENT, texture(T::Depth, D::D2)),
+        entry(2, S::FRAGMENT, B::Sampler(wgpu::SamplerBindingType::Comparison)),
+        entry(4, S::VERTEX_FRAGMENT, B::Sampler(wgpu::SamplerBindingType::Filtering)),
+        entry(11, S::FRAGMENT, B::Sampler(wgpu::SamplerBindingType::Filtering)),
+        entry(16, S::VERTEX_FRAGMENT, buffer(Buf::Storage { read_only: true })),
+        entry(17, S::VERTEX_FRAGMENT, buffer(Buf::Uniform)),
+    ];
+    for binding in [3, 5, 6, 7, 13, 14, 19, 21, 23, 31, 32] {
+        frame.push(entry(binding, S::FRAGMENT, texture(float, D::D2)));
+    }
+    for binding in [8, 20, 22, 29] {
+        frame.push(entry(binding, S::FRAGMENT, texture(T::Depth, D::D2)));
+    }
+    for binding in [9, 24] {
+        frame.push(entry(binding, S::FRAGMENT, buffer(Buf::Storage { read_only: true })));
+    }
+    for binding in [10, 12] {
+        frame.push(entry(binding, S::FRAGMENT, texture(float, D::CubeArray)));
+    }
+    for binding in [15, 28] {
+        frame.push(entry(binding, S::VERTEX_FRAGMENT, texture(float, D::D2)));
+    }
+    for binding in [18, 26, 27] {
+        frame.push(entry(binding, S::VERTEX_FRAGMENT, texture(unfilterable, D::D2)));
+    }
+    for binding in [25, 30] {
+        frame.push(entry(binding, S::FRAGMENT, texture(T::Uint, D::D2)));
+    }
+    for binding in [33, 34] {
+        frame.push(entry(binding, S::FRAGMENT, texture(float, D::D3)));
+    }
+    frame.push(entry(35, S::FRAGMENT, texture(unfilterable, D::D2)));
+    frame.push(entry(36, S::FRAGMENT, texture(float, D::D2Array)));
+    let records = (0..6)
+        .map(|binding| entry(binding, if binding == 0 { S::VERTEX_FRAGMENT } else { S::VERTEX }, buffer(Buf::Storage { read_only: true })))
+        .collect();
+    (frame, records)
+}
+
+impl SceneResources {
+    async fn create(device: &wgpu::Device) -> Result<Self, String> {
+        let (frame, records) = scene_entries();
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("portable scene frame"),
+            entries: &frame,
+        });
+        let records_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("portable scene records"),
+            entries: &records,
+        });
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("portable scene frame uniforms"),
+            size: crate::renderer::portable_frame_uniform_size(),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(error.to_string());
+        }
+        Ok(Self { frame_layout, records_layout, frame_buffer })
     }
 }
 
@@ -91,7 +181,22 @@ async fn configure(
 
 #[cfg(test)]
 mod tests {
-    use super::install_after_configure;
+    use super::{install_after_configure, scene_entries};
+
+    #[test]
+    fn scene_layouts_cover_the_existing_frame_and_record_interfaces() {
+        let (mut frame, records) = scene_entries();
+        frame.sort_by_key(|entry| entry.binding);
+        assert_eq!(frame.iter().map(|entry| entry.binding).collect::<Vec<_>>(), (0..=36).collect::<Vec<_>>());
+        assert_eq!(records.iter().map(|entry| entry.binding).collect::<Vec<_>>(), (0..6).collect::<Vec<_>>());
+        assert!(crate::renderer::portable_frame_uniform_size() > 0);
+        assert_eq!(frame[0].visibility, wgpu::ShaderStages::VERTEX_FRAGMENT);
+        assert!(matches!(frame[0].ty, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, .. }));
+        assert!(matches!(frame[10].ty, wgpu::BindingType::Texture { view_dimension: wgpu::TextureViewDimension::CubeArray, .. }));
+        assert!(records.iter().all(|entry| matches!(entry.ty, wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true }, ..
+        })));
+    }
 
     #[test]
     fn configuration_failure_discards_both_old_and_new_targets() {

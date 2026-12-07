@@ -2546,6 +2546,11 @@ fn portable_opaque_supported(multisampled: bool, gbuffer: bool, gpu_culled: bool
     !multisampled && !gbuffer && !gpu_culled
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn portable_frame_uniform_size() -> u64 {
+    std::mem::size_of::<FrameU>() as u64
+}
+
 // The placeholder post textures cannot represent either effect. Reject the
 // frame rather than silently presenting a world with missing illumination.
 #[cfg(any(test, target_arch = "wasm32"))]
