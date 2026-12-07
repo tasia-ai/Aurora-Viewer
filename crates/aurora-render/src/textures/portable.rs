@@ -1329,7 +1329,6 @@ pub enum Error {
 
 /// The ordered scene pass needs frame, records, material and draw-layer
 /// groups. Refuse before creating a pipeline layout on a smaller device.
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn check_scene_groups(available: u32) -> Result<(), Error> {
     const REQUIRED: u32 = 4;
     if available < REQUIRED {
