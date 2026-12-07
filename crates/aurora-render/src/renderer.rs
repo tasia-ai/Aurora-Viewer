@@ -2150,6 +2150,8 @@ pub(crate) struct Backend {
     cube_step: Option<usize>,
     frame_layout: wgpu::BindGroupLayout,
     records_layout: wgpu::BindGroupLayout,
+    #[cfg(target_arch = "wasm32")]
+    terrain_pipeline_cache: TerrainPipelineCache,
     /// Layout of the scene's texture pages (textures.rs), for the pipelines.
     tex_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
@@ -2539,6 +2541,14 @@ fn portable_opaque_supported(multisampled: bool, gbuffer: bool, gpu_culled: bool
     !multisampled && !gbuffer && !gpu_culled
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn terrain_snapshot_frame(frame: u64, dynamic: u64, materials: u64) -> Result<(), crate::textures::portable::Error> {
+    if dynamic != frame || materials != frame {
+        return Err(crate::textures::portable::Error::InvalidFrame);
+    }
+    Ok(())
+}
+
 // A cache belongs to one device. Its owner advances each generation whenever
 // the corresponding external layouts or target configuration are replaced.
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -2566,7 +2576,7 @@ impl TerrainPipelineCache {
 /// Construct only the single-sample forward PBR terrain variant. Its ordered
 /// draws, layouts and specialized shader all belong to the same frame.
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn portable_terrain_submission(
     device: &wgpu::Device,
     frame_layout: &wgpu::BindGroupLayout,
@@ -2691,6 +2701,14 @@ mod portable_opaque_tests {
         assert!(!super::portable_opaque_supported(true, false, false));
         assert!(!super::portable_opaque_supported(false, true, false));
         assert!(!super::portable_opaque_supported(false, false, true));
+    }
+
+    #[test]
+    fn terrain_rejects_either_stale_snapshot() {
+        use crate::textures::portable::Error;
+        assert_eq!(super::terrain_snapshot_frame(7, 7, 7), Ok(()));
+        assert_eq!(super::terrain_snapshot_frame(7, 6, 7), Err(Error::InvalidFrame));
+        assert_eq!(super::terrain_snapshot_frame(7, 7, 6), Err(Error::InvalidFrame));
     }
 
     #[test]
@@ -5453,6 +5471,8 @@ impl Backend {
             part_depth: None,
             frame_layout,
             records_layout,
+            #[cfg(target_arch = "wasm32")]
+            terrain_pipeline_cache: TerrainPipelineCache::default(),
             tex_layout,
             shadow_layout,
             post_layout,
@@ -8209,6 +8229,8 @@ impl Backend {
 
     /// `size` forces a size: the 1x1 set that frees a refused one.
     fn make_targets_now(&mut self, refuse: bool, size: Option<(u32, u32)>) {
+        #[cfg(target_arch = "wasm32")]
+        self.terrain_pipeline_cache.entries.clear();
         self.occlusion.invalidate();
         // the soft shadows' pipelines, made when they are wanted and freed
         // with their masks when they no longer are
@@ -9951,6 +9973,14 @@ impl Backend {
 
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
         #[cfg(target_arch = "wasm32")]
+        let terrain_material_locations = packet.portable_blend.as_ref()
+            .ok_or(crate::textures::portable::Error::MissingFrame)
+            .and_then(|frame| frame.as_ref().map_err(Clone::clone))
+            .and_then(|frame| {
+                terrain_snapshot_frame(packet.index, packet.index, frame.frame)?;
+                Ok(frame.material_locations.clone())
+            });
+        #[cfg(target_arch = "wasm32")]
         let prepare_portable = |frame: Option<&Result<crate::textures::portable::FrameBlend, crate::textures::portable::Error>>, opaque, masked| {
             use crate::textures::portable::Error;
             let dynamic = packet
@@ -10008,7 +10038,7 @@ impl Backend {
         }
         let FramePacket {
             #[cfg(target_arch = "wasm32")]
-                portable_dynamic: _portable_dynamic,
+                portable_dynamic,
             #[cfg(target_arch = "wasm32")]
                 portable_blend: _portable_blend,
             #[cfg(target_arch = "wasm32")]
@@ -11785,6 +11815,27 @@ impl Backend {
             );
         }
 
+        #[cfg(target_arch = "wasm32")]
+        let portable_terrain = (|| {
+            use crate::textures::portable::Error;
+            let dynamic = portable_dynamic.as_ref().ok_or(Error::MissingFrame)?
+                .as_ref().map_err(Clone::clone)?;
+            terrain_snapshot_frame(index, dynamic.frame, index)?;
+            let locations = terrain_material_locations.as_ref().map_err(Clone::clone)?;
+            let limits = self.device.limits();
+            let textures = limits.max_sampled_textures_per_shader_stage.saturating_sub(29);
+            let samplers = limits.max_samplers_per_shader_stage.saturating_sub(3);
+            let mut make = |plan| portable_terrain_submission(
+                &self.device, &self.frame_layout, &self.records_layout, dynamic, index,
+                plan, &mut self.terrain_pipeline_cache, 0, 0, locations, textures, samplers,
+                self.targets.depth_msaa.is_some(), self.targets.gbuf.is_some(), lists.gpu.is_some(),
+            );
+            Ok::<_, Error>((make(&dynamic.terrain_pbr)?, make(&dynamic.terrain_mask)?))
+        })();
+        #[cfg(target_arch = "wasm32")]
+        if let Err(error) = &portable_terrain {
+            log::warn!("portable terrain unavailable for frame {index}: {error:?}");
+        }
         let bind_mesh = |pass: &mut wgpu::RenderPass, frame_bg: &wgpu::BindGroup| {
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_bind_group(1, &self.records_bind_group, &[]);
@@ -13178,8 +13229,18 @@ impl Backend {
             }
             pass_mark(&mut pass, MARK_SKY_END);
             draw(&mut pass, &self.pipelines.terrain, rg.terrain);
-            draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_pbr);
-            draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_mask);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_pbr);
+                draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_mask);
+            }
+            #[cfg(target_arch = "wasm32")]
+            if let Ok((terrain, masked)) = &portable_terrain {
+                if let Err(error) = terrain.encode(index, &mut pass).and_then(|()| masked.encode(index, &mut pass)) {
+                    log::warn!("portable terrain submission failed for frame {index}: {error:?}");
+                }
+                bind_mesh(&mut pass, &self.groups.a);
+            }
             pass_mark(&mut pass, MARK_TERRAIN_END);
             #[cfg(not(target_arch = "wasm32"))]
             let scene_pipes = [
