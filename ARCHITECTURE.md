@@ -18,6 +18,16 @@ The retained draw encoder is not presented until frame globals and the other
 required scene passes and submission are connected; preparation currently
 returns a readiness error without consuming the packet's journal.
 
+`demo_plaza_data.rs` shares the existing synthetic demo plaza's floor identity
+and pillar/light placements with the browser. The desktop still constructs its
+original object updates, including ownership flags and light parameters; this
+is placement data only, not a complete browser scene or avatar implementation.
+
+The desktop offline demo and `aurora-browser::demo_terrain` share the pure
+`demo_terrain_data.rs` height and patch generator. The desktop selects its
+existing altitude, slope and sea options; browser callers supply options
+explicitly. This exposes terrain inputs only, not a complete browser scene.
+
 `aurora-render/src/frame_producer.rs` shares native scene mirror flushing,
 upload collection and journal/draw-list handoff independently of the surface.
 The portable renderer owns a same-device producer capable of constructing a

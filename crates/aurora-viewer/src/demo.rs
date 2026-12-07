@@ -12,6 +12,11 @@ use glam::{Quat, Vec3};
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[path = "demo_terrain_data.rs"]
+mod terrain_data;
+#[path = "demo_plaza_data.rs"]
+mod plaza_data;
+
 #[path = "demo_anti_spam.rs"]
 pub mod anti_spam;
 #[path = "demo_beacons.rs"]
@@ -432,7 +437,7 @@ pub fn floor_at(x: f32, y: f32) -> f32 {
     if let Some(floor) = neon_room::floor_under(x, y) {
         return floor;
     }
-    let (cx, cy) = (140.0, 130.0);
+    let (cx, cy) = plaza_data::CENTER;
     let terrain = height(x, y);
     if (x - cx).hypot(y - cy) <= 12.0 {
         terrain.max(height(cx, cy) + 0.35)
@@ -487,33 +492,15 @@ pub fn agent_jitter_offset(frame: u64, mm: f32) -> Vec3 {
 }
 
 fn height(x: f32, y: f32) -> f32 {
-    let hill = 14.0 * (-((x - 190.0).powi(2) + (y - 170.0).powi(2)) / 2500.0).exp();
-    let dune = 2.5 * (x / 23.0).sin() * (y / 31.0).cos();
-    // a beach and a lagoon to the west (water at 20 m)
-    let shore = ((x - 75.0) / 9.0).clamp(-6.0, 9.0);
-    static TERRAIN_SLOPES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let slopes = *TERRAIN_SLOPES.get_or_init(|| std::env::var("AURORA_DEMO_REGION").is_ok_and(|v| v.split(':').any(|p| p == "pbr-slopes")));
-    let relief = if slopes {
-        7.0 * (-((x - 123.0).powi(2) / 9.0 + (y - 49.0).powi(2) / 25.0)).exp()
-            - 2.0 * (-((x - 128.0).powi(2) + (y - 46.0).powi(2)) / 8.0).exp()
-    } else {
-        0.0
-    };
-    21.5 + shore + hill + dune + relief + sea_island(x, y) + altitude()
+    terrain_data::height(x, y, terrain_options())
 }
 
-/// The water demo's sea modes (`AURORA_DEMO_WATER=…sea…`): a small island
-/// in the lagoon, its top 2 m above the water on a sloping shelf, for the
-/// swell refracting round it and its shadow.
-fn sea_island(x: f32, y: f32) -> f32 {
+fn terrain_options() -> terrain_data::TerrainOptions {
+    static TERRAIN_SLOPES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let slopes = *TERRAIN_SLOPES.get_or_init(|| std::env::var("AURORA_DEMO_REGION").is_ok_and(|v| v.split(':').any(|p| p == "pbr-slopes")));
     static SEA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*SEA.get_or_init(|| water::mode().is_some_and(|m| m.contains("sea"))) {
-        return 0.0;
-    }
-    let r2 = (x - 26.0).powi(2) + (y - 152.0).powi(2);
-    // and an inland lake, about 90 m across, in a hollow of the dunes
-    let lake2 = (x - 150.0).powi(2) / 1.6 + (y - 80.0).powi(2);
-    7.5 * (-r2 / 220.0).exp() - 14.0 * (-lake2 / 1400.0).exp()
+    let sea = *SEA.get_or_init(|| water::mode().is_some_and(|m| m.contains("sea")));
+    terrain_data::TerrainOptions { altitude: altitude(), slopes, sea }
 }
 
 /// `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]`: the panes (from
@@ -5185,31 +5172,23 @@ pub fn events() -> Vec<NetEvent> {
     }
     // terrain
     let mut patches = Vec::new();
+    let options = terrain_options();
     for py in 0..16u32 {
         for px in 0..16u32 {
-            let mut h = Vec::with_capacity(256);
-            for j in 0..16 {
-                for i in 0..16 {
-                    h.push(height((px * 16 + i) as f32, (py * 16 + j) as f32));
-                }
+            if let Some(heights) = terrain_data::patch(px, py, options) {
+                patches.push(TerrainPatch { x: px, y: py, size: 16, heights });
             }
-            patches.push(TerrainPatch {
-                x: px,
-                y: py,
-                size: 16,
-                heights: h,
-            });
         }
     }
     ev.push(NetEvent::Terrain { handle: HANDLE, patches });
 
     // prims
     let g = |x: f32, y: f32| height(x, y);
-    let violet = [0.545, 0.361, 0.965, 1.0];
-    let indigo = [0.31, 0.275, 0.898, 1.0];
-    let teal = [0.369, 0.918, 0.831, 1.0];
+    let violet = plaza_data::VIOLET;
+    let indigo = plaza_data::INDIGO;
+    let teal = plaza_data::TEAL;
     let ink = [0.91, 0.93, 0.98, 1.0];
-    let navy = [0.12, 0.13, 0.22, 1.0];
+    let navy = plaza_data::FLOOR_COLOR;
     let boxp = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
     let cyl = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 0);
     let sphere = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0);
@@ -5217,32 +5196,31 @@ pub fn events() -> Vec<NetEvent> {
     let tube = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 30000, 0);
     let cutbox = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 20000, 12500);
     let mut objs = Vec::new();
-    let mut id = 100;
+    let mut id = plaza_data::FLOOR_ID;
     let mut add = |o: ObjectUpdate| {
         objs.push(o);
     };
     // plaza
-    let (cx, cy) = (140.0, 130.0);
+    let (cx, cy) = plaza_data::CENTER;
     add(prim(
         id,
         Vec3::new(cx, cy, g(cx, cy) + 0.1),
         Quat::IDENTITY,
-        Vec3::new(24.0, 24.0, 0.5),
+        Vec3::from_array(plaza_data::FLOOR_SIZE),
         cyl,
         te(navy, 2, false, 0.0),
         ExtraParams::default(),
         "",
     ));
     id += 1;
-    for k in 0..8 {
-        let a = k as f32 / 8.0 * std::f32::consts::TAU;
-        let (x, y) = (cx + a.cos() * 10.0, cy + a.sin() * 10.0);
-        let c = if k % 2 == 0 { violet } else { indigo };
+    for pillar in plaza_data::pillars() {
+        let (x, y) = (pillar.x, pillar.y);
+        let c = if pillar.violet { violet } else { indigo };
         add(prim(
-            id,
+            pillar.column_id,
             Vec3::new(x, y, g(cx, cy) + 3.0),
             Quat::IDENTITY,
-            Vec3::new(0.6, 0.6, 5.5),
+            Vec3::from_array(plaza_data::COLUMN_SIZE),
             cyl,
             te(c, 1, false, 0.0),
             ExtraParams::default(),
@@ -5250,10 +5228,10 @@ pub fn events() -> Vec<NetEvent> {
         ));
         id += 1;
         add(prim(
-            id,
+            pillar.light_id,
             Vec3::new(x, y, g(cx, cy) + 6.0),
             Quat::IDENTITY,
-            Vec3::new(0.9, 0.9, 0.9),
+            Vec3::from_array(plaza_data::LIGHT_SIZE),
             sphere,
             te(teal, 0, true, 0.6),
             ExtraParams {
@@ -6975,24 +6953,19 @@ pub fn events() -> Vec<NetEvent> {
     }
     // our avatar + a second one
     let mut avatars = Vec::new();
-    for (k, (pos, first, last)) in [
-        (Vec3::new(132.0, 126.0, 0.0), "Aurora", "Demo"),
-        (
-            Vec3::new(136.0, 128.5, 0.0),
-            aurora_i18n::tr!("demo-wolf"),
-            aurora_i18n::tr!("demo-purple"),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (k, input) in plaza_data::AVATARS.into_iter().enumerate() {
+        let (first, last) = if k == 0 {
+            ("Aurora", "Demo")
+        } else {
+            (aurora_i18n::tr!("demo-wolf"), aurora_i18n::tr!("demo-purple"))
+        };
         // standing on the plaza (top at plaza center height + 0.35)
-        let z = height(140.0, 130.0) + 0.35 + 0.84; // object center: half the default body height (1.69 m)
+        let z = height(140.0, 130.0) + input.floor_height + input.center_above_floor;
         let mut o = prim(
-            9000 + k as u32,
-            Vec3::new(pos.x, pos.y, z),
-            Quat::from_rotation_z(if k == 0 { 0.3 } else { 3.4 }),
-            Vec3::new(0.45, 0.6, 1.9),
+            input.local_id,
+            Vec3::new(input.position[0], input.position[1], z),
+            Quat::from_rotation_z(input.yaw),
+            Vec3::from_array(input.scale),
             boxp,
             te(ink, 0, false, 0.0),
             ExtraParams::default(),
