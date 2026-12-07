@@ -1,5 +1,5 @@
 //! Portable construction of the existing final post pass. This does not make
-//! the scene ready: callers still need targets, bind groups and submission.
+//! the scene ready: callers still need to wire scene rendering and submission.
 
 const SOURCE: &str = include_str!("shaders/post.wgsl");
 
@@ -8,6 +8,113 @@ pub(crate) struct PortablePost {
     pub(crate) scene_layout: wgpu::BindGroupLayout,
     pub(crate) bloom_layout: wgpu::BindGroupLayout,
     pub(crate) pipeline: wgpu::RenderPipeline,
+}
+
+/// Single-sample HDR scene and its post bindings. The black auxiliary texture
+/// is a placeholder for disabled glow and bloom, not an implementation of them.
+#[allow(dead_code)]
+pub(crate) struct PortablePostTargets {
+    pub(crate) scene: wgpu::Texture,
+    pub(crate) scene_view: wgpu::TextureView,
+    _black: wgpu::Texture,
+    pub(crate) scene_group: wgpu::BindGroup,
+    pub(crate) bloom_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+}
+
+fn check_size(width: u32, height: u32, max: u32) -> Result<(), String> {
+    if width == 0 || height == 0 || width > max || height > max {
+        return Err(format!("invalid portable post target size {width}x{height} (limit {max})"));
+    }
+    Ok(())
+}
+
+impl PortablePost {
+    /// Create a complete replacement before installing it: a failed resize
+    /// leaves the previous texture and both matching groups intact.
+    #[allow(dead_code)]
+    pub(crate) async fn targets(
+        &self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        sampler: &wgpu::Sampler,
+        uniform: &wgpu::Buffer,
+    ) -> Result<PortablePostTargets, String> {
+        check_size(width, height, device.limits().max_texture_dimension_2d)?;
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let make_texture = |label, width, height| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let scene = make_texture("portable post HDR", width, height);
+        let scene_view = scene.create_view(&Default::default());
+        let black = make_texture("portable post disabled effects", 1, 1);
+        let black_view = black.create_view(&Default::default());
+        let scene_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("portable post scene"),
+            layout: &self.scene_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&black_view) },
+            ],
+        });
+        let bloom_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("portable post disabled bloom"),
+            layout: &self.bloom_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&black_view) }],
+        });
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(error.to_string());
+        }
+        Ok(PortablePostTargets { scene, scene_view, _black: black, scene_group, bloom_group, width, height })
+    }
+}
+
+impl PortablePostTargets {
+    #[allow(dead_code)]
+    pub(crate) async fn resize(
+        &mut self,
+        post: &PortablePost,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        sampler: &wgpu::Sampler,
+        uniform: &wgpu::Buffer,
+    ) -> Result<(), String> {
+        // Rebuild even at the same size: the sampler or uniform may differ.
+        *self = post.targets(device, width, height, sampler, uniform).await?;
+        Ok(())
+    }
+}
+
+/// Construct the pipeline and its first complete set of targets together.
+#[allow(dead_code)]
+pub(crate) async fn create_with_targets(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+    sampler: &wgpu::Sampler,
+    uniform: &wgpu::Buffer,
+) -> Result<(PortablePost, PortablePostTargets), String> {
+    let post = create(device, format).await?;
+    let targets = post.targets(device, width, height, sampler, uniform).await?;
+    Ok((post, targets))
 }
 
 fn texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -107,6 +214,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn target_size_rejects_zero_and_device_overflow() {
+        assert!(check_size(1, 4096, 4096).is_ok());
+        assert!(check_size(0, 1, 4096).is_err());
+        assert!(check_size(1, 0, 4096).is_err());
+        assert!(check_size(4097, 1, 4096).is_err());
+    }
+
+    #[test]
     fn post_shader_is_portable_and_has_expected_resources() {
         let module = naga::front::wgsl::parse_str(SOURCE).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
@@ -131,7 +246,20 @@ mod tests {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter");
         let (device, _) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        assert!(pollster::block_on(create(&device, wgpu::TextureFormat::Bgra8Unorm)).is_ok());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 96,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let (post, mut targets) = pollster::block_on(create_with_targets(
+            &device, wgpu::TextureFormat::Bgra8Unorm, 8, 8, &sampler, &uniform,
+        ))
+        .expect("post pipeline and targets");
+        assert!(pollster::block_on(targets.resize(&post, &device, 16, 8, &sampler, &uniform)).is_ok());
+        assert!(pollster::block_on(targets.resize(&post, &device, 0, 8, &sampler, &uniform)).is_err());
+        assert_eq!((targets.width, targets.height), (16, 8));
         assert!(pollster::block_on(create(&device, wgpu::TextureFormat::Depth32Float)).is_err());
     }
 }
