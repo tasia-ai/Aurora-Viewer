@@ -75,10 +75,11 @@ struct Frame {
     sky_zenith: [f32; 4],
 }
 
-fn camera_frame(view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3) -> Result<Frame, String> {
+fn camera_frame(view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3, sun: glam::Vec3) -> Result<Frame, String> {
     let vp = projection * view;
     let relative = vp * glam::Mat4::from_translation(eye);
-    if !eye.is_finite() || !vp.is_finite() || !relative.is_finite() || vp.determinant().abs() < 1.0e-20 {
+    if !eye.is_finite() || !sun.is_finite() || sun.length_squared() < 1.0e-12
+        || !vp.is_finite() || !relative.is_finite() || vp.determinant().abs() < 1.0e-20 {
         return Err("invalid offline camera transform".into());
     }
     let inverse = vp.inverse();
@@ -93,8 +94,8 @@ fn camera_frame(view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3) -> Re
         inv_view_proj_rot: inverse_relative.to_cols_array_2d(),
         eye: eye.extend(1.0).to_array(),
         camera_pos: eye.extend(1.0).to_array(),
-        // Fixed preview lighting, not the viewer's environment.
-        sun_dir: [0.0, 0.0, 1.0, 0.0],
+        // Colours remain preview approximations until EEP derivation is shared.
+        sun_dir: sun.normalize().extend(0.0).to_array(),
         sun_color: [0.5, 0.5, 0.5, 0.0],
         sky_zenith: [0.5, 0.5, 0.5, 0.0],
     })
@@ -251,9 +252,9 @@ impl OfflineOpaque {
 
     pub(crate) async fn upload_camera(
         &self, device: &wgpu::Device, queue: &wgpu::Queue,
-        view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3,
+        view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3, sun: glam::Vec3,
     ) -> Result<(), String> {
-        let frame = camera_frame(view, projection, eye)?;
+        let frame = camera_frame(view, projection, eye, sun)?;
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -283,7 +284,7 @@ mod tests {
         let eye = glam::Vec3::new(132.0, 126.0, 26.0);
         let view = glam::camera::rh::view::look_to_mat4(eye, glam::Vec3::X, glam::Vec3::Z);
         let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
-        pollster::block_on(resources.upload_camera(&device, &queue, view, projection, eye))
+        pollster::block_on(resources.upload_camera(&device, &queue, view, projection, eye, glam::Vec3::Z))
             .expect("compact camera upload");
         let _material = pollster::block_on(resources.plaza_material(&device, &queue))
             .expect("built-in plaza material upload and bind group");
@@ -323,12 +324,16 @@ mod tests {
         let eye = glam::Vec3::new(132.0, 126.0, 26.0);
         let view = glam::camera::rh::view::look_to_mat4(eye, glam::Vec3::X, glam::Vec3::Z);
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
-        let frame = camera_frame(view, proj, eye).unwrap();
+        let sun = glam::Vec3::new(0.55, 0.35, 0.6);
+        let frame = camera_frame(view, proj, eye, sun).unwrap();
+        assert_eq!(frame.sun_dir, sun.normalize().extend(0.0).to_array());
         let p = eye + glam::Vec3::new(5.0, 1.0, 2.0);
         let a = proj * view * p.extend(1.0);
         let b = glam::Mat4::from_cols_array_2d(&frame.eye_view_proj) * (p - eye).extend(1.0);
         assert!((a - b).length() < 0.0001);
-        assert!(camera_frame(view, glam::Mat4::ZERO, eye).is_err());
-        assert!(camera_frame(view, proj, glam::Vec3::splat(f32::NAN)).is_err());
+        assert!(camera_frame(view, glam::Mat4::ZERO, eye, sun).is_err());
+        assert!(camera_frame(view, proj, glam::Vec3::splat(f32::NAN), sun).is_err());
+        assert!(camera_frame(view, proj, eye, glam::Vec3::ZERO).is_err());
+        assert!(camera_frame(view, proj, eye, glam::Vec3::splat(f32::NAN)).is_err());
     }
 }

@@ -72,7 +72,7 @@ fn projection_diagnostic(geometry: &crate::plaza_geometry::Geometry, width: u32,
 
 async fn upload_camera(renderer: &mut aurora_render::PortableRenderer<'_>, width: u32, height: u32) -> Result<(), String> {
     let (eye, view, projection) = camera(width, height);
-    renderer.upload_offline_camera(view, projection, eye).await
+    renderer.upload_offline_camera(view, projection, eye, crate::demo_lighting::sun_direction()).await
 }
 
 fn resize(runtime: Rc<RefCell<Runtime>>, width: u32, height: u32) {
