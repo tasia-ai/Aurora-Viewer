@@ -285,6 +285,18 @@ pub enum Source {
     Legacy,
 }
 
+impl Source {
+    fn transition_kind(self) -> super::env::eep_transition_shared::SourceKind {
+        use super::env::eep_transition_shared::SourceKind;
+        match self {
+            Self::Edit => SourceKind::Edit,
+            Self::Local(_) | Self::Photo(_) => SourceKind::Manual,
+            Self::Push(_) => SourceKind::Push,
+            Self::Parcel(_) | Self::Region(_) | Self::BuiltIn | Self::Legacy => SourceKind::Shared,
+        }
+    }
+}
+
 /// What the frame needs from the world to pick the environment.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameInput {
@@ -1477,32 +1489,19 @@ impl EnvSelector {
             // a live one at once: Aurora fades both, identical with the
             // default 0 s); going back to the shared environment fades over
             // TRANSITION_DEFAULT (setSelectedEnvironment's default).
-            let duration = if closing {
-                // the photo window closed (`close_photo`); otherwise a local
-                // environment beneath would come back as a manual change
-                TRANSITION_DEFAULT
-            } else if prev.source == source {
-                TRANSITION_ALTITUDE
-            } else if source == Source::Edit {
-                // an editor shows its settings at once (TRANSITION_INSTANT)
-                0.0
-            } else if prev.source == Source::Edit {
-                // onClose: setSelectedEnvironment(ENV_LOCAL), default transition
-                TRANSITION_DEFAULT
-            } else if matches!(source, Source::Local(_) | Source::Photo(_)) {
-                // (the photo's choices are manual changes too)
-                if std::mem::take(&mut self.instant_next) {
-                    0.0
-                } else {
-                    self.manual_transition
-                }
-            } else if matches!(prev.source, Source::Local(_) | Source::Photo(_)) {
-                TRANSITION_DEFAULT
-            } else if matches!(source, Source::Push(_)) || matches!(prev.source, Source::Push(_)) {
-                self.push.transition()
-            } else {
-                self.next_fade
-            };
+            let (duration, consume_instant) = super::env::eep_transition_shared::transition_duration(
+                prev.source.transition_kind(),
+                source.transition_kind(),
+                prev.source == source,
+                closing,
+                self.instant_next,
+                self.manual_transition,
+                self.push.transition(),
+                self.next_fade,
+            );
+            if consume_instant {
+                self.instant_next = false;
+            }
             log::info!(
                 "environment: {:?} track {} -> {source:?} track {track} ({duration} s crossfade)",
                 prev.source,
@@ -1518,7 +1517,7 @@ impl EnvSelector {
         let photo_sky = sky;
         let (sky, water) = match self.fade {
             Some(f) => {
-                let t = ((input.now - f.start) as f32 / f.duration).clamp(0.0, 1.0);
+                let t = super::env::eep_transition_shared::fade_progress(input.now, f.start, f.duration);
                 if t >= 1.0 {
                     self.fade = None;
                     (sky, water)

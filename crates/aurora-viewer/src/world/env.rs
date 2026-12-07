@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 #[path = "../eep_lighting_shared.rs"]
 pub(super) mod eep_lighting_shared;
+#[path = "../eep_transition_shared.rs"]
+pub(super) mod eep_transition_shared;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Environment {

@@ -1,4 +1,7 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser EEP transition extraction: shared duration precedence, one-shot
+  instant consumption and fade progress with the native selector. Browser slot
+  selection and blending remain to be connected; builds and tests were not run.
 - 🔧 Browser terrain fail-closed: the offline presentation now reports missing terrain geometry or the unconnected composition ramp and per-fragment EEP lighting before acquiring a surface. The actual terrain pipeline and indexed draw are still missing; the preview cannot start until these inputs are wired. A readiness test was added but not run.
 - 🔧 Browser EEP lighting: extracted the desktop cloud-adjusted ambient calculation and its actual default EEP inputs for reuse without changing native behaviour. Other EEP inputs, per-fragment atmospheric lighting, terrain pipeline and draw remain unconnected; no local build or visual validation was run.
 - 🔧 Browser offline terrain lighting: `portable_terrain.wgsl` supplies the desktop flat-palette weights and classic/linear sun-and-ambient calculation with explicit ramp and per-fragment lighting inputs. It is not connected to a terrain draw; atmosphere, shadows, AO, indirect light, haze, water and fog remain required for parity. Shader validation tests are added but have not been run while another compile is in progress.

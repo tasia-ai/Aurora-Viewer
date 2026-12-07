@@ -1,5 +1,9 @@
 # Aurora Viewer architecture
 
+`eep_transition_shared.rs` shares native EEP crossfade duration decisions and
+progress calculation with the browser; source selection and frame blending
+remain in the native selector.
+
 `aurora-browser::eep` compiles the desktop `world/eep.rs` directly, sharing
 EEP frame defaults, LLSD decoding, day tracks and interpolation without a
 second sky implementation. Environment slot selection and overrides remain

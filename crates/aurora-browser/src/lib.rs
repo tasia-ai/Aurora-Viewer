@@ -16,6 +16,8 @@ pub mod demo_lighting;
 /// EEP ambient calculation shared with the desktop environment.
 #[path = "../../aurora-viewer/src/eep_lighting_shared.rs"]
 pub mod eep_lighting_shared;
+#[path = "../../aurora-viewer/src/eep_transition_shared.rs"]
+pub mod eep_transition_shared;
 
 // Preserve the native EEP module's existing parent path without duplicating
 // its frame defaults, interpolation, asset decoding or day-track selection.
