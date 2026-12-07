@@ -1113,7 +1113,7 @@ pub struct Plan {
     pub layers: Vec<[u32; 4]>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     RecordOutOfRange(u32),
     SlotOutOfRange(u32),

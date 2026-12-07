@@ -2549,6 +2549,15 @@ fn terrain_snapshot_frame(frame: u64, dynamic: u64, materials: u64) -> Result<()
     Ok(())
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn terrain_frame_result<T>(stats: &mut RenderStats, result: Result<T, crate::textures::portable::Error>) -> Result<T, crate::textures::portable::Error> {
+    if let Err(error) = &result {
+        stats.portable_terrain_error = Some(*error);
+        stats.presented = false;
+    }
+    result
+}
+
 // A cache belongs to one device. Its owner advances each generation whenever
 // the corresponding external layouts or target configuration are replaced.
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -2697,6 +2706,20 @@ fn portable_terrain_submission(
 
 #[cfg(test)]
 mod portable_opaque_tests {
+    #[test]
+    fn terrain_failure_is_reported_without_presenting() {
+        use crate::textures::portable::Error;
+        for error in [Error::MissingFrame, Error::InvalidFrame, Error::InvalidPlan, Error::InvalidDraw] {
+            let mut stats = crate::RenderStats { presented: true, ..Default::default() };
+            assert_eq!(super::terrain_frame_result::<()>(&mut stats, Err(error)), Err(error));
+            assert_eq!(stats.portable_terrain_error, Some(error));
+            assert!(!stats.presented);
+        }
+        let mut stats = crate::RenderStats::default();
+        assert_eq!(super::terrain_frame_result(&mut stats, Ok(42)), Ok(42));
+        assert_eq!(stats.portable_terrain_error, None);
+    }
+
     #[test]
     fn opaque_pass_rejects_incompatible_targets() {
         assert!(super::portable_opaque_supported(false, false, false));
@@ -11838,9 +11861,14 @@ impl Backend {
             Ok::<_, Error>((make(&dynamic.terrain_classic)?, make(&dynamic.terrain_pbr)?, make(&dynamic.terrain_mask)?))
         })();
         #[cfg(target_arch = "wasm32")]
-        if let Err(error) = &portable_terrain {
-            log::warn!("portable terrain unavailable for frame {index}: {error:?}");
-        }
+        let portable_terrain = match terrain_frame_result(&mut stats, portable_terrain) {
+            Ok(terrain) => terrain,
+            Err(error) => {
+                log::error!("portable terrain preparation failed for frame {index}: {error:?}");
+                let spent = Spent { writes, lists: draw_lists };
+                return self.skip(index, stats, upload_cmds, frame_uploads, spent);
+            }
+        };
         let bind_mesh = |pass: &mut wgpu::RenderPass, frame_bg: &wgpu::BindGroup| {
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_bind_group(1, &self.records_bind_group, &[]);
@@ -13240,9 +13268,14 @@ impl Backend {
                 draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_mask);
             }
             #[cfg(target_arch = "wasm32")]
-            if let Ok((classic, terrain, masked)) = &portable_terrain {
-                if let Err(error) = classic.encode(index, &mut pass).and_then(|()| terrain.encode(index, &mut pass)).and_then(|()| masked.encode(index, &mut pass)) {
-                    log::warn!("portable terrain submission failed for frame {index}: {error:?}");
+            {
+                let (classic, terrain, masked) = &portable_terrain;
+                if let Err(error) = terrain_frame_result(&mut stats, classic.encode(index, &mut pass).and_then(|()| terrain.encode(index, &mut pass)).and_then(|()| masked.encode(index, &mut pass))) {
+                    log::error!("portable terrain submission failed for frame {index}: {error:?}");
+                    drop(pass);
+                    drop(encoder);
+                    let spent = Spent { writes, lists: draw_lists };
+                    return self.skip(index, stats, upload_cmds, frame_uploads, spent);
                 }
                 bind_mesh(&mut pass, &self.groups.a);
             }
