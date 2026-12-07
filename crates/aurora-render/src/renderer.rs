@@ -25,6 +25,7 @@ use crate::gpu_cull::{
     BIN_PROBE, BIN_PROBE_SHADOW, BIN_REFL_MIRROR, BIN_REFL_WATER, BIN_SHADOW, BIN_SHADOW_ALPHA, BIN_SPOT, BIN_WATER_EXCLUSION, COUNT_PRE1,
     COUNT_PRE2, CullFrame, GpuCull, MAIN_BINS, REGION_PRE1, REGION_PRE2, SPOT_SHADOWS, frame_flags,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::Helpers;
 use crate::light_tiles::{self, LightCulling, LightSets};
 use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState};
@@ -948,6 +949,7 @@ fn fsr_blend_motion() -> bool {
 const SLOW_WRITES_MS: f32 = 4.0;
 
 /// Work of the helper threads (`Backend::finishers`).
+#[cfg(not(target_arch = "wasm32"))]
 fn finish_encoder(encoder: wgpu::CommandEncoder) -> wgpu::CommandBuffer {
     encoder.finish()
 }
@@ -2339,6 +2341,7 @@ pub(crate) struct Backend {
     particle_backoff: crate::gpu_alloc::Backoff,
     timer: Option<GpuTimer>,
     /// Two threads that finish command encoders beside this one.
+    #[cfg(not(target_arch = "wasm32"))]
     finishers: Helpers<wgpu::CommandEncoder, wgpu::CommandBuffer>,
     msaa_samples: u32,
     /// The scene's pipelines were compiled with the soft shadows' path
@@ -5929,6 +5932,7 @@ impl Backend {
             particle_buffer,
             particle_backoff: crate::gpu_alloc::Backoff::default(),
             timer,
+            #[cfg(not(target_arch = "wasm32"))]
             finishers: Helpers::new(2, "aurora-render-finish", finish_encoder),
             msaa_samples,
             pipeline_build: None,
@@ -13329,8 +13333,8 @@ impl Backend {
         }
 
         prof.mark("impostors");
-        // the frame is recorded into three encoders finished in parallel
-        // below (wgpu replays and tracks every command in finish())
+        // The frame is recorded into three encoders and submitted in order.
+        // Native finishes them in parallel; the browser finishes them inline.
         let enc_pre = std::mem::replace(
             &mut encoder,
             self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -15659,7 +15663,10 @@ impl Backend {
         // for that helper to wake up, for the few commands of the last
         // encoder (finish 0.56 -> 0.51 ms, 1.9 -> 1.6 ms in the longest
         // frame of a second)
+        #[cfg(not(target_arch = "wasm32"))]
         let (pre, post, scene) = self.finishers.pair(enc_pre, encoder, move || enc_scene.finish());
+        #[cfg(target_arch = "wasm32")]
+        let (pre, post, scene) = (Some(enc_pre.finish()), Some(encoder.finish()), enc_scene.finish());
         match (pre, post) {
             (Some(pre), Some(post)) => extra_cmds.extend([pre, scene, post]),
             _ => {
