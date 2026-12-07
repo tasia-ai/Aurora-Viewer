@@ -7,6 +7,61 @@ use crate::portable_post::{self, PortablePost, PortablePostTargets};
 
 const OFFLINE_REVERSE_DEPTH_CLEAR: f32 = 0.0;
 
+/// Bounded diagnostic categories; driver messages never leave the renderer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagnosticMapError {
+    ValidationCopy,
+    ValidationRenderPass,
+    ValidationPipeline,
+    ValidationBindGroup,
+    ValidationBuffer,
+    ValidationTexture,
+    ValidationOther,
+    OutOfMemory,
+    MapFailed,
+    MappedRangeUnavailable,
+}
+
+impl DiagnosticMapError {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ValidationCopy => "map:validation-copy",
+            Self::ValidationRenderPass => "map:validation-render-pass",
+            Self::ValidationPipeline => "map:validation-pipeline",
+            Self::ValidationBindGroup => "map:validation-bind-group",
+            Self::ValidationBuffer => "map:validation-buffer",
+            Self::ValidationTexture => "map:validation-texture",
+            Self::ValidationOther => "map:validation-other",
+            Self::OutOfMemory => "map:out-of-memory",
+            Self::MapFailed => "map:failed",
+            Self::MappedRangeUnavailable => "mapped-range:unavailable",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagnosticStage { Hdr, Final }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OfflineDiagnostic {
+    Complete { width: u32, height: u32, hdr_nonzero: usize, final_nonzero: usize },
+    Failed { stage: DiagnosticStage, error: DiagnosticMapError },
+}
+
+impl OfflineDiagnostic {
+    /// Only fixed categories and synthetic pixel counts are exposed.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Complete { width, height, hdr_nonzero, final_nonzero } =>
+                format!("gpu_complete width={width} height={height} hdr_nonzero={hdr_nonzero} final_nonzero={final_nonzero}"),
+            Self::Failed { stage, error } => format!("gpu:{}-{}", match stage {
+                DiagnosticStage::Hdr => "hdr",
+                DiagnosticStage::Final => "final",
+            }, error.as_str()),
+        }
+    }
+}
+
 #[allow(dead_code)] // Kept separate from native startup until the frame graph exists.
 pub struct PortableRenderer<'window> {
     surface: wgpu::Surface<'window>,
@@ -245,7 +300,7 @@ impl<'window> PortableRenderer<'window> {
     }
 
     /// Present the explicitly limited, static offline opaque preview only.
-    pub async fn present_offline_plaza(&self, diagnose: bool) -> Result<Option<String>, String> {
+    pub async fn present_offline_plaza(&self, diagnose: bool) -> Result<Option<OfflineDiagnostic>, String> {
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("offline plaza presentation is not available in full viewer mode".into());
         };
@@ -354,10 +409,17 @@ impl<'window> PortableRenderer<'window> {
         }
         self.queue.present(target);
         let result = if let Some((hdr, final_color, _final_texture, width, height)) = readbacks {
-            let hdr_bytes = diagnostic_map(&self.device, &hdr).await.map_err(|e| format!("gpu:hdr-{e}"))?;
-            let final_bytes = diagnostic_map(&self.device, &final_color).await.map_err(|e| format!("gpu:final-{e}"))?;
-            Some(format!("gpu_complete width={width} height={height} hdr_nonzero={} final_nonzero={}",
-                diagnostic_count(&hdr_bytes, width, height, 8), diagnostic_count(&final_bytes, width, height, 4)))
+            match diagnostic_map(&self.device, &hdr).await {
+                Err(error) => Some(OfflineDiagnostic::Failed { stage: DiagnosticStage::Hdr, error }),
+                Ok(hdr_bytes) => match diagnostic_map(&self.device, &final_color).await {
+                    Err(error) => Some(OfflineDiagnostic::Failed { stage: DiagnosticStage::Final, error }),
+                    Ok(final_bytes) => Some(OfflineDiagnostic::Complete {
+                        width, height,
+                        hdr_nonzero: diagnostic_count(&hdr_bytes, width, height, 8),
+                        final_nonzero: diagnostic_count(&final_bytes, width, height, 4),
+                    }),
+                },
+            }
         } else { None };
         Ok(result)
     }
@@ -423,7 +485,7 @@ fn diagnostic_copy(encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, 
     );
 }
 
-async fn diagnostic_map(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>, String> {
+async fn diagnostic_map(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>, DiagnosticMapError> {
     use std::sync::{Arc, Mutex};
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -441,16 +503,36 @@ async fn diagnostic_map(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<
         match state.0 { Some(ok) => std::task::Poll::Ready(ok), None => { state.1 = Some(cx.waker().clone()); std::task::Poll::Pending } }
     }).await;
     if let Some(error) = invalid {
-        return Err(format!("map:{}", diagnostic_validation_class(&error.to_string())));
+        if success { buffer.unmap(); }
+        return Err(diagnostic_map_validation(&error.to_string()));
     }
-    if out_of_memory.is_some() { return Err("map:out-of-memory".into()); }
-    if !success { return Err("map:failed".into()); }
-    let bytes = buffer.slice(..).get_mapped_range()
-        .map_err(|_| "mapped-range:unavailable".to_string())?.to_vec();
+    if out_of_memory.is_some() {
+        if success { buffer.unmap(); }
+        return Err(DiagnosticMapError::OutOfMemory);
+    }
+    if !success { return Err(DiagnosticMapError::MapFailed); }
+    let bytes = match buffer.slice(..).get_mapped_range() {
+        Ok(range) => range.to_vec(),
+        Err(_) => {
+            buffer.unmap();
+            return Err(DiagnosticMapError::MappedRangeUnavailable);
+        }
+    };
     buffer.unmap();
     Ok(bytes)
 }
 
+fn diagnostic_map_validation(message: &str) -> DiagnosticMapError {
+    match diagnostic_validation_class(message) {
+        "validation-copy" => DiagnosticMapError::ValidationCopy,
+        "validation-render-pass" => DiagnosticMapError::ValidationRenderPass,
+        "validation-pipeline" => DiagnosticMapError::ValidationPipeline,
+        "validation-bind-group" => DiagnosticMapError::ValidationBindGroup,
+        "validation-buffer" => DiagnosticMapError::ValidationBuffer,
+        "validation-texture" => DiagnosticMapError::ValidationTexture,
+        _ => DiagnosticMapError::ValidationOther,
+    }
+}
 // RGB nonzero samples, ignoring alpha, row padding and the sign bit of HDR zero.
 fn diagnostic_count(bytes: &[u8], width: u32, height: u32, stride: usize) -> usize {
     (0..height as usize).flat_map(|y| (0..width as usize).map(move |x| y * 256 + x * stride))
@@ -797,6 +879,33 @@ async fn configure(
 #[cfg(test)]
 mod tests {
     use super::{check_frame_texture_limit, draw_sidedness, finish_scene_allocation, install_after_configure, scene_entries};
+
+    #[test]
+    fn diagnostic_map_categories_are_bounded_for_both_stages() {
+        use super::{diagnostic_map_validation, DiagnosticMapError as E, DiagnosticStage as S, OfflineDiagnostic as D};
+        for (message, class) in [
+            ("copy PRIVATE", E::ValidationCopy),
+            ("render pass PRIVATE", E::ValidationRenderPass),
+            ("pipeline PRIVATE", E::ValidationPipeline),
+            ("bind group PRIVATE", E::ValidationBindGroup),
+            ("buffer PRIVATE", E::ValidationBuffer),
+            ("texture PRIVATE", E::ValidationTexture),
+            ("PRIVATE", E::ValidationOther),
+        ] {
+            assert_eq!(diagnostic_map_validation(message), class);
+        }
+        for stage in [S::Hdr, S::Final] {
+            for error in [E::ValidationCopy, E::ValidationRenderPass, E::ValidationPipeline,
+                E::ValidationBindGroup, E::ValidationBuffer, E::ValidationTexture,
+                E::ValidationOther, E::OutOfMemory, E::MapFailed, E::MappedRangeUnavailable] {
+                let summary = D::Failed { stage, error }.summary();
+                assert!(summary.starts_with(match stage { S::Hdr => "gpu:hdr-", S::Final => "gpu:final-" }));
+                assert!(!summary.contains("PRIVATE"));
+                assert!(!summary.contains("gpu_complete"));
+            }
+        }
+        assert!(D::Complete { width: 1, height: 1, hdr_nonzero: 1, final_nonzero: 1 }.summary().starts_with("gpu_complete"));
+    }
 
     #[test]
     fn native_frame_layout_is_not_a_browser_sized_layout() {

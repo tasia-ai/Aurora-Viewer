@@ -78,7 +78,7 @@ mod portable_opaque;
 #[cfg(any(target_arch = "wasm32", test))]
 mod portable_renderer;
 #[cfg(target_arch = "wasm32")]
-pub use portable_renderer::{PlazaFace, PortableRenderer};
+pub use portable_renderer::{DiagnosticMapError, DiagnosticStage, OfflineDiagnostic, PlazaFace, PortableRenderer};
 pub mod probes;
 pub mod projector_shadows;
 mod readback;
