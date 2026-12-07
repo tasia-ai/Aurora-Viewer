@@ -703,6 +703,7 @@ pub fn scene_wgsl(environment: &str, material_locations: &[(u32, u32)]) -> Resul
         "textureSampleLevel(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, lod)",
         "env_sample_level(slot, uv, lod)",
     )?;
+    common = common.replace("tex_sampler", "material_sampler");
     let mut material = MATERIAL_WGSL.replace("\r\n", "\n");
     remove_between(&mut material, "struct MaterialSamples {", "fn portable_material_sample(")?;
     // The rez effect compares the base slot's physical location with slot 4,
