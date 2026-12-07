@@ -5202,44 +5202,49 @@ pub fn events() -> Vec<NetEvent> {
     };
     // plaza
     let (cx, cy) = plaza_data::CENTER;
+    let plaza_te = |m: plaza_data::Material| te(m.color, m.shiny, m.fullbright, m.glow);
+    let plaza_shape = |s| match s {
+        plaza_data::Shape::Cylinder => cyl,
+        plaza_data::Shape::Sphere => sphere,
+    };
     add(prim(
         id,
-        Vec3::new(cx, cy, g(cx, cy) + 0.1),
+        Vec3::new(cx, cy, g(cx, cy) + plaza_data::FLOOR_ABOVE_TERRAIN),
         Quat::IDENTITY,
         Vec3::from_array(plaza_data::FLOOR_SIZE),
-        cyl,
-        te(navy, 2, false, 0.0),
+        plaza_shape(plaza_data::FLOOR_SHAPE),
+        plaza_te(plaza_data::FLOOR_MATERIAL),
         ExtraParams::default(),
         "",
     ));
     id += 1;
     for pillar in plaza_data::pillars() {
         let (x, y) = (pillar.x, pillar.y);
-        let c = if pillar.violet { violet } else { indigo };
+        let material = if pillar.violet { plaza_data::VIOLET_COLUMN_MATERIAL } else { plaza_data::INDIGO_COLUMN_MATERIAL };
         add(prim(
             pillar.column_id,
-            Vec3::new(x, y, g(cx, cy) + 3.0),
+            Vec3::new(x, y, g(cx, cy) + plaza_data::COLUMN_ABOVE_TERRAIN),
             Quat::IDENTITY,
             Vec3::from_array(plaza_data::COLUMN_SIZE),
-            cyl,
-            te(c, 1, false, 0.0),
+            plaza_shape(plaza_data::COLUMN_SHAPE),
+            plaza_te(material),
             ExtraParams::default(),
             "",
         ));
         id += 1;
         add(prim(
             pillar.light_id,
-            Vec3::new(x, y, g(cx, cy) + 6.0),
+            Vec3::new(x, y, g(cx, cy) + plaza_data::LIGHT_ABOVE_TERRAIN),
             Quat::IDENTITY,
             Vec3::from_array(plaza_data::LIGHT_SIZE),
-            sphere,
-            te(teal, 0, true, 0.6),
+            plaza_shape(plaza_data::LIGHT_SHAPE),
+            plaza_te(plaza_data::LIGHT_MATERIAL),
             ExtraParams {
                 light: Some(LightParams {
-                    color: [0.37, 0.92, 0.83, 1.0],
-                    radius: 9.0,
-                    cutoff: 0.0,
-                    falloff: 0.75,
+                    color: plaza_data::LIGHT_COLOR,
+                    radius: plaza_data::LIGHT_RADIUS,
+                    cutoff: plaza_data::LIGHT_CUTOFF,
+                    falloff: plaza_data::LIGHT_FALLOFF,
                 }),
                 ..Default::default()
             },
@@ -6987,7 +6992,11 @@ pub fn events() -> Vec<NetEvent> {
             avatars.extend(inspect::outfit());
         }
     }
-    let start = Vec3::new(132.0, 126.0, height(140.0, 130.0) + 0.35 + 0.84);
+    let start = Vec3::new(
+        plaza_data::START_POSITION[0],
+        plaza_data::START_POSITION[1],
+        height(140.0, 130.0) + plaza_data::START_FLOOR_ABOVE_TERRAIN + plaza_data::START_CENTER_ABOVE_FLOOR,
+    );
     if market::enabled() {
         avatars.extend(market::objects(start, &height));
     }
@@ -7006,7 +7015,7 @@ pub fn events() -> Vec<NetEvent> {
         // AURORA_DEMO_NEON_ROOM: inside the room, facing its pink strip
         neon_room::start()
     } else {
-        (start, Vec3::new(0.8, 0.4, 0.0))
+        (start, Vec3::from_array(plaza_data::START_LOOK))
     };
     ev.push(NetEvent::ObjectUpdates {
         handle: HANDLE,

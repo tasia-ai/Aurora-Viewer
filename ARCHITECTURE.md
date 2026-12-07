@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The offline demo's `demo_plaza_data.rs` is shared with `aurora-browser`:
+the native plaza consumes its floor, column and light volume profiles,
+placements and material inputs, and its default movement start inputs.
+These are prim inputs, not tessellated geometry or a final camera transform.
+
 The browser's explicit offline opaque startup initializes a compact opaque
 pipeline and layouts on its own device, alongside the portable post targets.
 It creates no scene producer and presents no frame. The normal portable viewer
