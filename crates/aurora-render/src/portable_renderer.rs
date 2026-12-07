@@ -354,8 +354,8 @@ impl<'window> PortableRenderer<'window> {
         }
         self.queue.present(target);
         let result = if let Some((hdr, final_color, _final_texture, width, height)) = readbacks {
-            let hdr_bytes = diagnostic_map(&hdr).await.map_err(|e| format!("gpu:hdr-{e}"))?;
-            let final_bytes = diagnostic_map(&final_color).await.map_err(|e| format!("gpu:final-{e}"))?;
+            let hdr_bytes = diagnostic_map(&self.device, &hdr).await.map_err(|e| format!("gpu:hdr-{e}"))?;
+            let final_bytes = diagnostic_map(&self.device, &final_color).await.map_err(|e| format!("gpu:final-{e}"))?;
             Some(format!("gpu_complete width={width} height={height} hdr_nonzero={} final_nonzero={}",
                 diagnostic_count(&hdr_bytes, width, height, 8), diagnostic_count(&final_bytes, width, height, 4)))
         } else { None };
@@ -423,8 +423,10 @@ fn diagnostic_copy(encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, 
     );
 }
 
-async fn diagnostic_map(buffer: &wgpu::Buffer) -> Result<Vec<u8>, String> {
+async fn diagnostic_map(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>, String> {
     use std::sync::{Arc, Mutex};
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let state = Arc::new(Mutex::new((None, None::<std::task::Waker>)));
     let callback = state.clone();
     buffer.map_async(wgpu::MapMode::Read, .., move |result| {
@@ -432,10 +434,16 @@ async fn diagnostic_map(buffer: &wgpu::Buffer) -> Result<Vec<u8>, String> {
         state.0 = Some(result.is_ok());
         if let Some(waker) = state.1.take() { waker.wake(); }
     });
+    let invalid = validation.pop().await;
+    let out_of_memory = oom.pop().await;
     let success = std::future::poll_fn(|cx| {
         let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
         match state.0 { Some(ok) => std::task::Poll::Ready(ok), None => { state.1 = Some(cx.waker().clone()); std::task::Poll::Pending } }
     }).await;
+    if let Some(error) = invalid {
+        return Err(format!("map:{}", diagnostic_validation_class(&error.to_string())));
+    }
+    if out_of_memory.is_some() { return Err("map:out-of-memory".into()); }
     if !success { return Err("map:failed".into()); }
     let bytes = buffer.slice(..).get_mapped_range()
         .map_err(|_| "mapped-range:unavailable".to_string())?.to_vec();
