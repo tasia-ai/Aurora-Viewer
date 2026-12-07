@@ -58,9 +58,75 @@ fn depth_state() -> wgpu::DepthStencilState {
     }
 }
 
+/// Pipeline resources only. No scene, bind groups, or presentation are implied.
+pub(crate) struct OfflineOpaque {
+    pub(crate) layouts: [wgpu::BindGroupLayout; 3],
+    pub(crate) pipeline: wgpu::RenderPipeline,
+}
+
+impl OfflineOpaque {
+    pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let layouts = create_layouts(device);
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("offline opaque"),
+            bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1]), Some(&layouts[2])],
+            immediate_size: 0,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("offline opaque"),
+            source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("offline opaque"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_opaque"),
+                compilation_options: Default::default(),
+                buffers: &[vertex_layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_opaque"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("offline opaque initialization failed: {error}"));
+        }
+        Ok(Self { layouts, pipeline })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_opaque_pipeline_initializes_on_a_default_limit_device() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+            .expect("offline opaque test requires a GPU adapter");
+        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default()))
+            .expect("offline opaque test device");
+        let resources = pollster::block_on(OfflineOpaque::create(&device))
+            .expect("compact opaque pipeline must initialize");
+        assert_eq!(resources.layouts.len(), 3);
+    }
 
     #[test]
     fn portable_opaque_validates_and_layout_matches_shader() {

@@ -14,10 +14,10 @@ pub struct PortableRenderer<'window> {
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     post: PortablePost,
-    scene: SceneResources,
+    scene: SceneKind,
     // The producer retains the initial journal until a consumer is ready.
     #[cfg(target_arch = "wasm32")]
-    producer: crate::frame_producer::PortableProducer,
+    producer: Option<crate::frame_producer::PortableProducer>,
     // None after a failed surface reconfiguration: never use mismatched targets.
     targets: Option<PortablePostTargets>,
 }
@@ -27,6 +27,24 @@ impl<'window> PortableRenderer<'window> {
     /// Initialize only the portable resources, not the guarded scene renderer.
     #[cfg(target_arch = "wasm32")]
     pub async fn start<W>(window: std::sync::Arc<W>, width: u32, height: u32) -> Result<PortableRenderer<'static>, String>
+    where
+        W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
+    {
+        Self::start_with_mode(window, width, height, StartupMode::Full).await
+    }
+
+    /// Offline demo initialization only: compact opaque pipeline, no producer,
+    /// scene submission or presentation. This is not the normal viewer renderer.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn start_offline_opaque<W>(window: std::sync::Arc<W>, width: u32, height: u32) -> Result<PortableRenderer<'static>, String>
+    where
+        W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
+    {
+        Self::start_with_mode(window, width, height, StartupMode::OfflineOpaque).await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn start_with_mode<W>(window: std::sync::Arc<W>, width: u32, height: u32, mode: StartupMode) -> Result<PortableRenderer<'static>, String>
     where
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
     {
@@ -67,7 +85,7 @@ impl<'window> PortableRenderer<'window> {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        PortableRenderer::new(surface, device, queue, config, sampler, uniform).await
+        PortableRenderer::new_with_mode(surface, device, queue, config, sampler, uniform, mode).await
     }
 
     /// The caller supplies the device and post inputs belonging to this surface.
@@ -80,13 +98,31 @@ impl<'window> PortableRenderer<'window> {
         sampler: wgpu::Sampler,
         uniform: wgpu::Buffer,
     ) -> Result<Self, String> {
+        Self::new_with_mode(surface, device, queue, config, sampler, uniform, StartupMode::Full).await
+    }
+
+    async fn new_with_mode(
+        surface: wgpu::Surface<'window>,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        config: wgpu::SurfaceConfiguration,
+        sampler: wgpu::Sampler,
+        uniform: wgpu::Buffer,
+        mode: StartupMode,
+    ) -> Result<Self, String> {
         let (post, targets) = portable_post::create_with_targets(
             &device, config.format, config.width, config.height, &sampler, &uniform,
         )
         .await?;
-        let scene = SceneResources::create(&device).await?;
+        let scene = match mode {
+            StartupMode::Full => SceneKind::Full(SceneResources::create(&device).await?),
+            StartupMode::OfflineOpaque => SceneKind::OfflineOpaque(crate::portable_opaque::OfflineOpaque::create(&device).await?),
+        };
         #[cfg(target_arch = "wasm32")]
-        let producer = create_scene_producer(&device).await?;
+        let producer = match mode {
+            StartupMode::Full => Some(create_scene_producer(&device).await?),
+            StartupMode::OfflineOpaque => None,
+        };
         configure(&surface, &device, &config).await?;
         Ok(Self {
             surface,
@@ -120,9 +156,12 @@ impl<'window> PortableRenderer<'window> {
     /// journal, acquire a surface image, or present a partial frame.
     #[cfg(target_arch = "wasm32")]
     pub(crate) async fn prepare_packet(&self, packet: &crate::packet::FramePacket) -> Result<(), String> {
+        let SceneKind::Full(scene) = &self.scene else {
+            return Err("offline opaque scene submission is not connected".into());
+        };
         let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let prepared = self.scene.prepare_draws(&self.device, packet);
+        let prepared = scene.prepare_draws(&self.device, packet);
         let invalid = validation.pop().await;
         let out_of_memory = oom.pop().await;
         if let Some(error) = invalid.or(out_of_memory) {
@@ -231,6 +270,18 @@ fn scene_entries() -> (Vec<wgpu::BindGroupLayoutEntry>, Vec<wgpu::BindGroupLayou
         .map(|binding| entry(binding, if binding == 0 { S::VERTEX_FRAGMENT } else { S::VERTEX }, buffer(Buf::Storage { read_only: true })))
         .collect();
     (frame, records)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupMode {
+    Full,
+    OfflineOpaque,
+}
+
+#[allow(dead_code)]
+enum SceneKind {
+    Full(SceneResources),
+    OfflineOpaque(crate::portable_opaque::OfflineOpaque),
 }
 
 // A stage limit applies across all groups, not to each group separately.

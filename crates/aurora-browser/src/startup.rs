@@ -98,7 +98,7 @@ impl ApplicationHandler for App {
         status("Starting the viewer renderer…");
         let runtime = self.runtime.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let result = aurora_render::PortableRenderer::start(window, width, height).await;
+            let result = aurora_render::PortableRenderer::start_offline_opaque(window, width, height).await;
             if runtime.borrow().stopped {
                 return;
             }
@@ -106,7 +106,7 @@ impl ApplicationHandler for App {
                 Ok(renderer) => {
                     runtime.borrow_mut().renderer = Some(renderer);
                     // A device is not a presented scene frame.
-                    status("Portable resources initialized; scene submission is not connected yet.");
+                    status("Offline opaque resources initialized; scene submission is not connected yet.");
                     let pending = runtime.borrow().pending_size;
                     if let Some((width, height)) = pending {
                         resize(runtime, width, height);

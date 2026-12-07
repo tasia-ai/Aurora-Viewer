@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The browser's explicit offline opaque startup initializes a compact opaque
+pipeline and layouts on its own device, alongside the portable post targets.
+It creates no scene producer and presents no frame. The normal portable viewer
+startup retains its full-interface device gate; this limited path is not a
+replacement for scene support.
+
 `portable_opaque.rs` and `shaders/portable_opaque.wgsl` define an isolated,
 unconnected browser opaque slice using native camera-prefix, vertex and full
 draw-record layouts, four per-material texture pages and a depth state. It is
