@@ -99,6 +99,7 @@ fn compact_ramp(u: f32) -> f32 {
 // constructor is deliberately not connected to the render submission gate.
 struct TerrainFrame {
     view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
     sun_dir: vec4<f32>,
     sunlit: vec4<f32>,
     amblit: vec4<f32>,
@@ -107,8 +108,49 @@ struct TerrainFrame {
     effects: vec4<f32>,
     // sky visibility, classic mode, colored sky ambient, reserved
     modes: vec4<f32>,
+    blue_density: vec4<f32>,
+    blue_horizon: vec4<f32>,
+    ambient: vec4<f32>,
+    glow: vec4<f32>,
+    sky_light: vec4<f32>,
+    atmosphere: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> terrain_frame: TerrainFrame;
+
+// common.wgsl ll_atmos_core and ll_haze: sunlit is the same spatially
+// constant term calculated when packing the frame; attenuation and glow are
+// evaluated for each fragment, not interpolated from terrain vertices.
+fn compact_terrain_haze(col: vec3<f32>, rel_in: vec3<f32>) -> vec3<f32> {
+    var rel_pos = rel_in;
+    let up_axis = vec3<f32>(0.0, 0.0, 1.0);
+    let max_y = terrain_frame.glow.w;
+    let rel_up = dot(rel_pos, up_axis);
+    if (abs(rel_up) > max_y) {
+        rel_pos *= max_y / abs(rel_up);
+    }
+    let rel_pos_norm = normalize(rel_pos + up_axis * 1e-6);
+    let rel_pos_len = length(rel_pos);
+    let blue_density = terrain_frame.blue_density.rgb;
+    let haze_density = terrain_frame.blue_density.w;
+    let combined = max(blue_density + vec3<f32>(haze_density), vec3<f32>(1e-6));
+    let blue_weight = blue_density / combined;
+    let haze_weight = vec3<f32>(haze_density) / combined;
+    let density_dist = rel_pos_len * terrain_frame.ambient.w;
+    let atten = exp(-combined * density_dist * terrain_frame.atmosphere.x);
+    var haze_glow = dot(rel_pos_norm, terrain_frame.sky_light.xyz);
+    haze_glow *= max(0.0, dot(terrain_frame.sun_dir.xyz, rel_pos_norm));
+    haze_glow = max(1.0 - haze_glow, 0.001) * terrain_frame.glow.x;
+    haze_glow = clamp(pow(haze_glow, terrain_frame.glow.z), -100000.0, 100000.0) + 0.25;
+    haze_glow *= terrain_frame.sky_light.w;
+    let amb = terrain_frame.ambient.rgb;
+    let cloud_shadow = terrain_frame.atmosphere.y;
+    let tmp_ambient = amb + (vec3<f32>(1.0) - amb) * cloud_shadow * 0.5;
+    let cs = terrain_frame.sunlit.rgb * (1.0 - cloud_shadow);
+    let additive = terrain_frame.blue_horizon.rgb * blue_weight * (cs + tmp_ambient)
+        + terrain_frame.blue_horizon.w * haze_weight * (cs * haze_glow + tmp_ambient);
+    let scattered = min(additive * (vec3<f32>(1.0) - atten), vec3<f32>(10.0));
+    return col * atten + terrain_srgb_to_linear(scattered * 2.0) * terrain_frame.atmosphere.z;
+}
 
 struct TerrainVertex {
     @location(0) position: vec3<f32>,
@@ -119,6 +161,7 @@ struct TerrainOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) composition: f32,
+    @location(2) world_pos: vec3<f32>,
 }
 @vertex
 fn vs_compact_terrain(input: TerrainVertex) -> TerrainOutput {
@@ -126,6 +169,7 @@ fn vs_compact_terrain(input: TerrainVertex) -> TerrainOutput {
     out.clip = terrain_frame.view_proj * vec4<f32>(input.position, 1.0);
     out.normal = input.normal.xyz;
     out.composition = input.uv.x;
+    out.world_pos = input.position;
     return out;
 }
 @fragment
@@ -138,5 +182,6 @@ fn fs_compact_terrain(input: TerrainOutput) -> @location(0) vec4<f32> {
         terrain_frame.effects.z, terrain_frame.effects.w, terrain_frame.modes.x,
         terrain_frame.modes.y != 0.0, terrain_frame.modes.z != 0.0,
     );
-    return vec4<f32>(compact_terrain_sun_ambient(compact_terrain_palette(weights), normalize(input.normal), light), 1.0);
+    let lit = compact_terrain_sun_ambient(compact_terrain_palette(weights), normalize(input.normal), light);
+    return vec4<f32>(compact_terrain_haze(lit, input.world_pos - terrain_frame.camera_pos.xyz), 1.0);
 }

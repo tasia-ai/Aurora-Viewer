@@ -24,12 +24,19 @@ struct OfflineTerrain {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct TerrainFrame {
     view_proj: [[f32; 4]; 4],
+    camera_pos: [f32; 4],
     sun_dir: [f32; 4],
     sunlit: [f32; 4],
     amblit: [f32; 4],
     indirect: [f32; 4],
     effects: [f32; 4],
     modes: [f32; 4],
+    blue_density: [f32; 4],
+    blue_horizon: [f32; 4],
+    ambient: [f32; 4],
+    glow: [f32; 4],
+    sky_light: [f32; 4],
+    atmosphere: [f32; 4],
 }
 
 /// Values not derivable from SkyParams must be provided explicitly by the
@@ -44,25 +51,35 @@ struct TerrainLightingInputs {
 }
 
 fn terrain_frame(
-    view_proj: glam::Mat4, sun_dir: glam::Vec3, sky: &crate::types::SkyParams, light: &TerrainLightingInputs,
+    view_proj: glam::Mat4, camera_pos: glam::Vec3, sun_dir: glam::Vec3, sky: &crate::types::SkyParams, light: &TerrainLightingInputs,
 ) -> Result<TerrainFrame, String> {
     let (sunlit, amblit) = terrain_atmospheric_light(sky).ok_or("invalid terrain atmosphere")?;
     let effects = [light.shadow, light.shadow_lift, light.sun_glass, light.ao];
     let sun_len_sq = sun_dir.length_squared();
-    if !view_proj.is_finite() || !sun_dir.is_finite() || !sun_len_sq.is_finite() || sun_len_sq < 1.0e-12
+    if !view_proj.is_finite() || !camera_pos.is_finite() || !sun_dir.is_finite() || !sun_len_sq.is_finite() || sun_len_sq < 1.0e-12
         || !sky.light_norm.is_finite() || !light.indirect.is_finite()
+        || !sky.blue_horizon.is_finite() || !sky.haze_horizon.is_finite()
+        || !sky.glow.is_finite() || !sky.sun_moon_glow_factor.is_finite()
+        || !sky.distance_multiplier.is_finite() || !sky.hdr_scale.is_finite()
         || !effects.iter().all(|v| v.is_finite()) || !light.sky_visibility.is_finite()
     {
         return Err("invalid terrain frame inputs".into());
     }
     Ok(TerrainFrame {
         view_proj: view_proj.to_cols_array_2d(),
+        camera_pos: camera_pos.extend(1.0).to_array(),
         sun_dir: sun_dir.normalize().extend(0.0).to_array(),
         sunlit: sunlit.extend(0.0).to_array(),
         amblit: amblit.extend(0.0).to_array(),
         indirect: light.indirect.extend(0.0).to_array(),
         effects,
         modes: [light.sky_visibility, sky.classic as u8 as f32, sky.colored_ambient as u8 as f32, 0.0],
+        blue_density: sky.blue_density.extend(sky.haze_density).to_array(),
+        blue_horizon: sky.blue_horizon.extend(sky.haze_horizon).to_array(),
+        ambient: sky.ambient.extend(sky.density_multiplier).to_array(),
+        glow: sky.glow.extend(sky.max_y.max(1.0)).to_array(),
+        sky_light: sky.light_norm.extend(sky.sun_moon_glow_factor).to_array(),
+        atmosphere: [sky.distance_multiplier, sky.cloud_shadow, sky.hdr_scale, 0.0],
     })
 }
 
@@ -84,7 +101,7 @@ fn terrain_atmospheric_light(sky: &crate::types::SkyParams) -> Option<(glam::Vec
         return None;
     }
     let attenuation = (sky.blue_density + glam::Vec3::splat(sky.haze_density * 0.25))
-        * (sky.density_multiplier * sky.max_y);
+        * (sky.density_multiplier * sky.max_y.max(1.0));
     let exponent = -attenuation / sky.light_norm.z.max(1.0e-6);
     let sunlit = sky.object_sunlight * glam::Vec3::new(exponent.x.exp(), exponent.y.exp(), exponent.z.exp());
     let ambient = sky.ambient + (glam::Vec3::ONE - sky.ambient) * sky.cloud_shadow * 0.5;
@@ -175,9 +192,9 @@ impl OfflineTerrain {
 
     async fn upload_frame(
         &self, device: &wgpu::Device, queue: &wgpu::Queue, view_proj: glam::Mat4,
-        sun_dir: glam::Vec3, sky: &crate::types::SkyParams, light: &TerrainLightingInputs,
+        camera_pos: glam::Vec3, sun_dir: glam::Vec3, sky: &crate::types::SkyParams, light: &TerrainLightingInputs,
     ) -> Result<(), String> {
-        let frame = terrain_frame(view_proj, sun_dir, sky, light)?;
+        let frame = terrain_frame(view_proj, camera_pos, sun_dir, sky, light)?;
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -473,21 +490,31 @@ mod tests {
         sky.colored_ambient = true;
         let matrix = glam::Mat4::from_translation(glam::Vec3::new(1.0, 2.0, 3.0));
         let light = terrain_lighting();
-        let frame = terrain_frame(matrix, glam::Vec3::Z * 2.0, &sky, &light).expect("frame");
+        let camera = glam::Vec3::new(4.0, 5.0, 6.0);
+        let frame = terrain_frame(matrix, camera, glam::Vec3::Z * 2.0, &sky, &light).expect("frame");
         let (sun, ambient) = terrain_atmospheric_light(&sky).expect("sky");
         assert_eq!(frame.view_proj, matrix.to_cols_array_2d());
+        assert_eq!(frame.camera_pos, [4.0, 5.0, 6.0, 1.0]);
         assert_eq!(frame.sun_dir, [0.0, 0.0, 1.0, 0.0]);
         assert_eq!(frame.sunlit, sun.extend(0.0).to_array());
         assert_eq!(frame.amblit, ambient.extend(0.0).to_array());
         assert_eq!(frame.indirect, [0.1, 0.2, 0.3, 0.0]);
         assert_eq!(frame.effects, [0.4, 0.5, 0.6, 0.7]);
         assert_eq!(frame.modes, [0.8, 1.0, 1.0, 0.0]);
-        assert!(terrain_frame(matrix, glam::Vec3::ZERO, &sky, &light).is_err());
+        assert_eq!(frame.blue_density, sky.blue_density.extend(sky.haze_density).to_array());
+        assert_eq!(frame.blue_horizon, sky.blue_horizon.extend(sky.haze_horizon).to_array());
+        assert_eq!(frame.glow, sky.glow.extend(sky.max_y.max(1.0)).to_array());
+        assert_eq!(frame.sky_light, sky.light_norm.extend(sky.sun_moon_glow_factor).to_array());
+        assert_eq!(frame.atmosphere, [sky.distance_multiplier, sky.cloud_shadow, sky.hdr_scale, 0.0]);
+        assert!(terrain_frame(matrix, camera, glam::Vec3::ZERO, &sky, &light).is_err());
         let mut bad = terrain_lighting();
         bad.ao = f32::NAN;
-        assert!(terrain_frame(matrix, glam::Vec3::Z, &sky, &bad).is_err());
+        assert!(terrain_frame(matrix, camera, glam::Vec3::Z, &sky, &bad).is_err());
         sky.light_norm.x = f32::NAN;
-        assert!(terrain_frame(matrix, glam::Vec3::Z, &sky, &light).is_err());
+        assert!(terrain_frame(matrix, camera, glam::Vec3::Z, &sky, &light).is_err());
+        sky = crate::types::SkyParams::default();
+        sky.distance_multiplier = f32::NAN;
+        assert!(terrain_frame(matrix, camera, glam::Vec3::Z, &sky, &light).is_err());
     }
 
     #[test]
@@ -541,7 +568,7 @@ mod tests {
         let frame = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("TerrainFrame")).expect("terrain frame").1;
         let naga::TypeInner::Struct { span, members } = &frame.inner else { panic!("terrain frame is not a struct") };
         assert_eq!(*span as usize, std::mem::size_of::<TerrainFrame>());
-        assert_eq!(members.iter().map(|m| m.offset).collect::<Vec<_>>(), [0, 64, 80, 96, 112, 128, 144]);
+        assert_eq!(members.iter().map(|m| m.offset).collect::<Vec<_>>(), [0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256]);
         for line in [
             "let p0 = vec3<f32>(0.62, 0.55, 0.40);",
             "let p1 = vec3<f32>(0.20, 0.32, 0.14);",
@@ -552,11 +579,17 @@ mod tests {
             assert!(desktop.contains(line), "desktop changed: {line}");
             assert!(TERRAIN_SOURCE.contains(line), "compact changed: {line}");
         }
+        assert!(TERRAIN_SOURCE.contains("input.world_pos - terrain_frame.camera_pos.xyz"));
+        assert!(TERRAIN_SOURCE.contains("exp(-combined * density_dist * terrain_frame.atmosphere.x)"));
+        assert!(TERRAIN_SOURCE.contains("terrain_srgb_to_linear(scattered * 2.0) * terrain_frame.atmosphere.z"));
         let common = include_str!("shaders/common.wgsl");
         for line in [
             "let lo = c / 12.92;",
             "let hi = pow((max(c, vec3<f32>(0.0)) + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));",
             "let effect = occluded - vec3<f32>(0.2 * (occluded.r + occluded.g + occluded.b) / 3.0);",
+            "let rel_pos_norm = normalize(rel_pos + up_axis * 1e-6);",
+            "let blue_weight = blue_density / combined;",
+            "let haze_weight = vec3<f32>(haze_density) / combined;",
         ] {
             assert!(common.contains(line), "desktop changed: {line}");
             assert!(TERRAIN_SOURCE.contains(line), "compact changed: {line}");
@@ -575,7 +608,7 @@ mod tests {
         let terrain = pollster::block_on(OfflineTerrain::create(&device))
             .expect("compact terrain pipeline must initialize");
         pollster::block_on(terrain.upload_frame(
-            &device, &queue, glam::Mat4::IDENTITY, glam::Vec3::Z,
+            &device, &queue, glam::Mat4::IDENTITY, glam::Vec3::ZERO, glam::Vec3::Z,
             &crate::types::SkyParams::default(), &terrain_lighting(),
         )).expect("terrain uniform upload");
         assert_eq!(resources.layouts.len(), 3);
