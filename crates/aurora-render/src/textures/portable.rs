@@ -743,7 +743,7 @@ impl TerrainBindings {
                 count: None,
             }],
         });
-        let mapping_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let mapping_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("portable terrain mapping"),
             layout: &mapping_layout,
             entries: &[wgpu::BindGroupEntry {
@@ -755,7 +755,7 @@ impl TerrainBindings {
             materials,
             group,
             mapping_layout,
-            mapping_group,
+            mapping_group: mapping_bind_group,
             mapping_shader,
             resources: resources.clone(),
             environment_group_index: environment_group,
