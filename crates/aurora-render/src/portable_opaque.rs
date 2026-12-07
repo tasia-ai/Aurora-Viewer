@@ -93,10 +93,10 @@ fn camera_frame(view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3) -> Re
         inv_view_proj_rot: inverse_relative.to_cols_array_2d(),
         eye: eye.extend(1.0).to_array(),
         camera_pos: eye.extend(1.0).to_array(),
-        // Lighting is not connected yet. Do not invent environmental data.
-        sun_dir: [0.0; 4],
-        sun_color: [0.0; 4],
-        sky_zenith: [0.0; 4],
+        // Fixed preview lighting, not the viewer's environment.
+        sun_dir: [0.0, 0.0, 1.0, 0.0],
+        sun_color: [0.5, 0.5, 0.5, 0.0],
+        sky_zenith: [0.5, 0.5, 0.5, 0.0],
     })
 }
 

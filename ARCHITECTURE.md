@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The browser's separate offline opaque preview submits the converted plaza faces,
+their camera and built-in blank material to the compact pipeline, then presents
+the post pass on its canvas. Its depth attachment clears to zero for reverse-Z.
+It uses fixed preview lighting and explicitly omits terrain, sky, water, glow,
+reflections and grid features; the full viewer's readiness gate remains separate.
+
 The browser offline plaza's compact opaque pipeline uploads the renderer's
 built-in blank texel and retains its material bind group. The shared demo's
 plaza uses that texture on every face; this path accepts no grid asset IDs.

@@ -24,7 +24,7 @@ struct Runtime {
     stopped: bool,
 }
 
-async fn upload_camera(renderer: &aurora_render::PortableRenderer<'_>, width: u32, height: u32) -> Result<(), String> {
+async fn upload_camera(renderer: &mut aurora_render::PortableRenderer<'_>, width: u32, height: u32) -> Result<(), String> {
     let eye = glam::Vec3::new(132.0, 126.0, 26.0);
     let target = glam::Vec3::new(crate::demo_plaza::CENTER.0, crate::demo_plaza::CENTER.1, 20.0);
     let view = crate::camera_transform::view(eye, (target - eye).normalize(), glam::Vec3::Z);
@@ -61,7 +61,10 @@ fn resize(runtime: Rc<RefCell<Runtime>>, width: u32, height: u32) {
                 }
             };
             let result = match renderer.resize(size.0, size.1).await {
-                Ok(()) => upload_camera(&renderer, size.0, size.1).await,
+                Ok(()) => match upload_camera(&mut renderer, size.0, size.1).await {
+                    Ok(()) => renderer.present_offline_plaza().await,
+                    Err(error) => Err(error),
+                },
                 Err(error) => Err(error),
             };
             let mut state = runtime.borrow_mut();
@@ -131,7 +134,22 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
-                    if let Err(error) = upload_camera(&renderer, width, height).await {
+                    let faces: Vec<_> = geometry.faces.iter().map(|face| aurora_render::PlazaFace {
+                        first_index: face.first_index,
+                        index_count: face.index_count,
+                        model: face.model,
+                        color: face.material.color,
+                        fullbright: face.material.fullbright,
+                    }).collect();
+                    if let Err(error) = renderer.upload_plaza_draws(&faces).await {
+                        status(&format!("Renderer unavailable: {error}"));
+                        return;
+                    }
+                    if let Err(error) = upload_camera(&mut renderer, width, height).await {
+                        status(&format!("Renderer unavailable: {error}"));
+                        return;
+                    }
+                    if let Err(error) = renderer.present_offline_plaza().await {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
@@ -143,8 +161,7 @@ impl ApplicationHandler for App {
                         state.plaza_geometry = Some(geometry);
                         state.renderer = Some(renderer);
                     }
-                    // A device is not a presented scene frame.
-                    status("Renderer unavailable: offline plaza lighting and scene submission are not connected.");
+                    status("Limited offline plaza preview: opaque geometry only; no terrain, sky, water, glow, reflections or grid.");
                     let pending = runtime.borrow().pending_size;
                     if let Some((width, height)) = pending {
                         resize(runtime, width, height);

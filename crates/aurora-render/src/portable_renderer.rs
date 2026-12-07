@@ -5,6 +5,8 @@
 
 use crate::portable_post::{self, PortablePost, PortablePostTargets};
 
+const OFFLINE_REVERSE_DEPTH_CLEAR: f32 = 0.0;
+
 #[allow(dead_code)] // Kept separate from native startup until the frame graph exists.
 pub struct PortableRenderer<'window> {
     surface: wgpu::Surface<'window>,
@@ -17,6 +19,8 @@ pub struct PortableRenderer<'window> {
     scene: SceneKind,
     plaza_buffers: Option<PlazaBuffers>,
     plaza_material: Option<crate::portable_opaque::PlazaMaterial>,
+    plaza_draws: Option<PlazaDraws>,
+    camera_ready: bool,
     // The producer retains the initial journal until a consumer is ready.
     #[cfg(target_arch = "wasm32")]
     producer: Option<crate::frame_producer::PortableProducer>,
@@ -137,6 +141,8 @@ impl<'window> PortableRenderer<'window> {
             scene,
             plaza_buffers: None,
             plaza_material: None,
+            plaza_draws: None,
+            camera_ready: false,
             #[cfg(target_arch = "wasm32")]
             producer,
             targets: Some(targets),
@@ -172,19 +178,23 @@ impl<'window> PortableRenderer<'window> {
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(format!("plaza buffer upload failed: {error}"));
         }
-        self.plaza_buffers = Some(PlazaBuffers { _vertex: vertex, _index: index });
+        self.plaza_buffers = Some(PlazaBuffers { vertex, index, index_count: indices.len() });
+        self.plaza_draws = None;
         Ok(())
     }
 
     /// Upload the camera prefix to the compact pipeline's own frame binding.
     /// This does not submit a scene or present a frame.
     pub async fn upload_offline_camera(
-        &self, view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3,
+        &mut self, view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3,
     ) -> Result<(), String> {
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("camera upload requires the offline opaque renderer".into());
         };
-        scene.upload_camera(&self.device, &self.queue, view, projection, eye).await
+        self.camera_ready = false;
+        scene.upload_camera(&self.device, &self.queue, view, projection, eye).await?;
+        self.camera_ready = true;
+        Ok(())
     }
 
     /// Upload the plaza's built-in blank material; arbitrary assets are not accepted.
@@ -194,6 +204,113 @@ impl<'window> PortableRenderer<'window> {
         };
         let material = scene.plaza_material(&self.device, &self.queue).await?;
         self.plaza_material = Some(material);
+        Ok(())
+    }
+
+    /// Upload only the offline demo's bounded opaque face records.
+    pub async fn upload_plaza_draws(&mut self, draws: &[PlazaFace]) -> Result<(), String> {
+        let SceneKind::OfflineOpaque(scene) = &self.scene else {
+            return Err("plaza draws require the offline opaque renderer".into());
+        };
+        let buffers = self.plaza_buffers.as_ref().ok_or("plaza geometry is missing")?;
+        validate_faces(draws, buffers.index_count, self.device.limits().max_storage_buffer_binding_size as u64)?;
+        let records: Vec<crate::types::DrawRecord> = draws.iter().map(|face| {
+            let mut record = crate::types::DrawRecord::default();
+            record.model = face.model;
+            record.base_color = face.color;
+            record.flags[0] = u32::from(face.fullbright);
+            record
+        }).collect();
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offline plaza face records"),
+            size: std::mem::size_of_val(records.as_slice()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&records));
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("offline plaza face records"),
+            layout: &scene.layouts[1],
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+        });
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("plaza face upload failed: {error}"));
+        }
+        self.plaza_draws = Some(PlazaDraws { _buffer: buffer, bind_group, faces: draws.to_vec() });
+        Ok(())
+    }
+
+    /// Present the explicitly limited, static offline opaque preview only.
+    pub async fn present_offline_plaza(&self) -> Result<(), String> {
+        let SceneKind::OfflineOpaque(scene) = &self.scene else {
+            return Err("offline plaza presentation is not available in full viewer mode".into());
+        };
+        let targets = self.targets.as_ref().ok_or("surface targets unavailable")?;
+        let geometry = self.plaza_buffers.as_ref().ok_or("plaza geometry is missing")?;
+        let material = self.plaza_material.as_ref().ok_or("plaza material is missing")?;
+        let draws = self.plaza_draws.as_ref().ok_or("plaza faces are missing")?;
+        if !self.camera_ready { return Err("plaza camera is missing".into()); }
+        let target = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            _ => return Err("offline plaza surface acquisition failed".into()),
+        };
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut post = [0.0f32; 24];
+        post[0] = 1.0; post[1] = if self.config.format.is_srgb() { 1.0 } else { 0.0 };
+        post[2] = 2.0; post[7] = 1.0; post[13] = 1.0;
+        self.queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&post));
+        let view = target.texture.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("offline plaza") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offline plaza opaque"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.scene_view, depth_slice: None, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(OFFLINE_REVERSE_DEPTH_CLEAR), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&scene.pipeline);
+            pass.set_bind_group(0, &scene.frame_bind_group, &[]);
+            pass.set_bind_group(1, &draws.bind_group, &[]);
+            pass.set_bind_group(2, &material.bind_group, &[]);
+            pass.set_vertex_buffer(0, geometry.vertex.slice(..));
+            pass.set_index_buffer(geometry.index.slice(..), wgpu::IndexFormat::Uint32);
+            for (i, face) in draws.faces.iter().enumerate() {
+                pass.draw_indexed(face.first_index..face.first_index + face.index_count, 0, i as u32..i as u32 + 1);
+            }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offline plaza post"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view, depth_slice: None, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.post.pipeline);
+            pass.set_bind_group(0, &targets.scene_group, &[]);
+            pass.set_bind_group(1, &targets.bloom_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit(Some(encoder.finish()));
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("offline plaza rendering failed: {error}"));
+        }
+        target.present();
         Ok(())
     }
 
@@ -231,8 +348,41 @@ impl<'window> PortableRenderer<'window> {
 }
 
 struct PlazaBuffers {
-    _vertex: wgpu::Buffer,
-    _index: wgpu::Buffer,
+    vertex: wgpu::Buffer,
+    index: wgpu::Buffer,
+    index_count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlazaFace {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub model: [[f32; 4]; 4],
+    pub color: [f32; 4],
+    pub fullbright: bool,
+}
+
+struct PlazaDraws {
+    _buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    faces: Vec<PlazaFace>,
+}
+
+fn validate_faces(faces: &[PlazaFace], indices: usize, limit: u64) -> Result<(), String> {
+    let bytes = faces.len().checked_mul(std::mem::size_of::<crate::types::DrawRecord>())
+        .and_then(|n| u64::try_from(n).ok()).ok_or("plaza records overflow")?;
+    if faces.is_empty() || faces.len() > u32::MAX as usize || bytes > limit {
+        return Err("plaza records exceed device limits or are empty".into());
+    }
+    for face in faces {
+        let end = face.first_index.checked_add(face.index_count).ok_or("plaza face range overflow")?;
+        if face.index_count == 0 || face.index_count % 3 != 0 || end as usize > indices
+            || face.model.iter().flatten().chain(face.color.iter()).any(|x| !x.is_finite())
+            || face.color[3] != 1.0 {
+            return Err("unsupported or invalid offline plaza face".into());
+        }
+    }
+    Ok(())
 }
 
 fn validate_plaza_indices(vertices: usize, indices: &[u32]) -> Result<(), String> {
@@ -282,6 +432,27 @@ mod plaza_size_tests {
         assert!(validate_plaza_indices(3, &[0, 1, 2]).is_ok());
         assert!(validate_plaza_indices(3, &[0, 3]).is_err());
         assert!(validate_plaza_indices(0, &[0]).is_err());
+    }
+
+    #[test]
+    fn faces_reject_unsupported_and_out_of_bounds_draws() {
+        assert_eq!(OFFLINE_REVERSE_DEPTH_CLEAR, 0.0);
+        let face = PlazaFace {
+            first_index: 0, index_count: 3,
+            model: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4], fullbright: false,
+        };
+        let size = std::mem::size_of::<crate::types::DrawRecord>() as u64;
+        assert!(validate_faces(std::slice::from_ref(&face), 3, size).is_ok());
+        assert!(validate_faces(&[], 3, size).is_err());
+        assert!(validate_faces(std::slice::from_ref(&face), 2, size).is_err());
+        assert!(validate_faces(std::slice::from_ref(&face), 3, size - 1).is_err());
+        let mut bad = face.clone();
+        bad.color[3] = 0.5;
+        assert!(validate_faces(&[bad], 3, size).is_err());
+        let mut bad = face;
+        bad.first_index = u32::MAX;
+        assert!(validate_faces(&[bad], 3, size).is_err());
     }
 }
 
