@@ -30,6 +30,24 @@ struct TerrainFrame {
     modes: [f32; 4],
 }
 
+/// The spatially constant terms of `ll_atmos_core` in common.wgsl. The
+/// remaining fragment inputs (including shadows and indirect light) must
+/// still be supplied before an offline terrain frame can be submitted.
+fn terrain_atmospheric_light(sky: &crate::types::SkyParams) -> Option<(glam::Vec3, glam::Vec3)> {
+    let attenuation = (sky.blue_density + glam::Vec3::splat(sky.haze_density * 0.25))
+        * (sky.density_multiplier * sky.max_y);
+    let exponent = -attenuation / sky.light_norm.z.max(1.0e-6);
+    let sunlit = sky.object_sunlight * glam::Vec3::new(exponent.x.exp(), exponent.y.exp(), exponent.z.exp());
+    let ambient = sky.ambient + (glam::Vec3::ONE - sky.ambient) * sky.cloud_shadow * 0.5;
+    let ambient = ambient.max(glam::Vec3::ZERO);
+    let amblit = if sky.colored_ambient {
+        ambient * 0.7
+    } else {
+        glam::Vec3::new(ambient.x.powf(0.9), ambient.y.powf(0.9), ambient.z.powf(0.9)) * 0.57
+    };
+    (sunlit.is_finite() && amblit.is_finite()).then_some((sunlit, amblit))
+}
+
 impl OfflineTerrain {
     async fn create(device: &wgpu::Device) -> Result<Self, String> {
         const FRAME_SIZE: u64 = std::mem::size_of::<TerrainFrame>() as u64;
@@ -360,6 +378,26 @@ impl OfflineOpaque {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terrain_atmospheric_terms_follow_shared_sky_and_desktop_shader() {
+        let mut sky = crate::types::SkyParams::default();
+        let (sun, ambient) = terrain_atmospheric_light(&sky).expect("default sky");
+        let density = sky.blue_density + glam::Vec3::splat(sky.haze_density * 0.25);
+        for i in 0..3 {
+            let expected = sky.object_sunlight[i]
+                * (-density[i] * sky.density_multiplier * sky.max_y / sky.light_norm.z.max(1.0e-6)).exp();
+            let mixed = sky.ambient[i] + (1.0 - sky.ambient[i]) * sky.cloud_shadow * 0.5;
+            assert!((sun[i] - expected).abs() < 1.0e-6);
+            assert!((ambient[i] - mixed.max(0.0).powf(0.9) * 0.57).abs() < 1.0e-6);
+        }
+        sky.colored_ambient = true;
+        let (_, colored) = terrain_atmospheric_light(&sky).expect("colored sky");
+        let mixed = sky.ambient + (glam::Vec3::ONE - sky.ambient) * sky.cloud_shadow * 0.5;
+        assert!((colored - mixed.max(glam::Vec3::ZERO) * 0.7).length() < 1.0e-6);
+        sky.object_sunlight.x = f32::NAN;
+        assert!(terrain_atmospheric_light(&sky).is_none());
+    }
 
     #[test]
     fn compact_terrain_helpers_validate_and_follow_desktop_constants() {
