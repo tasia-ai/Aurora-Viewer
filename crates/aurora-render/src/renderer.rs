@@ -2608,7 +2608,7 @@ impl PortableBlendScene {
                 module: &module,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[vertex_layout(), skin_layout()],
+                buffers: &[Some(vertex_layout()), Some(skin_layout())],
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode: Some(wgpu::Face::Back),
