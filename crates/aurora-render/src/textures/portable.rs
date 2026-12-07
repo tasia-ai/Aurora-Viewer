@@ -119,6 +119,72 @@ pub struct TerrainBatch {
     pub resources: TerrainResources,
 }
 
+/// Validate the complete ordered submission before starting a render pass.
+/// A malformed batch must never cause a partially rendered terrain.
+pub fn terrain_direct_draws(draws: &[DrawCmd], batches: &[TerrainBatch]) -> Result<Vec<DirectDraw>, Error> {
+    let mut next = 0;
+    for batch in batches {
+        if batch.draws.start != next || batch.draws.end <= next || batch.draws.end > draws.len() {
+            return Err(Error::InvalidPlan);
+        }
+        next = batch.draws.end;
+    }
+    if next != draws.len() {
+        return Err(Error::InvalidPlan);
+    }
+    draws.iter().map(|draw| direct_draw(draw).ok_or(Error::InvalidPlan)).collect()
+}
+
+/// One terrain pipeline and its snapshot-specific bindings. The frame and
+/// records groups and vertex/index buffers are set by the caller.
+struct TerrainSubmissionBatch {
+    draws: Range<usize>,
+    bindings: TerrainBindings,
+    pipeline: wgpu::RenderPipeline,
+}
+
+/// Ordered direct draws with matching, snapshot-specific pipelines and groups.
+pub struct TerrainSubmission {
+    draws: Vec<DirectDraw>,
+    batches: Vec<TerrainSubmissionBatch>,
+}
+
+impl TerrainSubmission {
+    /// Bindings and pipelines must be built in plan order from the same
+    /// snapshot; keep that snapshot's scene alive for the entire pass.
+    pub fn new(
+        draws: &[DrawCmd],
+        plan: &[TerrainBatch],
+        resources: Vec<(TerrainBindings, wgpu::RenderPipeline)>,
+    ) -> Result<Self, Error> {
+        let draws = terrain_direct_draws(draws, plan)?;
+        if resources.len() != plan.len() {
+            return Err(Error::InvalidPlan);
+        }
+        let batches = plan
+            .iter()
+            .zip(resources)
+            .map(|(batch, (bindings, pipeline))| TerrainSubmissionBatch {
+                draws: batch.draws.clone(),
+                bindings,
+                pipeline,
+            })
+            .collect();
+        Ok(Self { draws, batches })
+    }
+
+    pub fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
+        for batch in &self.batches {
+            pass.set_pipeline(&batch.pipeline);
+            pass.set_bind_group(2, &batch.bindings.environment.group, &[]);
+            pass.set_bind_group(3, &batch.bindings.mapping_group, &[]);
+            for draw in &self.draws[batch.draws.clone()] {
+                draw.encode(pass);
+            }
+        }
+    }
+}
+
 /// Plan only adjacent identical resource mappings. Each batch can supply its
 /// slots and pages to the environment binding/shader machinery. This is not
 /// a terrain render pass; all inputs must be from the same texture snapshot.
@@ -1583,6 +1649,26 @@ mod tests {
         }
         assert_eq!(batches[1].resources.slots[16], 23);
         assert_eq!(batches[2].resources, *a);
+        let draws = [draw(0), draw(0), draw(5), draw(0)];
+        let direct = terrain_direct_draws(&draws, &batches).unwrap();
+        assert_eq!(direct.iter().map(|d| d.instances.start).collect::<Vec<_>>(), [0, 0, 5, 0]);
+    }
+
+    #[test]
+    fn terrain_submission_rejects_gaps_overlap_and_overflow_before_encoding() {
+        let resources = TerrainResources {
+            slots: [0; 17],
+            locations: [(0, 0); 17],
+            pages: vec![0],
+        };
+        let batch = |draws| TerrainBatch { draws, resources: resources.clone() };
+        let draws = [draw(0), draw(1), draw(2)];
+        assert!(terrain_direct_draws(&draws, &[batch(0..1), batch(2..3)]).is_err());
+        assert!(terrain_direct_draws(&draws, &[batch(0..2), batch(1..3)]).is_err());
+        assert!(terrain_direct_draws(&draws, &[batch(0..4)]).is_err());
+        assert!(terrain_direct_draws(&draws, &[batch(0..0), batch(0..3)]).is_err());
+        assert!(terrain_direct_draws(&[draw(u32::MAX)], &[batch(0..1)]).is_err());
+        assert!(terrain_direct_draws(&[], &[]).is_ok());
     }
 
     #[test]
