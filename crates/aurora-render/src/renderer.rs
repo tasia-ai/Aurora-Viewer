@@ -2005,6 +2005,24 @@ struct Dummies {
     ground: wgpu::TextureView,
 }
 
+/// Already-resolved bindings for one frame group; selection stays with the caller.
+struct FrameBindResources<'a> {
+    entries: &'a [wgpu::BindGroupEntry<'a>],
+}
+
+fn create_frame_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    resources: FrameBindResources<'_>,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: resources.entries,
+    })
+}
+
 /// Frame bind groups (group 0) for the different passes.
 struct FrameGroups {
     /// Water mask generation: no reads from the targets being written.
@@ -7913,9 +7931,7 @@ impl Backend {
                   sample_water: bool,
                   sample_mask: bool,
                   soft: Option<&wgpu::TextureView>| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout,
+            let resources = FrameBindResources {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 23,
@@ -8098,7 +8114,8 @@ impl Backend {
                         }),
                     },
                 ],
-            })
+            };
+            create_frame_bind_group(device, layout, label, resources)
         };
         let ao = if t.gtao_shown {
             t.gtao.as_ref().map(|g| &g.result)
