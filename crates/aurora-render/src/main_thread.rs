@@ -182,6 +182,54 @@ fn scene_gpu(
     }
 }
 
+/// Device-owned resources used by the frame producer, independent of the
+/// surface and backend. Initial writes must travel with the first frame.
+pub(crate) struct SceneStores {
+    pub(crate) geometry: GeometryArena,
+    pub(crate) records: RecordStore,
+    pub(crate) cull: CullTables,
+    pub(crate) textures: TextureTable,
+    pub(crate) writes: GpuWrites,
+    pub(crate) palette_buffer: wgpu::Buffer,
+    pub(crate) prev_palette_buffer: wgpu::Buffer,
+    pub(crate) skin_bind_buffer: wgpu::Buffer,
+    pub(crate) avatar_wet_buffer: wgpu::Buffer,
+}
+
+fn scene_geometry_limit(max_buffer_size: u64) -> u64 {
+    max_buffer_size.min(1 << 31)
+}
+
+impl SceneStores {
+    pub(crate) fn new(device: &wgpu::Device, slots: u32, pages: u32, integrated: bool, max_buffer_size: u64) -> Self {
+        let mut writes = GpuWrites::default();
+        let textures = TextureTable::new_with_integrated(device, &mut writes, slots, pages, 8, integrated);
+        let geometry = GeometryArena::new(device, scene_geometry_limit(max_buffer_size));
+        let records = RecordStore::new(device);
+        let cull = CullTables::new(device);
+        let palette_buffer = Renderer::make_palette_buffer(device, 64 * 160);
+        let prev_palette_buffer = device.create_buffer(&Renderer::prev_palette_desc(64 * 160));
+        let skin_bind_buffer = Renderer::make_skin_bind_buffer(device, 256);
+        let avatar_wet_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("avatar wet memory"),
+            size: (crate::types::AVATAR_WET_BLOCKS * crate::types::AVATAR_WET_JOINTS * 16) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            geometry,
+            records,
+            cull,
+            textures,
+            writes,
+            palette_buffer,
+            prev_palette_buffer,
+            skin_bind_buffer,
+            avatar_wet_buffer,
+        }
+    }
+}
+
 pub struct Renderer {
     /// Where the backend runs. First field: dropped first, so the render
     /// thread has left before the scene's stores go.
@@ -708,30 +756,26 @@ impl Renderer {
 
         // ---- the scene's stores; what they write at creation is replayed
         // with the first frame
-        let mut writes = GpuWrites::default();
         // (as many textures as the table has slots; `max_textures` bounds
         // the pages they are grouped in)
         let slots = crate::textures::slot_capacity(std::env::var("AURORA_TEXTURE_SLOTS").ok().as_deref());
-        let textures = TextureTable::new_with_integrated(
+        let SceneStores {
+            geometry,
+            records,
+            cull,
+            textures,
+            writes,
+            palette_buffer,
+            prev_palette_buffer,
+            skin_bind_buffer,
+            avatar_wet_buffer,
+        } = SceneStores::new(
             &device,
-            &mut writes,
             slots,
             max_textures,
-            8,
             ainfo.device_type == wgpu::DeviceType::IntegratedGpu,
+            alim.max_buffer_size,
         );
-        let geometry = GeometryArena::new(&device, alim.max_buffer_size.min(1 << 31));
-        let records = RecordStore::new(&device);
-        let cull = CullTables::new(&device);
-        let palette_buffer = Self::make_palette_buffer(&device, 64 * 160);
-        let prev_palette_buffer = device.create_buffer(&Self::prev_palette_desc(64 * 160));
-        let skin_bind_buffer = Self::make_skin_bind_buffer(&device, 256);
-        let avatar_wet_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("avatar wet memory"),
-            size: (crate::types::AVATAR_WET_BLOCKS * crate::types::AVATAR_WET_JOINTS * 16) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         // staging memory of the streamed uploads, created once here: fewer
         // chunks where the CPU can map little video memory (no Resizable
         // BAR), which the large pool would fill alone (#2171)
@@ -2932,6 +2976,20 @@ fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_store_limits_and_initial_palette_contract_are_preserved() {
+        assert_eq!(scene_geometry_limit(1024), 1024);
+        assert_eq!(scene_geometry_limit(u64::MAX), 1 << 31);
+        let current = Renderer::palette_desc(64 * 160);
+        let previous = Renderer::prev_palette_desc(64 * 160);
+        assert_eq!(current.size, 64 * 160 * 64);
+        assert_eq!(previous.size, current.size);
+        assert!(current.usage.contains(wgpu::BufferUsages::COPY_SRC));
+        assert!(!previous.usage.contains(wgpu::BufferUsages::COPY_SRC));
+        assert!(current.usage.contains(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST));
+        assert!(previous.usage.contains(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST));
+    }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.
     #[derive(Debug)]

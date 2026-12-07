@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+`main_thread::SceneStores` initializes the frame producer's scene resources
+and first-frame write journal from a supplied device, independently of native
+backend and surface creation. Native construction still supplies its existing
+adapter limits and texture settings. This is only an incremental extraction:
+the portable frame producer and its lifecycle are not yet connected, and the
+portable scene gate remains closed.
+
 The wasm-only `aurora-render/src/portable_renderer.rs` separately owns a
 surface, device, queue and portable postprocess resources. Initialization and
 resize validate resource creation asynchronously; a failed surface
