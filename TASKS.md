@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser plaza geometry: `aurora-browser::plaza_geometry` converts the shared desktop mesher's per-face vertices and indices to compact renderer vertices and u32 indices, retaining materials and object model transforms. The compact shader does not yet consume tangents; conversion is not yet connected to scene submission. Unit tests are included but have not been run.
 - 🔧 Offline browser plaza shared geometry: desktop demo shape parameters and
   the native LOD prim mesher are available to the browser with per-face geometry
   and material inputs; the final desktop camera view and projection transforms

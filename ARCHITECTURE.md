@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+`aurora-browser::plaza_geometry` converts the shared offline plaza's native
+volume faces into renderer `Vertex` data and checked u32 index ranges, retaining
+per-face material and object-space model transforms. It is not yet connected
+to submission; the compact opaque shader does not currently consume tangents.
+
 The offline browser shares the demo plaza's native volume parameters and
 `aurora-prim` LOD mesher, retaining per-face positions, normals, UVs and indices
 and the demo material inputs. `camera/portable.rs` shares the desktop's final
