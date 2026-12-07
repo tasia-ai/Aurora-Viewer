@@ -2585,10 +2585,18 @@ fn portable_water_target(multisampled: bool, gbuffer: bool) -> Result<(), crate:
     Ok(())
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn water_capture_supported(reflection: bool, air: bool) -> Result<(), crate::textures::portable::Error> {
+    if reflection || air {
+        return Err(crate::textures::portable::Error::UnsupportedWaterReflection);
+    }
+    Ok(())
+}
+
 /// Construct the forward water pipeline without altering the native path.
 /// Submission and target lifetime remain the caller's responsibility.
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn portable_water_pipeline(
     device: &wgpu::Device,
     frame_layout: &wgpu::BindGroupLayout,
@@ -2986,6 +2994,10 @@ mod portable_opaque_tests {
         assert_eq!(portable_water_target(false, false), Ok(()));
         for (msaa, gbuffer) in [(true, false), (false, true), (true, true)] {
             assert_eq!(portable_water_target(msaa, gbuffer), Err(Error::UnsupportedWaterTarget));
+        }
+        assert_eq!(super::water_capture_supported(false, false), Ok(()));
+        for (reflection, air) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(super::water_capture_supported(reflection, air), Err(Error::UnsupportedWaterReflection));
         }
     }
 
@@ -12157,6 +12169,37 @@ impl Backend {
             }
         };
         #[cfg(target_arch = "wasm32")]
+        let portable_water = if !lists.water.is_empty() {
+            let result = (|| {
+                use crate::textures::portable::Error;
+                water_capture_supported(do_water_refl, do_water_air)?;
+                let dynamic = portable_dynamic.as_ref().ok_or(Error::MissingFrame)?
+                    .as_ref().map_err(Clone::clone)?;
+                let draws = dynamic.water.direct_draws(index, scene.indices.size() / 2, scene.record_slots)?;
+                let locations = terrain_material_locations.as_ref().map_err(Clone::clone)?;
+                let limits = self.device.limits();
+                let (pipeline, group) = portable_water_pipeline(
+                    &self.device, &self.frame_layout, &self.records_layout, dynamic, index,
+                    locations, limits.max_sampled_textures_per_shader_stage.saturating_sub(29),
+                    limits.max_samplers_per_shader_stage.saturating_sub(3),
+                    self.targets.depth_msaa.is_some(), self.targets.gbuf.is_some(),
+                )?;
+                Ok::<_, Error>((pipeline, group, draws))
+            })();
+            match result {
+                Ok(water) => Some(water),
+                Err(error) => {
+                    stats.portable_water_error = Some(error);
+                    stats.presented = false;
+                    log::error!("portable water preparation failed for frame {index}: {error:?}");
+                    let spent = Spent { writes, lists: draw_lists };
+                    return self.skip(index, stats, upload_cmds, frame_uploads, spent);
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(target_arch = "wasm32")]
         let portable_sky = if !f.cutout && !f.hide_sky {
             let result = (|| {
                 use crate::textures::portable::Error;
@@ -14189,13 +14232,24 @@ impl Backend {
                 pass.draw(0..3, 0..1);
             }
             pass_mark(&mut pass, MARK_SSR_END);
+            #[cfg(not(target_arch = "wasm32"))]
             let water_pipe = self
                 .pipelines
                 .water_unclipped
                 .as_ref()
                 .filter(|_| water_near)
                 .unwrap_or(&self.pipelines.water);
+            #[cfg(not(target_arch = "wasm32"))]
             draw(&mut pass, water_pipe, rg.water);
+            #[cfg(target_arch = "wasm32")]
+            if let Some((pipeline, group, draws)) = &portable_water {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(2, group, &[]);
+                for draw in draws {
+                    draw.encode(&mut pass);
+                }
+                pass.set_bind_group(2, &scene.textures, &[]);
+            }
             pass_mark(&mut pass, MARK_WATER_END);
             if glow_on {
                 draw(&mut pass, &self.pipelines.glow_max, rg.creation_preview);
