@@ -72,3 +72,71 @@ fn compact_terrain_sun_ambient(base: vec3<f32>, n: vec3<f32>, light: CompactTerr
     let lit = min(nl_sun, light.shadow);
     return (irr + (lit + (nl_sun - lit) * light.shadow_lift) * terrain_srgb_to_linear(light.sunlit) * light.sun_glass + light.indirect) * base;
 }
+
+// Exact one-dimensional desktop composition ramp (env.wgsl).
+const TERRAIN_ALPHA_RAMP: array<u32, 64> = array<u32, 64>(
+    0xfdfdfeffu, 0xfbfbfbfcu, 0xf9f9fafau, 0xf6f6f7f7u, 0xf3f4f4f5u, 0xf0f1f1f2u, 0xedeeeeefu, 0xeaeaebecu,
+    0xe6e7e7e8u, 0xe3e3e4e5u, 0xdfe0e1e2u, 0xdbdcdddfu, 0xd7d9d9dau, 0xd3d5d5d7u, 0xcfd0d2d3u, 0xcbcccdcfu,
+    0xc7c8c9cau, 0xc2c3c5c6u, 0xbebfc0c1u, 0xb9babbbdu, 0xb5b6b7b9u, 0xb0b1b2b4u, 0xabacaeafu, 0xa7a8a9abu,
+    0xa2a4a4a6u, 0x9d9ea0a1u, 0x989a9b9cu, 0x94959697u, 0x8f8f9193u, 0x8a8a8c8du, 0x84868788u, 0x80818283u,
+    0x7b7b7d7eu, 0x7676787au, 0x70727374u, 0x6c6c6f6fu, 0x6768696au, 0x62636466u, 0x5d5e5f61u, 0x585a5b5cu,
+    0x53545657u, 0x4f505152u, 0x4a4c4d4eu, 0x45474849u, 0x41424344u, 0x3d3d3f3fu, 0x38393a3bu, 0x34353537u,
+    0x2f303232u, 0x2c2c2e2fu, 0x2728292bu, 0x23242527u, 0x20212223u, 0x1d1e1e1fu, 0x19191b1cu, 0x15161718u,
+    0x12131415u, 0x0f101111u, 0x0c0d0d0fu, 0x090a0a0bu, 0x06070909u, 0x04050506u, 0x02020303u, 0x00010101u,
+);
+
+fn compact_ramp_texel(i: u32) -> f32 {
+    return f32((TERRAIN_ALPHA_RAMP[i >> 2u] >> ((i & 3u) * 8u)) & 0xffu) / 255.0;
+}
+
+fn compact_ramp(u: f32) -> f32 {
+    let x = clamp(u * 256.0 - 0.5, 0.0, 255.0);
+    let i = u32(x);
+    return mix(compact_ramp_texel(i), compact_ramp_texel(min(i + 1u, 255u)), x - f32(i));
+}
+
+// Inputs must be supplied by the eventual EEP/atmosphere bridge; this bounded
+// constructor is deliberately not connected to the render submission gate.
+struct TerrainFrame {
+    view_proj: mat4x4<f32>,
+    sun_dir: vec4<f32>,
+    sunlit: vec4<f32>,
+    amblit: vec4<f32>,
+    indirect: vec4<f32>,
+    // shadow, shadow lift, sunlight transmission, AO
+    effects: vec4<f32>,
+    // sky visibility, classic mode, colored sky ambient, reserved
+    modes: vec4<f32>,
+}
+@group(0) @binding(0) var<uniform> terrain_frame: TerrainFrame;
+
+struct TerrainVertex {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+}
+struct TerrainOutput {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) composition: f32,
+}
+@vertex
+fn vs_compact_terrain(input: TerrainVertex) -> TerrainOutput {
+    var out: TerrainOutput;
+    out.clip = terrain_frame.view_proj * vec4<f32>(input.position, 1.0);
+    out.normal = input.normal.xyz;
+    out.composition = input.uv.x;
+    return out;
+}
+@fragment
+fn fs_compact_terrain(input: TerrainOutput) -> @location(0) vec4<f32> {
+    let c = clamp(input.composition, 0.0, 3.0);
+    let weights = compact_terrain_weights(compact_ramp(c), compact_ramp(c - 2.0), compact_ramp(c - 1.0));
+    let light = CompactTerrainLight(
+        terrain_frame.sun_dir.xyz, terrain_frame.sunlit.xyz, terrain_frame.amblit.xyz,
+        terrain_frame.indirect.xyz, terrain_frame.effects.x, terrain_frame.effects.y,
+        terrain_frame.effects.z, terrain_frame.effects.w, terrain_frame.modes.x,
+        terrain_frame.modes.y != 0.0, terrain_frame.modes.z != 0.0,
+    );
+    return vec4<f32>(compact_terrain_sun_ambient(compact_terrain_palette(weights), normalize(input.normal), light), 1.0);
+}

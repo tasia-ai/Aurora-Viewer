@@ -9,6 +9,93 @@ const SOURCE: &str = include_str!("shaders/portable_opaque.wgsl");
 // per-fragment desktop lighting and ramp values before drawing terrain.
 const TERRAIN_SOURCE: &str = include_str!("shaders/portable_terrain.wgsl");
 
+/// Isolated terrain pipeline. No draw path consumes it until the missing
+/// spatial atmospheric and EEP lighting inputs are available.
+struct OfflineTerrain {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+}
+
+/// Values must come from the shared EEP/atmosphere calculations, not the
+/// approximate colours used by the independent plaza preview.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct TerrainFrame {
+    view_proj: [[f32; 4]; 4],
+    sun_dir: [f32; 4],
+    sunlit: [f32; 4],
+    amblit: [f32; 4],
+    indirect: [f32; 4],
+    effects: [f32; 4],
+    modes: [f32; 4],
+}
+
+impl OfflineTerrain {
+    async fn create(device: &wgpu::Device) -> Result<Self, String> {
+        const FRAME_SIZE: u64 = std::mem::size_of::<TerrainFrame>() as u64;
+        if device.limits().max_buffer_size < FRAME_SIZE
+            || u64::from(device.limits().max_uniform_buffer_binding_size) < FRAME_SIZE
+        {
+            return Err("offline terrain frame exceeds device limits".into());
+        }
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("offline terrain frame"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("offline terrain"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("offline terrain"),
+            source: wgpu::ShaderSource::Wgsl(TERRAIN_SOURCE.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("offline terrain"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_compact_terrain"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout())],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_compact_terrain"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("offline terrain initialization failed: {error}"));
+        }
+        Ok(Self { layout, pipeline })
+    }
+}
+
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Snorm8x4, 2 => Float32x2
 ];
@@ -281,6 +368,17 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module).expect("compact terrain helpers");
         let desktop = include_str!("shaders/env.wgsl");
+        fn ramp(source: &str) -> &str {
+            let start = source.find("const TERRAIN_ALPHA_RAMP:").expect("ramp");
+            let end = source[start..].find(");").expect("ramp end") + start + 2;
+            &source[start..end]
+        }
+        assert_eq!(ramp(TERRAIN_SOURCE), ramp(desktop));
+        assert!(module.entry_points.iter().any(|e| e.name == "vs_compact_terrain"));
+        assert!(module.entry_points.iter().any(|e| e.name == "fs_compact_terrain"));
+        let frame = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("TerrainFrame")).expect("terrain frame").1;
+        let naga::TypeInner::Struct { span, .. } = &frame.inner else { panic!("terrain frame is not a struct") };
+        assert_eq!(*span as usize, std::mem::size_of::<TerrainFrame>());
         for line in [
             "let p0 = vec3<f32>(0.62, 0.55, 0.40);",
             "let p1 = vec3<f32>(0.20, 0.32, 0.14);",
@@ -311,6 +409,8 @@ mod tests {
             .expect("offline opaque test device");
         let resources = pollster::block_on(OfflineOpaque::create(&device))
             .expect("compact opaque pipeline must initialize");
+        let _terrain = pollster::block_on(OfflineTerrain::create(&device))
+            .expect("compact terrain pipeline must initialize");
         assert_eq!(resources.layouts.len(), 3);
         let eye = glam::Vec3::new(132.0, 126.0, 26.0);
         let view = glam::camera::rh::view::look_to_mat4(eye, glam::Vec3::X, glam::Vec3::Z);
