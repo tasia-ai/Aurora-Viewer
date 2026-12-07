@@ -113,7 +113,7 @@ impl ApplicationHandler for App {
         status("Starting the viewer renderer…");
         let runtime = self.runtime.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let result = aurora_render::PortableRenderer::start_offline_opaque(window, width, height).await;
+            let result = aurora_render::PortableRenderer::start_offline_opaque(window.clone(), width, height).await;
             if runtime.borrow().stopped {
                 return;
             }
@@ -164,8 +164,9 @@ impl ApplicationHandler for App {
                     status("Limited offline plaza preview: opaque geometry only; no terrain, sky, water, glow, reflections or grid.");
                     let pending = runtime.borrow().pending_size;
                     if let Some((width, height)) = pending {
-                        resize(runtime, width, height);
+                        resize(runtime.clone(), width, height);
                     }
+                    window.request_redraw();
                 }
                 Err(error) => status(&format!("Renderer unavailable: {error}")),
             }
@@ -175,6 +176,37 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::Resized(size) => resize(self.runtime.clone(), size.width, size.height),
+            WindowEvent::RedrawRequested => {
+                let Some(window) = self.window.clone() else { return };
+                let runtime = self.runtime.clone();
+                let renderer = {
+                    let mut state = runtime.borrow_mut();
+                    if state.stopped { return; }
+                    if state.resizing {
+                        window.request_redraw();
+                        return;
+                    }
+                    state.renderer.take()
+                };
+                let Some(renderer) = renderer else { return };
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = renderer.present_offline_plaza().await;
+                    let pending = {
+                        let mut state = runtime.borrow_mut();
+                        if state.stopped { return; }
+                        if let Err(error) = result {
+                            status(&format!("Renderer unavailable: {error}"));
+                            return;
+                        }
+                        state.renderer = Some(renderer);
+                        state.pending_size
+                    };
+                    if let Some((width, height)) = pending {
+                        resize(runtime, width, height);
+                    }
+                    window.request_redraw();
+                });
+            }
             WindowEvent::CloseRequested => {
                 stop_renderer();
                 event_loop.exit();
