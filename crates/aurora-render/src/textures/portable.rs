@@ -113,6 +113,68 @@ pub struct TerrainResources {
     pub pages: Vec<u32>,
 }
 
+/// Complete sampled slots for a lit PBR terrain draw, captured with its frame.
+/// The first 17 entries retain the terrain mapping order; the remainder
+/// covers the dynamically indexed projector and snow paths and white fallback.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LitTerrainResources {
+    pub frame: u64,
+    pub slots: Vec<u32>,
+    pub pages: EnvironmentPages,
+}
+
+impl LitTerrainResources {
+    /// Validate against the frame being submitted and the limits left after
+    /// the other shader groups. Call before creating any terrain GPU objects.
+    pub fn validate(&self, frame: u64, textures: u32, samplers: u32, bindings: u32) -> Result<(), Error> {
+        if self.frame != frame {
+            return Err(Error::InvalidFrame);
+        }
+        unified_budget(self.pages.pages.len(), textures, samplers, bindings)
+    }
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+fn lit_terrain_resources(
+    frame: u64,
+    expected_frame: u64,
+    terrain: &[u32],
+    projectors: &[Option<u32>],
+    snow: &[u32],
+    locations: &[u32],
+    allocated: impl Fn(u32) -> bool,
+    page_present: impl Fn(u32) -> bool,
+    textures: u32,
+    samplers: u32,
+    bindings: u32,
+) -> Result<LitTerrainResources, Error> {
+    if frame != expected_frame {
+        return Err(Error::InvalidFrame);
+    }
+    if terrain.len() != 17 {
+        return Err(Error::InvalidPlan);
+    }
+    let mut slots = terrain.to_vec();
+    slots.push(0);
+    slots.extend(projectors.iter().flatten().copied());
+    slots.extend_from_slice(snow);
+    for &slot in &slots {
+        if !allocated(slot) {
+            return Err(Error::UnresolvedSlot(slot));
+        }
+    }
+    let pages = environment_pages(&slots, locations, u32::MAX)?;
+    // The unified group reserves four material textures and one sampler.
+    unified_budget(pages.pages.len(), textures, samplers, bindings)?;
+    for &page in &pages.pages {
+        if !page_present(page) {
+            return Err(Error::MissingPage(page));
+        }
+    }
+    Ok(LitTerrainResources { frame, slots, pages })
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct TerrainBatch {
     pub draws: Range<usize>,
@@ -411,6 +473,7 @@ pub(crate) struct DynamicFrame {
     pub locations: Vec<u32>,
     pub pages: Vec<(u32, wgpu::TextureView)>,
     pub sampler: wgpu::Sampler,
+    pub lit_terrain: Vec<LitTerrainResources>,
 }
 
 /// Resolve the actual slots used by a terrain, sky, or water draw. A draw
@@ -813,6 +876,29 @@ pub fn terrain_scene_wgsl(bindings: &TerrainBindings, material_locations: &[(u32
 #[cfg(test)]
 mod terrain_binding_tests {
     use super::*;
+
+    #[test]
+    fn lit_terrain_capture_includes_dynamic_slots_and_checks_limits_and_frame() {
+        let terrain = [1; 17];
+        let locations: Vec<_> = (0..24).map(|i| i << LAYER_BITS).collect();
+        let capture = lit_terrain_resources(9, 9, &terrain, &[Some(2), None, Some(3)], &[4, 5], &locations,
+            |_| true, |_| true, 10, 1, 11).unwrap();
+        assert_eq!(&capture.slots[17..], &[0, 2, 3, 4, 5]);
+        assert_eq!(capture.pages.pages, vec![1, 0, 2, 3, 4, 5]);
+        assert_eq!(capture.validate(10, 10, 1, 11), Err(Error::InvalidFrame));
+        assert!(capture.validate(9, 9, 1, 11).is_err());
+        assert!(capture.validate(9, 10, 0, 11).is_err());
+        assert!(capture.validate(9, 10, 1, 10).is_err());
+        assert_eq!(capture.validate(9, 10, 1, 11), Ok(()));
+        assert_eq!(lit_terrain_resources(9, 10, &terrain, &[], &[], &locations,
+            |_| true, |_| true, 10, 1, 11), Err(Error::InvalidFrame));
+        assert_eq!(lit_terrain_resources(9, 9, &terrain, &[Some(2)], &[], &locations,
+            |slot| slot != 2, |_| true, 10, 1, 11), Err(Error::UnresolvedSlot(2)));
+        assert_eq!(lit_terrain_resources(9, 9, &terrain, &[], &[4], &locations,
+            |_| true, |page| page != 4, 10, 1, 11), Err(Error::MissingPage(4)));
+        assert_eq!(lit_terrain_resources(9, 9, &terrain[..16], &[], &[], &locations,
+            |_| true, |_| true, 10, 1, 11), Err(Error::InvalidPlan));
+    }
 
     #[test]
     fn terrain_shader_uses_uploaded_mapping_and_rejects_missing_anchor() {
@@ -1469,6 +1555,26 @@ impl TextureTable {
         validate_dynamic_slots(&slots, |slot| {
             self.store.slots.get(slot as usize).is_some_and(Option::is_some) && self.store.loc.get(slot as usize).is_some()
         })?;
+        // Build from the same authoritative capture as the lists, including
+        // masked PBR terrain. Never consult a later live texture table.
+        let lit_terrain = slots.terrain[lists.terrain.len()..]
+            .iter()
+            .map(|terrain| {
+                lit_terrain_resources(
+                    frame,
+                    frame,
+                    terrain,
+                    &slots.projectors,
+                    &slots.snow,
+                    &self.store.loc,
+                    |slot| self.store.slots.get(slot as usize).is_some_and(Option::is_some),
+                    |page| self.store.page(page).is_some(),
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut all = slots.for_draw(0..slots.particles.len(), true)?;
         all.extend(slots.terrain.iter().flatten().copied());
         all.extend(slots.sky.iter().copied());
@@ -1491,6 +1597,7 @@ impl TextureTable {
             locations: self.store.loc.clone(),
             pages,
             sampler: self.sampler.clone(),
+            lit_terrain,
         })
     }
 
