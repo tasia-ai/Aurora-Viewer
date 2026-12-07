@@ -116,7 +116,7 @@ fn gbuf_wanted(device: &wgpu::Device, external: bool, wide: &[u32], s: &RenderSe
         .then(|| gbuf_format(s.normal_precision.high(s.ssr, traced), wide.contains(&samples)))
 }
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]

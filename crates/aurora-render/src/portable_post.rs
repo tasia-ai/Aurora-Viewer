@@ -16,6 +16,8 @@ pub(crate) struct PortablePost {
 pub(crate) struct PortablePostTargets {
     pub(crate) scene: wgpu::Texture,
     pub(crate) scene_view: wgpu::TextureView,
+    pub(crate) depth: wgpu::Texture,
+    pub(crate) depth_view: wgpu::TextureView,
     _black: wgpu::Texture,
     pub(crate) scene_group: wgpu::BindGroup,
     pub(crate) bloom_group: wgpu::BindGroup,
@@ -28,6 +30,19 @@ fn check_size(width: u32, height: u32, max: u32) -> Result<(), String> {
         return Err(format!("invalid portable post target size {width}x{height} (limit {max})"));
     }
     Ok(())
+}
+
+fn depth_descriptor(width: u32, height: u32) -> wgpu::TextureDescriptor<'static> {
+    wgpu::TextureDescriptor {
+        label: Some("portable scene depth"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: crate::renderer::DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    }
 }
 
 impl PortablePost {
@@ -59,6 +74,10 @@ impl PortablePost {
         };
         let scene = make_texture("portable post HDR", width, height);
         let scene_view = scene.create_view(&Default::default());
+        // The scene and its depth attachment are replaced as one transaction.
+        // Portable forward pipelines use the same reverse-depth format as native.
+        let depth = device.create_texture(&depth_descriptor(width, height));
+        let depth_view = depth.create_view(&Default::default());
         let black = make_texture("portable post disabled effects", 1, 1);
         let black_view = black.create_view(&Default::default());
         let scene_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -81,7 +100,7 @@ impl PortablePost {
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(error.to_string());
         }
-        Ok(PortablePostTargets { scene, scene_view, _black: black, scene_group, bloom_group, width, height })
+        Ok(PortablePostTargets { scene, scene_view, depth, depth_view, _black: black, scene_group, bloom_group, width, height })
     }
 }
 
@@ -222,6 +241,15 @@ mod tests {
     }
 
     #[test]
+    fn scene_depth_matches_forward_pipelines_and_target_size() {
+        let desc = depth_descriptor(800, 600);
+        assert_eq!((desc.size.width, desc.size.height, desc.size.depth_or_array_layers), (800, 600, 1));
+        assert_eq!(desc.format, crate::renderer::DEPTH_FORMAT);
+        assert_eq!(desc.sample_count, 1);
+        assert_eq!(desc.usage, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    }
+
+    #[test]
     fn post_shader_is_portable_and_has_expected_resources() {
         let module = naga::front::wgsl::parse_str(SOURCE).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
@@ -257,7 +285,9 @@ mod tests {
             &device, wgpu::TextureFormat::Bgra8Unorm, 8, 8, &sampler, &uniform,
         ))
         .expect("post pipeline and targets");
+        assert_eq!((targets.depth.width(), targets.depth.height()), (8, 8));
         assert!(pollster::block_on(targets.resize(&post, &device, 16, 8, &sampler, &uniform)).is_ok());
+        assert_eq!((targets.depth.width(), targets.depth.height()), (16, 8));
         assert!(pollster::block_on(targets.resize(&post, &device, 0, 8, &sampler, &uniform)).is_err());
         assert_eq!((targets.width, targets.height), (16, 8));
         assert!(pollster::block_on(create(&device, wgpu::TextureFormat::Depth32Float)).is_err());
