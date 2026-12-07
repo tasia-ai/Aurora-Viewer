@@ -400,7 +400,8 @@ async fn diagnostic_map(buffer: &wgpu::Buffer) -> Result<Vec<u8>, String> {
         match state.0 { Some(ok) => std::task::Poll::Ready(ok), None => { state.1 = Some(cx.waker().clone()); std::task::Poll::Pending } }
     }).await;
     if !success { return Err("offline diagnostic mapping failed".into()); }
-    let bytes = buffer.slice(..).get_mapped_range().to_vec();
+    let bytes = buffer.slice(..).get_mapped_range()
+        .map_err(|_| "offline diagnostic mapped range unavailable".to_string())?.to_vec();
     buffer.unmap();
     Ok(bytes)
 }
