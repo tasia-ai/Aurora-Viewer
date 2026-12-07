@@ -1574,9 +1574,11 @@ fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
         // Cube arrays are part of core WebGPU, not an optional binding-array
         // feature. An empty Naga capability set models a downlevel target,
         // and incorrectly rejects the scene's reflection and irradiance probes.
+        // Likewise, unpack2x16float is a core packing builtin, independent of
+        // the optional f16 scalar and arithmetic feature.
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::CUBE_ARRAY_TEXTURES,
+            naga::valid::Capabilities::CUBE_ARRAY_TEXTURES | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
         )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
