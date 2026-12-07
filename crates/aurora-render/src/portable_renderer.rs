@@ -148,6 +148,7 @@ impl<'window> PortableRenderer<'window> {
             return Err("plaza upload requires the offline opaque renderer".into());
         }
         let (vertex_size, index_size) = plaza_buffer_sizes(vertices.len(), indices.len(), self.device.limits().max_buffer_size)?;
+        validate_plaza_indices(vertices.len(), indices)?;
         let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let vertex = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -211,6 +212,13 @@ struct PlazaBuffers {
     _index: wgpu::Buffer,
 }
 
+fn validate_plaza_indices(vertices: usize, indices: &[u32]) -> Result<(), String> {
+    if indices.iter().any(|&index| u64::from(index) >= vertices as u64) {
+        return Err("plaza index refers to a missing vertex".into());
+    }
+    Ok(())
+}
+
 fn plaza_buffer_sizes(vertices: usize, indices: usize, limit: u64) -> Result<(u64, u64), String> {
     fn size(count: usize, element: usize, limit: u64, name: &str) -> Result<u64, String> {
         let bytes = count.checked_mul(element)
@@ -244,6 +252,13 @@ mod plaza_size_tests {
         assert!(plaza_buffer_sizes(1, usize::MAX, u64::MAX).is_err());
         assert!(plaza_buffer_sizes(2, 3, vertex * 2 - 1).is_err());
         assert!(plaza_buffer_sizes(1, 100, vertex).is_err());
+    }
+
+    #[test]
+    fn indices_must_refer_to_uploaded_vertices() {
+        assert!(validate_plaza_indices(3, &[0, 1, 2]).is_ok());
+        assert!(validate_plaza_indices(3, &[0, 3]).is_err());
+        assert!(validate_plaza_indices(0, &[0]).is_err());
     }
 }
 

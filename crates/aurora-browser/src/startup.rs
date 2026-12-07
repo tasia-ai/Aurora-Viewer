@@ -125,7 +125,7 @@ impl ApplicationHandler for App {
                         state.renderer = Some(renderer);
                     }
                     // A device is not a presented scene frame.
-                    status("Offline plaza buffers uploaded; scene submission is not connected yet.");
+                    status("Renderer unavailable: offline plaza camera, material textures and scene submission are not connected.");
                     let pending = runtime.borrow().pending_size;
                     if let Some((width, height)) = pending {
                         resize(runtime, width, height);
