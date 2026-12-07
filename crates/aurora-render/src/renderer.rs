@@ -2539,6 +2539,105 @@ fn portable_opaque_supported(multisampled: bool, gbuffer: bool, gpu_culled: bool
     !multisampled && !gbuffer && !gpu_culled
 }
 
+/// Construct only the single-sample forward PBR terrain variant. Its ordered
+/// draws, layouts and specialized shader all belong to the same frame.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code, clippy::too_many_arguments)]
+fn portable_terrain_submission(
+    device: &wgpu::Device,
+    frame_layout: &wgpu::BindGroupLayout,
+    records_layout: &wgpu::BindGroupLayout,
+    dynamic: &crate::textures::portable::DynamicFrame,
+    frame: u64,
+    draws: &[DrawCmd],
+    plan: &[crate::textures::portable::TerrainBatch],
+    terrain_offset: usize,
+    material_locations: &[(u32, u32)],
+    remaining_textures: u32,
+    remaining_samplers: u32,
+    multisampled: bool,
+    gbuffer: bool,
+    gpu_culled: bool,
+) -> Result<crate::textures::portable::TerrainSubmission, crate::textures::portable::Error> {
+    use crate::textures::portable::{self, Error, TerrainBindings, TerrainSubmission};
+
+    if dynamic.frame != frame {
+        return Err(Error::InvalidFrame);
+    }
+    if !portable_opaque_supported(multisampled, gbuffer, gpu_culled) {
+        return Err(Error::InvalidPlan);
+    }
+    portable::check_scene_groups(device.limits().max_bind_groups)?;
+    portable::check_probe_layers(device.limits().max_texture_array_layers, 1)?;
+    portable::terrain_direct_draws(draws, plan)?;
+    for &(slot, location) in material_locations {
+        if dynamic.locations.get(slot as usize).copied() != Some(location) {
+            return Err(Error::UnresolvedSlot(slot));
+        }
+    }
+    // Validate every member of a coalesced batch, not only its first draw.
+    for batch in plan {
+        for index in batch.draws.clone() {
+            let captured = dynamic.lit_terrain.get(terrain_offset.checked_add(index).ok_or(Error::InvalidPlan)?)
+                .ok_or(Error::InvalidPlan)?;
+            captured.validate(dynamic.frame, remaining_textures, remaining_samplers, device.limits().max_bindings_per_bind_group)?;
+            if captured.slots.get(..17) != Some(batch.resources.slots.as_slice())
+                || captured.pages.locations.get(..17) != Some(batch.resources.locations.as_slice())
+            {
+                return Err(Error::InvalidPlan);
+            }
+        }
+    }
+    let mut resources = Vec::with_capacity(plan.len());
+    for batch in plan {
+        let index = terrain_offset.checked_add(batch.draws.start).ok_or(Error::InvalidPlan)?;
+        let bindings = TerrainBindings::new(device, dynamic, dynamic.frame, index, &batch.resources, 2, 3, remaining_textures, remaining_samplers)?;
+        let source = portable::terrain_scene_wgsl(&bindings, material_locations)?;
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("portable PBR terrain"),
+            bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(&bindings.materials.layout), Some(&bindings.mapping_layout)],
+            immediate_size: 0,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("portable PBR terrain"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("portable PBR terrain"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_terrain_pbr"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout()), Some(skin_layout())],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_terrain_pbr"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        resources.push((bindings, pipeline));
+    }
+    TerrainSubmission::new(device, dynamic.frame, draws, plan, resources, remaining_textures, remaining_samplers)
+}
+
 #[cfg(test)]
 mod portable_opaque_tests {
     #[test]
