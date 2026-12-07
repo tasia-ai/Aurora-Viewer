@@ -2539,6 +2539,30 @@ fn portable_opaque_supported(multisampled: bool, gbuffer: bool, gpu_culled: bool
     !multisampled && !gbuffer && !gpu_culled
 }
 
+// A cache belongs to one device. Its owner advances each generation whenever
+// the corresponding external layouts or target configuration are replaced.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TerrainPipelineKey {
+    layout_revision: u64,
+    target_revision: u64,
+    environment_pages: usize,
+    shader: String,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct TerrainPipelineCache {
+    entries: Vec<(TerrainPipelineKey, wgpu::RenderPipeline)>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl TerrainPipelineCache {
+    fn prepare_revision(&mut self, layout_revision: u64, target_revision: u64) {
+        self.entries.retain(|(key, _)| key.layout_revision == layout_revision && key.target_revision == target_revision);
+    }
+}
+
 /// Construct only the single-sample forward PBR terrain variant. Its ordered
 /// draws, layouts and specialized shader all belong to the same frame.
 #[cfg(target_arch = "wasm32")]
@@ -2549,9 +2573,10 @@ fn portable_terrain_submission(
     records_layout: &wgpu::BindGroupLayout,
     dynamic: &crate::textures::portable::DynamicFrame,
     frame: u64,
-    draws: &[DrawCmd],
-    plan: &[crate::textures::portable::TerrainBatch],
-    terrain_offset: usize,
+    plan: &crate::textures::portable::TerrainPlan,
+    cache: &mut TerrainPipelineCache,
+    layout_revision: u64,
+    target_revision: u64,
     material_locations: &[(u32, u32)],
     remaining_textures: u32,
     remaining_samplers: u32,
@@ -2564,19 +2589,28 @@ fn portable_terrain_submission(
     if dynamic.frame != frame {
         return Err(Error::InvalidFrame);
     }
+    if plan.frame != frame {
+        return Err(Error::InvalidFrame);
+    }
+    if !std::ptr::eq(plan, &dynamic.terrain_pbr) && !std::ptr::eq(plan, &dynamic.terrain_mask) {
+        return Err(Error::InvalidPlan);
+    }
+    let draws = &plan.draws;
+    let terrain_offset = plan.terrain_offset;
+    let batches = &plan.batches;
     if !portable_opaque_supported(multisampled, gbuffer, gpu_culled) {
         return Err(Error::InvalidPlan);
     }
     portable::check_scene_groups(device.limits().max_bind_groups)?;
     portable::check_probe_layers(device.limits().max_texture_array_layers, 1)?;
-    portable::terrain_direct_draws(draws, plan)?;
+    portable::terrain_direct_draws(draws, batches)?;
     for &(slot, location) in material_locations {
         if dynamic.locations.get(slot as usize).copied() != Some(location) {
             return Err(Error::UnresolvedSlot(slot));
         }
     }
     // Validate every member of a coalesced batch, not only its first draw.
-    for batch in plan {
+    for batch in batches {
         for index in batch.draws.clone() {
             let captured = dynamic.lit_terrain.get(terrain_offset.checked_add(index).ok_or(Error::InvalidPlan)?)
                 .ok_or(Error::InvalidPlan)?;
@@ -2588,11 +2622,17 @@ fn portable_terrain_submission(
             }
         }
     }
-    let mut resources = Vec::with_capacity(plan.len());
-    for batch in plan {
+    cache.prepare_revision(layout_revision, target_revision);
+    let mut resources = Vec::with_capacity(batches.len());
+    for batch in batches {
         let index = terrain_offset.checked_add(batch.draws.start).ok_or(Error::InvalidPlan)?;
         let bindings = TerrainBindings::new(device, dynamic, dynamic.frame, index, &batch.resources, 2, 3, remaining_textures, remaining_samplers)?;
         let source = portable::terrain_scene_wgsl(&bindings, material_locations)?;
+        let key = TerrainPipelineKey { layout_revision, target_revision, environment_pages: dynamic.lit_terrain[index].pages.pages.len(), shader: source.clone() };
+        if let Some((_, pipeline)) = cache.entries.iter().find(|(existing, _)| *existing == key) {
+            resources.push((bindings, pipeline.clone()));
+            continue;
+        }
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("portable PBR terrain"),
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(&bindings.materials.layout), Some(&bindings.mapping_layout)],
@@ -2633,9 +2673,14 @@ fn portable_terrain_submission(
             multiview_mask: None,
             cache: None,
         });
+        // Texture churn can generate many specialized shaders across frames.
+        if cache.entries.len() >= 64 {
+            cache.entries.remove(0);
+        }
+        cache.entries.push((key, pipeline.clone()));
         resources.push((bindings, pipeline));
     }
-    TerrainSubmission::new(device, dynamic.frame, draws, plan, resources, remaining_textures, remaining_samplers)
+    TerrainSubmission::new(device, dynamic.frame, draws, batches, resources, remaining_textures, remaining_samplers)
 }
 
 #[cfg(test)]
@@ -2646,6 +2691,24 @@ mod portable_opaque_tests {
         assert!(!super::portable_opaque_supported(true, false, false));
         assert!(!super::portable_opaque_supported(false, true, false));
         assert!(!super::portable_opaque_supported(false, false, true));
+    }
+
+    #[test]
+    fn terrain_pipeline_key_invalidates_layout_target_and_shader_changes() {
+        let key = super::TerrainPipelineKey { layout_revision: 1, target_revision: 1, environment_pages: 2, shader: "shader".into() };
+        assert_eq!(key, key.clone());
+        let mut changed = key.clone();
+        changed.layout_revision += 1;
+        assert_ne!(key, changed);
+        changed = key.clone();
+        changed.target_revision += 1;
+        assert_ne!(key, changed);
+        changed = key.clone();
+        changed.environment_pages += 1;
+        assert_ne!(key, changed);
+        changed = key.clone();
+        changed.shader.push('x');
+        assert_ne!(key, changed);
     }
 }
 

@@ -181,6 +181,43 @@ pub struct TerrainBatch {
     pub resources: TerrainResources,
 }
 
+/// Draw commands and resource mappings captured together, never reconstructed
+/// from the live record store or texture table during submission.
+#[derive(Debug)]
+pub struct TerrainPlan {
+    pub frame: u64,
+    pub draws: Vec<DrawCmd>,
+    pub batches: Vec<TerrainBatch>,
+    pub terrain_offset: usize,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn captured_terrain_plan(frame: u64, draws: &[DrawCmd], captured: &[LitTerrainResources], terrain_offset: usize) -> Result<TerrainPlan, Error> {
+    let end = terrain_offset.checked_add(draws.len()).ok_or(Error::InvalidPlan)?;
+    let entries = captured.get(terrain_offset..end).ok_or(Error::InvalidPlan)?;
+    let mut batches: Vec<TerrainBatch> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.frame != frame {
+            return Err(Error::InvalidFrame);
+        }
+        let slots: [u32; 17] = entry.slots.get(..17).ok_or(Error::InvalidPlan)?.try_into().map_err(|_| Error::InvalidPlan)?;
+        let locations: [(u32, u32); 17] = entry.pages.locations.get(..17).ok_or(Error::InvalidPlan)?.try_into().map_err(|_| Error::InvalidPlan)?;
+        // Terrain pages precede all lighting pages in the captured list.
+        let page_count = locations.iter().map(|(page, _)| *page as usize + 1).max().ok_or(Error::InvalidPlan)?;
+        let pages = entry.pages.pages.get(..page_count).ok_or(Error::InvalidPlan)?.to_vec();
+        let resources = TerrainResources { slots, locations, pages };
+        if let Some(last) = batches.last_mut() {
+            if last.resources == resources && entries[index - 1] == *entry {
+                last.draws.end += 1;
+                continue;
+            }
+        }
+        batches.push(TerrainBatch { draws: index..index + 1, resources });
+    }
+    terrain_direct_draws(draws, &batches)?;
+    Ok(TerrainPlan { frame, draws: draws.to_vec(), batches, terrain_offset })
+}
+
 /// Validate the complete ordered submission before starting a render pass.
 /// A malformed batch must never cause a partially rendered terrain.
 pub fn terrain_direct_draws(draws: &[DrawCmd], batches: &[TerrainBatch]) -> Result<Vec<DirectDraw>, Error> {
@@ -491,6 +528,8 @@ pub(crate) struct DynamicFrame {
     pub pages: Vec<(u32, wgpu::TextureView)>,
     pub sampler: wgpu::Sampler,
     pub lit_terrain: Vec<LitTerrainResources>,
+    pub terrain_pbr: TerrainPlan,
+    pub terrain_mask: TerrainPlan,
 }
 
 /// Resolve the actual slots used by a terrain, sky, or water draw. A draw
@@ -1617,6 +1656,8 @@ impl TextureTable {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let terrain_pbr = captured_terrain_plan(frame, &lists.terrain_pbr, &lit_terrain, 0)?;
+        let terrain_mask = captured_terrain_plan(frame, &lists.terrain_mask, &lit_terrain, lists.terrain_pbr.len())?;
         let mut all = slots.for_draw(0..slots.particles.len(), true)?;
         all.extend(slots.terrain.iter().flatten().copied());
         all.extend(slots.sky.iter().copied());
@@ -1640,6 +1681,8 @@ impl TextureTable {
             pages,
             sampler: self.sampler.clone(),
             lit_terrain,
+            terrain_pbr,
+            terrain_mask,
         })
     }
 
@@ -1899,6 +1942,27 @@ mod tests {
             record,
             bounds: [0.0; 4],
         }
+    }
+
+    #[test]
+    fn terrain_plan_owns_draws_and_rejects_stale_or_incomplete_capture() {
+        let captured = || LitTerrainResources {
+            frame: 7,
+            slots: vec![0; 18],
+            pages: EnvironmentPages { pages: vec![3], locations: vec![(0, 0); 18] },
+        };
+        let mut draws = vec![draw(1), draw(2)];
+        let mut entries = vec![captured(), captured()];
+        let plan = captured_terrain_plan(7, &draws, &entries, 0).unwrap();
+        assert_eq!(plan.batches.len(), 1);
+        draws[0].record = 9;
+        entries[0].slots[0] = 5;
+        assert_eq!(plan.draws[0].record, 1);
+        assert_eq!(plan.batches[0].resources.slots[0], 0);
+        assert!(matches!(captured_terrain_plan(8, &draws, &entries, 0), Err(Error::InvalidFrame)));
+        assert!(matches!(captured_terrain_plan(7, &draws, &entries, 1), Err(Error::InvalidPlan)));
+        entries[1].pages.locations.truncate(16);
+        assert!(matches!(captured_terrain_plan(7, &draws, &entries, 0), Err(Error::InvalidPlan)));
     }
 
     #[test]
