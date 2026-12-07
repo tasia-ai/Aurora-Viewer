@@ -1844,8 +1844,13 @@ impl Renderer {
             #[cfg(target_arch = "wasm32")]
             portable_blend: Some(self.textures.snapshot_blend(index, &spent.lists.blend, &self.records)),
             #[cfg(target_arch = "wasm32")]
-            portable_opaque: [&spent.lists.opaque, &spent.lists.opaque_2s, &spent.lists.mask, &spent.lists.mask_2s]
-                .map(|draws| Some(self.textures.snapshot_blend(index, draws, &self.records))),
+            portable_opaque: [
+                &spent.lists.opaque,
+                &spent.lists.opaque_two_sided,
+                &spent.lists.mask,
+                &spent.lists.mask_two_sided,
+            ]
+            .map(|draws| Some(self.textures.snapshot_blend(index, draws, &self.records))),
             output,
             index,
             writes: spent.writes,
