@@ -2318,7 +2318,6 @@ impl PortableSceneReadiness {
         self.material_budget && self.scene_groups && self.minimum_environment_budget && self.frame_and_postprocess
     }
 
-    #[cfg(any(test, target_arch = "wasm32"))]
     fn assess(limits: &wgpu::Limits) -> Self {
         use crate::textures::portable;
 
@@ -2343,10 +2342,24 @@ impl PortableSceneReadiness {
             material_budget: material,
             scene_groups: groups,
             minimum_environment_budget: environment,
-            // Device creation and the remaining native frame/postprocess
-            // passes have not been ported, even for an offline scene.
+            // The remaining native frame/postprocess passes have not been
+            // ported, even for an offline scene.
             frame_and_postprocess: false,
         }
+    }
+}
+
+// Request only the assessed adapter's supported limits, without the native
+// renderer's binding-array, indirect-draw or experimental features. Device
+// creation alone does not establish that the portable frame graph is ready.
+fn portable_device_descriptor(limits: &wgpu::Limits) -> wgpu::DeviceDescriptor<'static> {
+    wgpu::DeviceDescriptor {
+        label: Some("aurora portable"),
+        required_features: wgpu::Features::empty(),
+        required_limits: limits.clone(),
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: wgpu::MemoryHints::default(),
+        trace: wgpu::Trace::Off,
     }
 }
 
@@ -2386,7 +2399,18 @@ fn device_path(
 
 #[cfg(test)]
 mod device_path_tests {
-    use super::{DevicePath, PortableSceneReadiness, device_path, scene_gpu_culling};
+    use super::{DevicePath, PortableSceneReadiness, device_path, portable_device_descriptor, scene_gpu_culling};
+
+    #[test]
+    fn portable_descriptor_uses_assessed_limits_without_native_features() {
+        let mut limits = wgpu::Limits::default();
+        limits.max_binding_array_elements_per_shader_stage = 0;
+        limits.max_sampled_textures_per_shader_stage = 5;
+        let descriptor = portable_device_descriptor(&limits);
+        assert!(descriptor.required_features.is_empty());
+        assert_eq!(descriptor.required_limits.max_binding_array_elements_per_shader_stage, 0);
+        assert_eq!(descriptor.required_limits.max_sampled_textures_per_shader_stage, 5);
+    }
 
     #[test]
     fn portable_scene_always_builds_cpu_draw_lists() {
@@ -2497,9 +2521,22 @@ async fn open_device(
         alim.max_storage_buffers_per_shader_stage
     );
     let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
-    #[cfg(target_arch = "wasm32")]
-    let portable_scene = PortableSceneReadiness::assess(&alim);
-    #[cfg(not(target_arch = "wasm32"))]
+    if cfg!(target_arch = "wasm32") {
+        let portable_scene = PortableSceneReadiness::assess(&alim);
+        if !portable_scene.material_budget || !portable_scene.scene_groups || !portable_scene.minimum_environment_budget {
+            return Err(RenderError::Device("portable scene resource limits are insufficient".into()));
+        }
+        let (_device, _queue) = adapter
+            .request_device(&portable_device_descriptor(&alim))
+            .await
+            .map_err(|e| RenderError::Device(e.to_string()))?;
+        if !portable_scene.ready() {
+            return Err(RenderError::Device("portable scene pipeline is not ready".into()));
+        }
+        // The native renderer must not receive this device, even if a future
+        // readiness change accidentally reports success before wiring startup.
+        return Err(RenderError::Device("portable scene pipeline is not wired to renderer startup".into()));
+    }
     let portable_scene = PortableSceneReadiness::default();
     let path = device_path(
         cfg!(target_arch = "wasm32"),
