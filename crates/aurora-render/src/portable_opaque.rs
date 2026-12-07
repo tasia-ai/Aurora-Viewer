@@ -5,6 +5,9 @@
 #![allow(dead_code)]
 
 const SOURCE: &str = include_str!("shaders/portable_opaque.wgsl");
+// Not yet installed in a pipeline: the caller must supply the required
+// per-fragment desktop lighting and ramp values before drawing terrain.
+const TERRAIN_SOURCE: &str = include_str!("shaders/portable_terrain.wgsl");
 
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Snorm8x4, 2 => Float32x2
@@ -270,6 +273,34 @@ impl OfflineOpaque {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_terrain_helpers_validate_and_follow_desktop_constants() {
+        let module = naga::front::wgsl::parse_str(TERRAIN_SOURCE)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(TERRAIN_SOURCE)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module).expect("compact terrain helpers");
+        let desktop = include_str!("shaders/env.wgsl");
+        for line in [
+            "let p0 = vec3<f32>(0.62, 0.55, 0.40);",
+            "let p1 = vec3<f32>(0.20, 0.32, 0.14);",
+            "let p2 = vec3<f32>(0.30, 0.25, 0.18);",
+            "let p3 = vec3<f32>(0.42, 0.42, 0.44);",
+            "return vec4<f32>(af * a1, af * (1.0 - a1), (1.0 - af) * a2, (1.0 - af) * (1.0 - a2));",
+        ] {
+            assert!(desktop.contains(line), "desktop changed: {line}");
+            assert!(TERRAIN_SOURCE.contains(line), "compact changed: {line}");
+        }
+        let common = include_str!("shaders/common.wgsl");
+        for line in [
+            "let lo = c / 12.92;",
+            "let hi = pow((max(c, vec3<f32>(0.0)) + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));",
+            "let effect = occluded - vec3<f32>(0.2 * (occluded.r + occluded.g + occluded.b) / 3.0);",
+        ] {
+            assert!(common.contains(line), "desktop changed: {line}");
+            assert!(TERRAIN_SOURCE.contains(line), "compact changed: {line}");
+        }
+    }
 
     #[test]
     fn offline_opaque_pipeline_initializes_on_a_default_limit_device() {
