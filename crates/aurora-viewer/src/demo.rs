@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 #[path = "demo_terrain_data.rs"]
 mod terrain_data;
+#[path = "demo_plaza_data.rs"]
+mod plaza_data;
 
 #[path = "demo_anti_spam.rs"]
 pub mod anti_spam;
@@ -435,7 +437,7 @@ pub fn floor_at(x: f32, y: f32) -> f32 {
     if let Some(floor) = neon_room::floor_under(x, y) {
         return floor;
     }
-    let (cx, cy) = (140.0, 130.0);
+    let (cx, cy) = plaza_data::CENTER;
     let terrain = height(x, y);
     if (x - cx).hypot(y - cy) <= 12.0 {
         terrain.max(height(cx, cy) + 0.35)
@@ -5194,12 +5196,12 @@ pub fn events() -> Vec<NetEvent> {
     let tube = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 30000, 0);
     let cutbox = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 20000, 12500);
     let mut objs = Vec::new();
-    let mut id = 100;
+    let mut id = plaza_data::FLOOR_ID;
     let mut add = |o: ObjectUpdate| {
         objs.push(o);
     };
     // plaza
-    let (cx, cy) = (140.0, 130.0);
+    let (cx, cy) = plaza_data::CENTER;
     add(prim(
         id,
         Vec3::new(cx, cy, g(cx, cy) + 0.1),
@@ -5211,12 +5213,11 @@ pub fn events() -> Vec<NetEvent> {
         "",
     ));
     id += 1;
-    for k in 0..8 {
-        let a = k as f32 / 8.0 * std::f32::consts::TAU;
-        let (x, y) = (cx + a.cos() * 10.0, cy + a.sin() * 10.0);
-        let c = if k % 2 == 0 { violet } else { indigo };
+    for pillar in plaza_data::pillars() {
+        let (x, y) = (pillar.x, pillar.y);
+        let c = if pillar.violet { violet } else { indigo };
         add(prim(
-            id,
+            pillar.column_id,
             Vec3::new(x, y, g(cx, cy) + 3.0),
             Quat::IDENTITY,
             Vec3::new(0.6, 0.6, 5.5),
@@ -5227,7 +5228,7 @@ pub fn events() -> Vec<NetEvent> {
         ));
         id += 1;
         add(prim(
-            id,
+            pillar.light_id,
             Vec3::new(x, y, g(cx, cy) + 6.0),
             Quat::IDENTITY,
             Vec3::new(0.9, 0.9, 0.9),

@@ -12,6 +12,10 @@ mod calc;
 #[path = "../../aurora-viewer/src/demo_terrain_data.rs"]
 pub mod demo_terrain;
 
+/// Placements of the desktop demo's real plaza, with no network access.
+#[path = "../../aurora-viewer/src/demo_plaza_data.rs"]
+pub mod demo_plaza;
+
 #[cfg(any(target_arch = "wasm32", test))]
 use std::cell::RefCell;
 
