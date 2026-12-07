@@ -2544,6 +2544,18 @@ fn portable_opaque_supported(multisampled: bool, gbuffer: bool, gpu_culled: bool
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
+fn portable_scene_preparation<T>(
+    blend: &Result<T, crate::textures::portable::Error>,
+    opaque: &[Result<T, crate::textures::portable::Error>],
+) -> Result<(), crate::textures::portable::Error> {
+    blend.as_ref().map_err(|error| *error)?;
+    for pass in opaque {
+        pass.as_ref().map_err(|error| *error)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
 fn terrain_snapshot_frame(frame: u64, dynamic: u64, materials: u64) -> Result<(), crate::textures::portable::Error> {
     if dynamic != frame || materials != frame {
         return Err(crate::textures::portable::Error::InvalidFrame);
@@ -2932,6 +2944,22 @@ fn portable_terrain_submission(
 
 #[cfg(test)]
 mod portable_opaque_tests {
+    #[test]
+    fn missing_portable_scene_pass_refuses_the_entire_frame() {
+        use crate::textures::portable::Error;
+        let good = Ok(());
+        assert_eq!(super::portable_scene_preparation(&good, &[good; 4]), Ok(()));
+        assert_eq!(
+            super::portable_scene_preparation(&Err(Error::MissingFrame), &[good; 4]),
+            Err(Error::MissingFrame)
+        );
+        for index in 0..4 {
+            let mut opaque = [good; 4];
+            opaque[index] = Err(Error::InvalidFrame);
+            assert_eq!(super::portable_scene_preparation(&good, &opaque), Err(Error::InvalidFrame));
+        }
+    }
+
     #[test]
     fn sky_cache_keys_layout_shader_and_targets_and_is_bounded() {
         use super::{SkyPipelineCache, SkyPipelineKey};
@@ -10348,16 +10376,6 @@ impl Backend {
         #[cfg(target_arch = "wasm32")]
         let portable_opaque: Vec<_> = packet.portable_opaque.iter().enumerate()
             .map(|(index, frame)| prepare_portable(frame.as_ref(), true, index >= 2)).collect();
-        #[cfg(target_arch = "wasm32")]
-        if let Err(error) = &portable_blend {
-            log::warn!("portable ordered blend unavailable for frame {}: {error:?}", packet.index);
-        }
-        #[cfg(target_arch = "wasm32")]
-        for result in &portable_opaque {
-            if let Err(error) = result {
-                log::warn!("portable opaque or mask unavailable for frame {}: {error:?}", packet.index);
-            }
-        }
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
         if self.remake && self.oom.targets_due(Instant::now()) {
@@ -12140,6 +12158,14 @@ impl Backend {
                 self.occlusion.visibility(),
                 ts,
             );
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        if let Err(error) = portable_scene_preparation(&portable_blend, &portable_opaque) {
+            stats.presented = false;
+            log::error!("portable scene preparation failed for frame {index}: {error:?}");
+            let spent = Spent { writes, lists: draw_lists };
+            return self.skip(index, stats, upload_cmds, frame_uploads, spent);
         }
 
         #[cfg(target_arch = "wasm32")]
