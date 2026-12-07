@@ -108,7 +108,84 @@ pub(crate) struct OfflineOpaque {
     pub(crate) frame_bind_group: wgpu::BindGroup,
 }
 
+/// Only the built-in blank texture used by the shared demo plaza. This is not
+/// an asset resolver and cannot accept IDs or data from a grid or a cache.
+pub(crate) struct PlazaMaterial {
+    _texture: wgpu::Texture,
+    _view: wgpu::TextureView,
+    _sampler: wgpu::Sampler,
+    _layers: wgpu::Buffer,
+    pub(crate) bind_group: wgpu::BindGroup,
+}
+
 impl OfflineOpaque {
+    pub(crate) async fn plaza_material(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<PlazaMaterial, String> {
+        let limits = device.limits();
+        if limits.max_texture_dimension_2d < 1 || limits.max_texture_array_layers < 1
+            || limits.max_uniform_buffer_binding_size < 16 || limits.max_buffer_size < 16
+        {
+            return Err("offline plaza material exceeds device limits".into());
+        }
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offline plaza built-in blank"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            texture.as_image_copy(),
+            &crate::textures::WHITE_TEXEL,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+            size,
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let layers = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offline plaza material layers"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&layers, 0, bytemuck::cast_slice(&[0u32; 4]));
+        // The shader currently samples only base_map. The other bindings are
+        // required by its layout but never sampled; no missing material data
+        // is interpreted as a real normal, metallic or emissive map.
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("offline plaza built-in blank material"),
+            layout: &self.layouts[2],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry { binding: 5, resource: layers.as_entire_binding() },
+            ],
+        });
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("offline plaza material upload failed: {error}"));
+        }
+        Ok(PlazaMaterial { _texture: texture, _view: view, _sampler: sampler, _layers: layers, bind_group })
+    }
+
     pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
         let frame_size = std::mem::size_of::<Frame>() as u64;
         if frame_size > device.limits().max_buffer_size
@@ -208,6 +285,8 @@ mod tests {
         let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
         pollster::block_on(resources.upload_camera(&device, &queue, view, projection, eye))
             .expect("compact camera upload");
+        let _material = pollster::block_on(resources.plaza_material(&device, &queue))
+            .expect("built-in plaza material upload and bind group");
     }
 
     #[test]
@@ -222,6 +301,10 @@ mod tests {
         let expected: Vec<_> = entries().iter().enumerate().flat_map(|(group, entries)| entries.iter().map(move |e| (group as u32, e.binding))).collect();
         assert_eq!(actual, expected);
         assert_eq!(entries()[2].iter().filter(|e| matches!(e.ty, wgpu::BindingType::Texture { .. })).count(), 4);
+        // The three unused bindings must not silently become fabricated maps.
+        assert_eq!(SOURCE.matches("textureSample(").count(), 1);
+        assert!(SOURCE.contains("textureSample(base_map,"));
+        assert_eq!(crate::textures::WHITE_TEXEL, [255; 4]);
         assert_eq!(depth_state().depth_write_enabled, Some(true));
         assert_eq!(depth_state().depth_compare, Some(wgpu::CompareFunction::GreaterEqual));
         let record = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("DrawRecord")).expect("record").1;

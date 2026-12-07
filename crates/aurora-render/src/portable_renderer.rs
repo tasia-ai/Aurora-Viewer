@@ -16,6 +16,7 @@ pub struct PortableRenderer<'window> {
     post: PortablePost,
     scene: SceneKind,
     plaza_buffers: Option<PlazaBuffers>,
+    plaza_material: Option<crate::portable_opaque::PlazaMaterial>,
     // The producer retains the initial journal until a consumer is ready.
     #[cfg(target_arch = "wasm32")]
     producer: Option<crate::frame_producer::PortableProducer>,
@@ -135,6 +136,7 @@ impl<'window> PortableRenderer<'window> {
             post,
             scene,
             plaza_buffers: None,
+            plaza_material: None,
             #[cfg(target_arch = "wasm32")]
             producer,
             targets: Some(targets),
@@ -183,6 +185,16 @@ impl<'window> PortableRenderer<'window> {
             return Err("camera upload requires the offline opaque renderer".into());
         };
         scene.upload_camera(&self.device, &self.queue, view, projection, eye).await
+    }
+
+    /// Upload the plaza's built-in blank material; arbitrary assets are not accepted.
+    pub async fn upload_plaza_material(&mut self) -> Result<(), String> {
+        let SceneKind::OfflineOpaque(scene) = &self.scene else {
+            return Err("plaza material requires the offline opaque renderer".into());
+        };
+        let material = scene.plaza_material(&self.device, &self.queue).await?;
+        self.plaza_material = Some(material);
+        Ok(())
     }
 
     /// Allocate first, then configure. Invalid sizes or allocation failures

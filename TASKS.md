@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser offline plaza material: upload the renderer's built-in blank texel and retain its compact opaque material bind group; the shared demo plaza uses that built-in texture. The browser path accepts no grid or cache assets. Only the base channel is sampled; lighting and scene submission remain disconnected. GPU and shader tests are added but have not been run locally.
 - 🔧 Browser offline plaza GPU upload: converted vertices and indices are uploaded on the portable renderer's device and queue with checked sizes, index bounds and scoped errors. Camera and material/texture bindings and scene submission remain pending; startup explicitly reports this. Tests added, not run locally.
 - 🔧 Browser plaza geometry: `aurora-browser::plaza_geometry` converts the shared desktop mesher's per-face vertices and indices to compact renderer vertices and u32 indices, retaining materials and object model transforms. The compact shader does not yet consume tangents; conversion is not yet connected to scene submission. Unit tests are included but have not been run.
 - 🔧 Offline browser plaza shared geometry: desktop demo shape parameters and

@@ -127,6 +127,10 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
+                    if let Err(error) = renderer.upload_plaza_material().await {
+                        status(&format!("Renderer unavailable: {error}"));
+                        return;
+                    }
                     if let Err(error) = upload_camera(&renderer, width, height).await {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
@@ -140,7 +144,7 @@ impl ApplicationHandler for App {
                         state.renderer = Some(renderer);
                     }
                     // A device is not a presented scene frame.
-                    status("Renderer unavailable: offline plaza lighting, material textures and scene submission are not connected.");
+                    status("Renderer unavailable: offline plaza lighting and scene submission are not connected.");
                     let pending = runtime.borrow().pending_size;
                     if let Some((width, height)) = pending {
                         resize(runtime, width, height);

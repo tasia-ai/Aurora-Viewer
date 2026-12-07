@@ -37,6 +37,8 @@ pub mod portable;
 
 /// Reserved slots.
 pub const WHITE: u32 = 0;
+/// Texel of the renderer's built-in blank texture (IMG_WHITE).
+pub(crate) const WHITE_TEXEL: [u8; 4] = [255; 4];
 pub const FLAT_NORMAL: u32 = 1;
 pub const BLACK: u32 = 2;
 pub const TRANSPARENT: u32 = 3;
@@ -1459,7 +1461,7 @@ impl TextureTable {
         let mut store = PageStore::new_with_integrated(capacity, page_capacity, max_layers, limits.max_texture_dimension_2d, integrated);
         store.bc7 = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
         for (slot, rgba) in [
-            (WHITE, [255u8, 255, 255, 255]),
+            (WHITE, WHITE_TEXEL),
             (FLAT_NORMAL, [128, 128, 255, 255]),
             (BLACK, [0, 0, 0, 255]),
             (TRANSPARENT, [0, 0, 0, 0]),

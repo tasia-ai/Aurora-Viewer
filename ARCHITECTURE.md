@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The browser offline plaza's compact opaque pipeline uploads the renderer's
+built-in blank texel and retains its material bind group. The shared demo's
+plaza uses that texture on every face; this path accepts no grid asset IDs.
+Only the base map is sampled. Lighting and scene submission remain disconnected.
+
 The browser offline opaque startup converts the shared plaza meshes and uploads
 their compact vertices and absolute indices on the portable renderer's own
 device and queue. Scoped allocation/write errors and size limits fail startup;
