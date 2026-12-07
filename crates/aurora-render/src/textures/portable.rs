@@ -207,6 +207,7 @@ struct TerrainSubmissionBatch {
 
 /// Ordered direct draws with matching, snapshot-specific pipelines and groups.
 pub struct TerrainSubmission {
+    frame: u64,
     draws: Vec<DirectDraw>,
     batches: Vec<TerrainSubmissionBatch>,
 }
@@ -214,7 +215,19 @@ pub struct TerrainSubmission {
 impl TerrainSubmission {
     /// Bindings and pipelines must be built in plan order from the same
     /// snapshot; keep that snapshot's scene alive for the entire pass.
-    pub fn new(draws: &[DrawCmd], plan: &[TerrainBatch], resources: Vec<(TerrainBindings, wgpu::RenderPipeline)>) -> Result<Self, Error> {
+    pub fn new(device: &wgpu::Device, frame: u64, draws: &[DrawCmd], plan: &[TerrainBatch], resources: Vec<(TerrainBindings, wgpu::RenderPipeline)>, textures: u32, samplers: u32) -> Result<Self, Error> {
+        if resources.iter().any(|(bindings, _)| bindings.frame != frame) {
+            return Err(Error::InvalidFrame);
+        }
+        let limits = device.limits();
+        for (bindings, _) in &resources {
+            unified_budget(
+                bindings.materials.environment.len(),
+                textures.min(limits.max_sampled_textures_per_shader_stage),
+                samplers.min(limits.max_samplers_per_shader_stage),
+                limits.max_bindings_per_bind_group,
+            )?;
+        }
         let draws = terrain_direct_draws(draws, plan)?;
         if resources.len() != plan.len()
             || plan
@@ -233,10 +246,13 @@ impl TerrainSubmission {
                 pipeline,
             })
             .collect();
-        Ok(Self { draws, batches })
+        Ok(Self { frame, draws, batches })
     }
 
-    pub fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub fn encode(&self, frame: u64, pass: &mut wgpu::RenderPass<'_>) -> Result<(), Error> {
+        if self.frame != frame {
+            return Err(Error::InvalidFrame);
+        }
         for batch in &self.batches {
             pass.set_pipeline(&batch.pipeline);
             pass.set_bind_group(2, &batch.bindings.group, &[]);
@@ -245,6 +261,7 @@ impl TerrainSubmission {
                 draw.encode(pass);
             }
         }
+        Ok(())
     }
 }
 
@@ -711,17 +728,21 @@ pub struct TerrainBindings {
     /// `terrain_mapped_sample` instead of `env_sample_grad`.
     pub mapping_shader: String,
     resources: TerrainResources,
+    frame: u64,
     environment_group_index: u32,
     mapping_group_index: u32,
 }
 
 const TERRAIN_MAPPING_ENTRIES: usize = 17;
+#[cfg(target_arch = "wasm32")]
 const TERRAIN_MAPPING_BYTES: usize = TERRAIN_MAPPING_ENTRIES * std::mem::size_of::<[u32; 4]>();
 // Group 3 binding 0 belongs to native shadow/rain entry points in the same
 // module; binding 6 is the portable material layer uniform.
+#[cfg(any(test, target_arch = "wasm32"))]
 const TERRAIN_MAPPING_BINDING: u32 = 7;
 
 // Reject incomplete or oversized plans instead of silently truncating a zip.
+#[cfg(any(test, target_arch = "wasm32"))]
 fn terrain_mapping(slots: &[u32], locations: &[(u32, u32)]) -> Result<[[u32; 4]; TERRAIN_MAPPING_ENTRIES], Error> {
     if slots.len() != TERRAIN_MAPPING_ENTRIES || locations.len() != TERRAIN_MAPPING_ENTRIES {
         return Err(Error::InvalidPlan);
@@ -738,10 +759,14 @@ impl TerrainBindings {
         terrain_submission_bindings_match(resources, &self.resources, self.environment_group_index, self.mapping_group_index)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    /// Build from the captured draw, page views and sampler, never the live table.
+    #[cfg(target_arch = "wasm32")]
+    #[allow(clippy::too_many_arguments, dead_code)]
+    pub(crate) fn new(
         device: &wgpu::Device,
-        table: &TextureTable,
+        snapshot: &DynamicFrame,
+        frame: u64,
+        terrain_index: usize,
         resources: &TerrainResources,
         environment_group: u32,
         mapping_group: u32,
@@ -750,42 +775,57 @@ impl TerrainBindings {
     ) -> Result<Self, Error> {
         use wgpu::util::DeviceExt;
 
+        if snapshot.frame != frame {
+            return Err(Error::InvalidFrame);
+        }
         if environment_group != 2 || mapping_group != 3 || mapping_group >= device.limits().max_bind_groups {
             return Err(Error::InvalidPlan);
         }
-        // Check the whole snapshot before allocating any GPU object.
-        for &slot in &resources.slots {
-            if !table.store.slots.get(slot as usize).is_some_and(Option::is_some) {
-                return Err(Error::UnresolvedSlot(slot));
-            }
+        let captured = snapshot.lit_terrain.get(terrain_index).ok_or(Error::InvalidPlan)?;
+        let limits = device.limits();
+        captured.validate(
+            frame,
+            textures.min(limits.max_sampled_textures_per_shader_stage),
+            samplers.min(limits.max_samplers_per_shader_stage),
+            limits.max_bindings_per_bind_group,
+        )?;
+        if environment_pages(&captured.slots, &snapshot.locations, u32::MAX)? != captured.pages {
+            return Err(Error::InvalidPlan);
         }
-        let current = environment_pages(&resources.slots, &table.store.loc, textures)?;
+        if captured.slots.get(..17) != Some(resources.slots.as_slice())
+            || captured.pages.locations.get(..17) != Some(resources.locations.as_slice())
+        {
+            return Err(Error::InvalidPlan);
+        }
+        let current = environment_pages(&resources.slots, &snapshot.locations, u32::MAX)?;
         if current.pages != resources.pages || current.locations.as_slice() != resources.locations {
             return Err(Error::InvalidPlan);
         }
-        for &page in &current.pages {
-            if table.store.page(page).is_none() {
-                return Err(Error::MissingPage(page));
-            }
-        }
         let mapping = terrain_mapping(&resources.slots, &resources.locations)?;
         let mapping_shader = terrain_mapping_shader(mapping_group);
-        let pages = current
-            .pages
-            .iter()
-            .map(|&id| {
-                table
-                    .store
-                    .page(id)
-                    .map(|page| (id, page.view.clone()))
-                    .ok_or(Error::MissingPage(id))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let materials = Bindings::with_environment(device, textures, samplers, &resources.slots, &table.store.loc, &pages, Some(0))?;
-        // Terrain uses environment sampling, but the unified layout also has
-        // four material channels. Bind real pages rather than an incomplete group.
+        let materials = Bindings::with_environment(
+            device, textures, samplers, &captured.slots, &snapshot.locations, &snapshot.pages, Some(frame),
+        )?;
         let page = *resources.pages.first().ok_or(Error::InvalidPlan)?;
-        let group = materials.bind(device, table, MaterialPages([page; 4]))?;
+        let view = snapshot.pages.iter().find(|(id, _)| *id == page)
+            .map(|(_, view)| view).ok_or(Error::MissingPage(page))?;
+        let mut entries: Vec<_> = (0..4).map(|binding| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        }).collect();
+        entries.push(wgpu::BindGroupEntry {
+            binding: 4,
+            resource: wgpu::BindingResource::Sampler(&snapshot.sampler),
+        });
+        entries.extend(materials.environment.iter().enumerate().map(|(index, view)| wgpu::BindGroupEntry {
+            binding: 5 + index as u32,
+            resource: wgpu::BindingResource::TextureView(view),
+        }));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("portable terrain pages"),
+            layout: &materials.layout,
+            entries: &entries,
+        });
         // vec4 alignment is required for uniform arrays; retain the slot as
         // well as its page and layer to detect an unexpected shader access.
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -821,6 +861,7 @@ impl TerrainBindings {
             mapping_group: mapping_bind_group,
             mapping_shader,
             resources: resources.clone(),
+            frame,
             environment_group_index: environment_group,
             mapping_group_index: mapping_group,
         })
@@ -838,6 +879,7 @@ fn terrain_submission_bindings_match(
     environment_group == 2 && mapping_group == 3 && planned == bound
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 fn terrain_mapping_shader(group: u32) -> String {
     format!(
         "struct PortableTerrainMapping {{ entries: array<vec4<u32>, {TERRAIN_MAPPING_ENTRIES}>, }};\n\
