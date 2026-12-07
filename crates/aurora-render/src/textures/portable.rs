@@ -1248,6 +1248,7 @@ pub enum Error {
     InsufficientBindings { available: u32, required: u32 },
     InsufficientBindGroups { available: u32, required: u32 },
     InsufficientProbeLayers { available: u32, required: u32 },
+    UnsupportedSkyTarget,
     InvalidFrame,
     InvalidPlan,
     InvalidDraw,
@@ -1921,6 +1922,51 @@ pub struct BoundPlan {
 }
 
 impl Bindings {
+    /// Bind the sky's captured pages, with the white page filling the four
+    /// unused material channels required by the shared scene layout.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn sky(
+        device: &wgpu::Device,
+        snapshot: &DynamicFrame,
+        frame: u64,
+        textures: u32,
+        samplers: u32,
+    ) -> Result<(Self, wgpu::BindGroup), Error> {
+        let sky = &snapshot.sky;
+        if snapshot.frame != frame {
+            return Err(Error::InvalidFrame);
+        }
+        let limits = device.limits();
+        sky.validate(frame, textures.min(limits.max_sampled_textures_per_shader_stage),
+            samplers.min(limits.max_samplers_per_shader_stage), limits.max_bindings_per_bind_group)?;
+        if environment_pages(&sky.slots, &snapshot.locations, u32::MAX)? != sky.pages {
+            return Err(Error::InvalidPlan);
+        }
+        let materials = Self::with_environment(device, textures, samplers, &sky.slots,
+            &snapshot.locations, &snapshot.pages, Some(frame))?;
+        let white_page = *sky.pages.pages.first().ok_or(Error::InvalidPlan)?;
+        let white = snapshot.pages.iter().find(|(page, _)| *page == white_page)
+            .map(|(_, view)| view).ok_or(Error::MissingPage(white_page))?;
+        let mut entries: Vec<_> = (0..4).map(|binding| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(white),
+        }).collect();
+        entries.push(wgpu::BindGroupEntry {
+            binding: 4,
+            resource: wgpu::BindingResource::Sampler(&snapshot.sampler),
+        });
+        entries.extend(materials.environment.iter().enumerate().map(|(index, view)| wgpu::BindGroupEntry {
+            binding: 5 + index as u32,
+            resource: wgpu::BindingResource::TextureView(view),
+        }));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("portable sky pages"),
+            layout: &materials.layout,
+            entries: &entries,
+        });
+        Ok((materials, group))
+    }
+
     /// Layout for the group 3 per-draw layer uniform used by `BlendPass`.
     #[cfg(target_arch = "wasm32")]
     #[allow(dead_code)]

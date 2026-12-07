@@ -2558,6 +2558,81 @@ fn terrain_frame_result<T>(stats: &mut RenderStats, result: Result<T, crate::tex
     result
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn portable_sky_target(multisampled: bool, gbuffer: bool) -> Result<(), crate::textures::portable::Error> {
+    if multisampled || gbuffer {
+        return Err(crate::textures::portable::Error::UnsupportedSkyTarget);
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn portable_sky_pipeline(
+    device: &wgpu::Device,
+    frame_layout: &wgpu::BindGroupLayout,
+    records_layout: &wgpu::BindGroupLayout,
+    dynamic: &crate::textures::portable::DynamicFrame,
+    frame: u64,
+    material_locations: &[(u32, u32)],
+    textures: u32,
+    samplers: u32,
+    multisampled: bool,
+    gbuffer: bool,
+) -> Result<(wgpu::RenderPipeline, wgpu::BindGroup), crate::textures::portable::Error> {
+    use crate::textures::portable::{self, Error};
+    portable_sky_target(multisampled, gbuffer)?;
+    portable::check_scene_groups(device.limits().max_bind_groups)?;
+    for &(slot, location) in material_locations {
+        if dynamic.locations.get(slot as usize).copied() != Some(location) {
+            return Err(Error::UnresolvedSlot(slot));
+        }
+    }
+    let (bindings, group) = portable::Bindings::sky(device, dynamic, frame, textures, samplers)?;
+    let source = dynamic.sky.scene_wgsl(material_locations)?;
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("portable sky"),
+        bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(&bindings.layout)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("portable sky"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        label: Some("portable sky"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_sky"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_sky"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    Ok((pipeline, group))
+}
+
 // A cache belongs to one device. Its owner advances each generation whenever
 // the corresponding external layouts or target configuration are replaced.
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -2706,6 +2781,16 @@ fn portable_terrain_submission(
 
 #[cfg(test)]
 mod portable_opaque_tests {
+    #[test]
+    fn sky_rejects_unsupported_targets() {
+        use super::portable_sky_target;
+        use crate::textures::portable::Error;
+        assert_eq!(portable_sky_target(false, false), Ok(()));
+        assert_eq!(portable_sky_target(true, false), Err(Error::UnsupportedSkyTarget));
+        assert_eq!(portable_sky_target(false, true), Err(Error::UnsupportedSkyTarget));
+        assert_eq!(portable_sky_target(true, true), Err(Error::UnsupportedSkyTarget));
+    }
+
     #[test]
     fn terrain_failure_is_reported_without_presenting() {
         use crate::textures::portable::Error;
@@ -11869,6 +11954,34 @@ impl Backend {
                 return self.skip(index, stats, upload_cmds, frame_uploads, spent);
             }
         };
+        #[cfg(target_arch = "wasm32")]
+        let portable_sky = if !f.cutout && !f.hide_sky {
+            let result = (|| {
+                use crate::textures::portable::Error;
+                let dynamic = portable_dynamic.as_ref().ok_or(Error::MissingFrame)?
+                    .as_ref().map_err(Clone::clone)?;
+                let locations = terrain_material_locations.as_ref().map_err(Clone::clone)?;
+                let limits = self.device.limits();
+                portable_sky_pipeline(
+                    &self.device, &self.frame_layout, &self.records_layout, dynamic, index,
+                    locations, limits.max_sampled_textures_per_shader_stage.saturating_sub(1),
+                    limits.max_samplers_per_shader_stage,
+                    self.targets.depth_msaa.is_some(), self.targets.gbuf.is_some(),
+                )
+            })();
+            match result {
+                Ok(sky) => Some(sky),
+                Err(error) => {
+                    stats.portable_sky_error = Some(error);
+                    stats.presented = false;
+                    log::error!("portable sky preparation failed for frame {index}: {error:?}");
+                    let spent = Spent { writes, lists: draw_lists };
+                    return self.skip(index, stats, upload_cmds, frame_uploads, spent);
+                }
+            }
+        } else {
+            None
+        };
         let bind_mesh = |pass: &mut wgpu::RenderPass, frame_bg: &wgpu::BindGroup| {
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_bind_group(1, &self.records_bind_group, &[]);
@@ -13242,8 +13355,16 @@ impl Backend {
             });
             bind_mesh(&mut pass, &self.groups.a);
             if !f.cutout && !f.hide_sky {
+                #[cfg(not(target_arch = "wasm32"))]
                 pass.set_pipeline(&self.pipelines.sky);
+                #[cfg(target_arch = "wasm32")]
+                if let Some((pipeline, group)) = &portable_sky {
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(2, group, &[]);
+                }
                 pass.draw(0..3, 0..1);
+                #[cfg(target_arch = "wasm32")]
+                pass.set_bind_group(2, &scene.textures, &[]);
                 // the clouds over the sky: dst * T + L
                 if self.clouds_now
                     && let Some(clouds) = &self.clouds

@@ -2275,6 +2275,8 @@ pub struct ShadowStats {
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
+    /// Portable sky preparation failed; the frame was not presented.
+    pub portable_sky_error: Option<crate::textures::portable::Error>,
     /// Portable terrain failed; this frame was not submitted or presented.
     pub portable_terrain_error: Option<crate::textures::portable::Error>,
     /// A swapchain image was presented, including the egui frame.
