@@ -66,13 +66,27 @@ fn projection_diagnostic(geometry: &crate::plaza_geometry::Geometry, width: u32,
             }
         }
     }
-    diagnostic("data-offline-geometry", &format!("vertices={} indices={} faces={} triangles={}", geometry.vertices.len(), geometry.indices.len(), geometry.faces.len(), geometry.indices.len() / 3));
-    diagnostic("data-offline-projection", &format!("front={front} inside={inside} ndc_min={min:?} ndc_max={max:?}"));
+    diagnostic(
+        "data-offline-geometry",
+        &format!(
+            "vertices={} indices={} faces={} triangles={}",
+            geometry.vertices.len(),
+            geometry.indices.len(),
+            geometry.faces.len(),
+            geometry.indices.len() / 3
+        ),
+    );
+    diagnostic(
+        "data-offline-projection",
+        &format!("front={front} inside={inside} ndc_min={min:?} ndc_max={max:?}"),
+    );
 }
 
 async fn upload_camera(renderer: &mut aurora_render::PortableRenderer<'_>, width: u32, height: u32) -> Result<(), String> {
     let (eye, view, projection) = camera(width, height);
-    renderer.upload_offline_camera(view, projection, eye, crate::demo_lighting::sun_direction()).await
+    renderer
+        .upload_offline_camera(view, projection, eye, crate::demo_lighting::sun_direction())
+        .await
 }
 
 fn resize(runtime: Rc<RefCell<Runtime>>, width: u32, height: u32) {
@@ -181,13 +195,17 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
-                    let faces: Vec<_> = geometry.faces.iter().map(|face| aurora_render::PlazaFace {
-                        first_index: face.first_index,
-                        index_count: face.index_count,
-                        model: face.model,
-                        color: face.material.color,
-                        fullbright: face.material.fullbright,
-                    }).collect();
+                    let faces: Vec<_> = geometry
+                        .faces
+                        .iter()
+                        .map(|face| aurora_render::PlazaFace {
+                            first_index: face.first_index,
+                            index_count: face.index_count,
+                            model: face.model,
+                            color: face.material.color,
+                            fullbright: face.material.fullbright,
+                        })
+                        .collect();
                     if let Err(error) = renderer.upload_plaza_draws(&faces).await {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
@@ -200,20 +218,35 @@ impl ApplicationHandler for App {
                             return;
                         }
                     };
-                    if renderer.upload_offline_terrain_geometry(&terrain.vertices, &terrain.indices).await.is_err() {
+                    if renderer
+                        .upload_offline_terrain_geometry(&terrain.vertices, &terrain.indices)
+                        .await
+                        .is_err()
+                    {
                         diagnostic("data-offline-terrain", "missing:gpu-buffers");
                         status("Renderer unavailable: demo terrain buffers missing");
                         return;
                     }
-                    let lighting = aurora_render::portable_demo_lighting::DemoLighting::desktop_default();
-                    diagnostic("data-offline-lighting", "desktop-default-sky; missing:effect-state-and-fragment-lighting");
+                    let mut selector = crate::environment_selector::Selector::default();
+                    let (sky, _) = selector.sample(0.0, None, None, None, None, None, &[0.0; 4], 0.0, 0.0, false);
+                    let lighting = aurora_render::portable_demo_lighting::DemoLighting {
+                        sky: crate::eep_sky_params::sky_params(&sky, glam::Vec2::ZERO),
+                        effects: Default::default(),
+                    };
+                    diagnostic(
+                        "data-offline-lighting",
+                        "selected-eep-sky; missing:effect-state-and-fragment-lighting",
+                    );
                     if let Err(error) = renderer.set_demo_lighting(lighting) {
                         status(&format!("Renderer unavailable: demo lighting {error}"));
                         return;
                     }
                     // The plaza's blank material is not a substitute for the
                     // terrain composition and its actual layer textures.
-                    diagnostic("data-offline-terrain", "geometry uploaded; missing:terrain-pipeline-ramp-and-eep-lighting");
+                    diagnostic(
+                        "data-offline-terrain",
+                        "geometry uploaded; missing:terrain-pipeline-ramp-and-eep-lighting",
+                    );
                     if let Err(error) = upload_camera(&mut renderer, width, height).await {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
@@ -222,18 +255,25 @@ impl ApplicationHandler for App {
                         Ok(Some(summary)) => {
                             diagnostic("data-offline-gpu", &summary.summary());
                             matches!(summary, aurora_render::OfflineDiagnostic::Failed { .. })
-                        },
-                        Ok(None) => { status("Renderer unavailable: diagnostic missing"); return; },
+                        }
+                        Ok(None) => {
+                            status("Renderer unavailable: diagnostic missing");
+                            return;
+                        }
                         Err(error) => {
                             if error.starts_with("offline terrain ") {
                                 status(&format!("Renderer unavailable: {error}"));
                                 return;
                             }
                             let category = match error.as_str() {
-                                "gpu:render-copy:validation-copy" | "gpu:render-copy:validation-render-pass" |
-                                "gpu:render-copy:validation-pipeline" | "gpu:render-copy:validation-bind-group" |
-                                "gpu:render-copy:validation-buffer" | "gpu:render-copy:validation-texture" |
-                                "gpu:render-copy:validation-other" | "gpu:render-copy:out-of-memory" => error.as_str(),
+                                "gpu:render-copy:validation-copy"
+                                | "gpu:render-copy:validation-render-pass"
+                                | "gpu:render-copy:validation-pipeline"
+                                | "gpu:render-copy:validation-bind-group"
+                                | "gpu:render-copy:validation-buffer"
+                                | "gpu:render-copy:validation-texture"
+                                | "gpu:render-copy:validation-other"
+                                | "gpu:render-copy:out-of-memory" => error.as_str(),
                                 _ => "gpu:other",
                             };
                             diagnostic("data-offline-gpu", category);
@@ -241,7 +281,14 @@ impl ApplicationHandler for App {
                             return;
                         }
                     };
-                    diagnostic("data-offline-submission", if diagnostic_failed { "submitted; diagnostic failed" } else { "GPU readback complete" });
+                    diagnostic(
+                        "data-offline-submission",
+                        if diagnostic_failed {
+                            "submitted; diagnostic failed"
+                        } else {
+                            "GPU readback complete"
+                        },
+                    );
                     if runtime.borrow().stopped {
                         return;
                     }
@@ -264,15 +311,20 @@ impl ApplicationHandler for App {
                 Err(error) => {
                     // This is a fixed startup category, never an underlying driver message.
                     let category = match error.as_str() {
-                        "startup:surface" | "startup:adapter" | "startup:device" |
-                        "startup:surface-format" | "startup:surface-copy-unavailable" |
-                        "startup:post" | "startup:scene" | "startup:offline-opaque" |
-                        "startup:configure" => error.as_str(),
+                        "startup:surface"
+                        | "startup:adapter"
+                        | "startup:device"
+                        | "startup:surface-format"
+                        | "startup:surface-copy-unavailable"
+                        | "startup:post"
+                        | "startup:scene"
+                        | "startup:offline-opaque"
+                        | "startup:configure" => error.as_str(),
                         _ => "startup:other",
                     };
                     diagnostic("data-offline-startup", category);
                     status("Renderer unavailable");
-                },
+                }
             }
         });
     }
@@ -285,7 +337,9 @@ impl ApplicationHandler for App {
                 let runtime = self.runtime.clone();
                 let renderer = {
                     let mut state = runtime.borrow_mut();
-                    if state.stopped { return; }
+                    if state.stopped {
+                        return;
+                    }
                     if state.resizing {
                         window.request_redraw();
                         return;
@@ -297,7 +351,9 @@ impl ApplicationHandler for App {
                     let result = renderer.present_offline_plaza(false).await;
                     let pending = {
                         let mut state = runtime.borrow_mut();
-                        if state.stopped { return; }
+                        if state.stopped {
+                            return;
+                        }
                         if let Err(error) = result {
                             diagnostic("data-offline-submission", "submission failed");
                             status(&format!("Renderer unavailable: {error}"));

@@ -8,11 +8,11 @@ mod startup;
 #[path = "../../aurora-viewer/src/cmdline/calc.rs"]
 mod calc;
 
+#[path = "../../aurora-viewer/src/demo_lighting_data.rs"]
+pub mod demo_lighting;
 /// Pure inputs shared with the desktop offline demo; no grid session is opened.
 #[path = "../../aurora-viewer/src/demo_terrain_data.rs"]
 pub mod demo_terrain;
-#[path = "../../aurora-viewer/src/demo_lighting_data.rs"]
-pub mod demo_lighting;
 /// EEP ambient calculation shared with the desktop environment.
 #[path = "../../aurora-viewer/src/eep_lighting_shared.rs"]
 pub mod eep_lighting_shared;
@@ -29,6 +29,10 @@ mod env {
 #[path = "../../aurora-viewer/src/world/eep.rs"]
 pub mod eep;
 
+/// The same EEP-to-renderer sky conversion used by the native environment.
+#[path = "../../aurora-viewer/src/world/eep_sky_params.rs"]
+pub mod eep_sky_params;
+
 /// Offline selection of the shared desktop EEP frames.
 pub mod environment_selector;
 
@@ -38,10 +42,19 @@ mod eep_browser_tests {
 
     #[test]
     fn desktop_day_tracks_and_frame_blends_are_available_to_browser() {
-        let a = SkyFrame { gamma: 1.0, ..Default::default() };
+        let a = SkyFrame {
+            gamma: 1.0,
+            ..Default::default()
+        };
         let b = SkyFrame { gamma: 3.0, ..a };
-        let water_a = WaterFrame { fog_density: 2.0, ..Default::default() };
-        let water_b = WaterFrame { fog_density: 6.0, ..water_a };
+        let water_a = WaterFrame {
+            fog_density: 2.0,
+            ..Default::default()
+        };
+        let water_b = WaterFrame {
+            fog_density: 6.0,
+            ..water_a
+        };
         let mut day = DayCycle::fixed(a, water_a);
         day.sky_tracks[0].push((0.5, b));
         day.water.push((0.5, water_b));
@@ -54,18 +67,19 @@ mod eep_browser_tests {
 
     #[test]
     fn browser_uses_native_slot_overrides_and_transition_blending() {
-        use super::eep_transition_shared::{blend_frame, select_shared_slot, SharedSlot};
+        use super::eep_transition_shared::{SharedSlot, blend_frame, select_shared_slot};
         assert_eq!(select_shared_slot(None, true, true, false), SharedSlot::Parcel);
         assert_eq!(select_shared_slot(None, false, true, false), SharedSlot::Region);
         let day = DayCycle::fixed(SkyFrame::default(), WaterFrame::default());
-        let fixed = SkyFrame { gamma: 4.0, ..Default::default() };
+        let fixed = SkyFrame {
+            gamma: 4.0,
+            ..Default::default()
+        };
         let (_, sky, water) = super::eep::local_frames(Some(&day), Some(fixed), None, &[0.0; 4], 0.0, 0.0);
         assert_eq!(sky.gamma, 4.0);
         assert_eq!(water.fog_density, day.water_at(0.0).fog_density);
         let mut fade = Some(((SkyFrame::default(), water), 0.0, 4.0));
-        let (mid, _) = blend_frame(&mut fade, (sky, water), 2.0, |(a, b), (c, d), t| {
-            (a.lerp(&c, t), b.lerp(&d, t))
-        });
+        let (mid, _) = blend_frame(&mut fade, (sky, water), 2.0, |(a, b), (c, d), t| (a.lerp(&c, t), b.lerp(&d, t)));
         assert_eq!(mid.gamma, (SkyFrame::default().gamma + 4.0) / 2.0);
     }
 }

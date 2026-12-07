@@ -129,13 +129,32 @@ mod tests {
 
     #[test]
     fn shared_precedence_and_legacy_fallback_use_selected_desktop_frames() {
-        let parcel = DayCycle::fixed(SkyFrame { gamma: 2.0, ..Default::default() }, WaterFrame::default());
-        let region = DayCycle::fixed(SkyFrame { gamma: 3.0, ..Default::default() }, WaterFrame::default());
-        let built_in = DayCycle::fixed(SkyFrame { gamma: 4.0, ..Default::default() }, WaterFrame::default());
+        let parcel = DayCycle::fixed(
+            SkyFrame {
+                gamma: 2.0,
+                ..Default::default()
+            },
+            WaterFrame::default(),
+        );
+        let region = DayCycle::fixed(
+            SkyFrame {
+                gamma: 3.0,
+                ..Default::default()
+            },
+            WaterFrame::default(),
+        );
+        let built_in = DayCycle::fixed(
+            SkyFrame {
+                gamma: 4.0,
+                ..Default::default()
+            },
+            WaterFrame::default(),
+        );
         let sample = |eep_region, parcel, region, built_in| {
-            Selector::default().sample(
-                0.0, eep_region, parcel, region, built_in, None, &[0.0; 4], 0.0, 0.0, false,
-            ).0.gamma
+            Selector::default()
+                .sample(0.0, eep_region, parcel, region, built_in, None, &[0.0; 4], 0.0, 0.0, false)
+                .0
+                .gamma
         };
         assert_eq!(sample(Some(true), Some(&parcel), Some(&region), Some(&built_in)), 2.0);
         assert_eq!(sample(Some(true), None, Some(&region), Some(&built_in)), 3.0);
@@ -144,5 +163,40 @@ mod tests {
             sample(Some(false), Some(&parcel), Some(&region), Some(&built_in)),
             SkyFrame::with_sun(crate::demo_lighting::sun_direction()).gamma,
         );
+    }
+
+    #[test]
+    fn selected_and_interpolated_frames_produce_eep_sky_parameters() {
+        let mut selector = Selector::default();
+        let day = DayCycle::fixed(SkyFrame::default(), WaterFrame::default());
+        let target = SkyFrame {
+            gamma: 4.0,
+            cloud_shadow: 0.8,
+            ..Default::default()
+        };
+        let mut sample = |now, changed| {
+            let (sky, _) = selector.sample(
+                now,
+                None,
+                None,
+                None,
+                None,
+                Some((&day, Some(target), None)),
+                &[0.0; 4],
+                0.0,
+                0.0,
+                changed,
+            );
+            (sky, crate::eep_sky_params::sky_params(&sky, glam::Vec2::new(0.2, 0.3)))
+        };
+        let (initial, _) = sample(0.0, true);
+        let (mid, params) = sample(2.5, false);
+        assert_eq!(params.gamma, (initial.gamma + target.gamma) / 2.0);
+        assert_eq!(params.cloud_shadow, mid.cloud_shadow);
+        assert_eq!(params.cloud_pos_density1, mid.cloud_pos_density1 + glam::Vec3::new(-0.2, 0.3, 0.0));
+        let (last, params) = sample(5.0, false);
+        assert_eq!(params.gamma, target.gamma);
+        assert_eq!(params.sun_dir, last.sun_direction());
+        assert_eq!(params.no_post, last.probe_ambiance == 0.0);
     }
 }

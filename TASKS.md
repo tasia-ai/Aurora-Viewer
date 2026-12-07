@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser offline EEP lighting handoff: the selected demo EEP sky now uses the native `Environment::from_eep` sky-parameter conversion, including interpolation inputs and cloud scrolling. Renderer effect state and spatial resources are not connected; the existing guard remains in place. Tests were added but not run locally.
 - 🔧 Browser EEP selector extraction: shared pure slot precedence, local fixed-half sampling and frame blending are used by the native selector and exposed to browser code, with unit tests. Browser renderer integration and validation remain pending; no local builds or tests were run.
 - 🔧 Browser EEP transition extraction: shared duration precedence, one-shot
   instant consumption and fade progress with the native selector. Browser slot

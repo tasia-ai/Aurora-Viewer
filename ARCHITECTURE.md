@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+`world/eep_sky_params.rs` converts selected EEP sky frames to renderer sky
+parameters for both native environments and the browser offline selector.
+Browser startup supplies its selected demo frame; effect choices and spatial
+lighting resources remain unavailable, so the existing renderer guard still
+refuses to present this as completed lighting.
+
 The native EEP selector and browser share pure slot precedence, fixed-half day
 sampling and crossfade frame interpolation. Native retains ownership of source
 generations, edit, push and photo layers and transition state; the browser
