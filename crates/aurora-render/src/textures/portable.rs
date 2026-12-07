@@ -1576,9 +1576,13 @@ fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
         // and incorrectly rejects the scene's reflection and irradiance probes.
         // Likewise, unpack2x16float is a core packing builtin, independent of
         // the optional f16 scalar and arithmetic feature.
+        // The module also contains native sample_index entry points, which are
+        // core WebGPU but not supported by the separate compatibility mode.
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::CUBE_ARRAY_TEXTURES | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
+            naga::valid::Capabilities::CUBE_ARRAY_TEXTURES
+                | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32
+                | naga::valid::Capabilities::MULTISAMPLED_SHADING,
         )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
