@@ -44,6 +44,51 @@ pub fn fade_progress(now: f64, start: f64, duration: f32) -> f32 {
     ((now - start) as f32 / duration).clamp(0.0, 1.0)
 }
 
+/// Shared environment selection below the edit, local and push layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedSlot {
+    Legacy,
+    Parcel,
+    Region,
+    BuiltIn,
+}
+
+/// A region slot remains usable across region changes; a parcel does not.
+pub fn select_shared_slot(eep_region: Option<bool>, parcel_in_region: bool, region: bool, default_pending: bool) -> SharedSlot {
+    if eep_region == Some(false) {
+        SharedSlot::Legacy
+    } else if parcel_in_region {
+        SharedSlot::Parcel
+    } else if region {
+        SharedSlot::Region
+    } else if eep_region == Some(true) || default_pending {
+        SharedSlot::BuiltIn
+    } else {
+        SharedSlot::Legacy
+    }
+}
+
+/// Blend from the actually shown frame, clearing a completed transition.
+pub fn blend_frame<T: Copy>(
+    fade: &mut Option<(T, f64, f32)>,
+    target: T,
+    now: f64,
+    blend: impl FnOnce(T, T, f32) -> T,
+) -> T {
+    match *fade {
+        Some((from, start, duration)) => {
+            let t = fade_progress(now, start, duration);
+            if t >= 1.0 {
+                *fade = None;
+                target
+            } else {
+                blend(from, target, t)
+            }
+        }
+        None => target,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +114,28 @@ mod tests {
         assert_eq!(fade_progress(12.0, 10.0, 4.0), 0.5);
         assert_eq!(fade_progress(14.0, 10.0, 4.0), 1.0);
         assert_eq!(fade_progress(20.0, 10.0, 4.0), 1.0);
+    }
+
+    #[test]
+    fn shared_slot_precedence_and_stale_parcel() {
+        use SharedSlot::*;
+        assert_eq!(select_shared_slot(Some(false), true, true, true), Legacy);
+        assert_eq!(select_shared_slot(None, true, true, false), Parcel);
+        assert_eq!(select_shared_slot(None, false, true, false), Region);
+        assert_eq!(select_shared_slot(Some(true), false, false, false), BuiltIn);
+        assert_eq!(select_shared_slot(None, false, false, true), BuiltIn);
+        assert_eq!(select_shared_slot(None, false, false, false), Legacy);
+    }
+
+    #[test]
+    fn interrupted_fade_starts_from_the_shown_frame() {
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let mut fade = Some((0.0, 0.0, 4.0));
+        let shown = blend_frame(&mut fade, 8.0, 2.0, lerp);
+        assert_eq!(shown, 4.0);
+        fade = Some((shown, 2.0, 4.0));
+        assert_eq!(blend_frame(&mut fade, 12.0, 4.0, lerp), 8.0);
+        assert_eq!(blend_frame(&mut fade, 16.0, 6.0, lerp), 16.0);
+        assert!(fade.is_none());
     }
 }

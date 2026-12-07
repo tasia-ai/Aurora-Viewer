@@ -401,6 +401,24 @@ fn insert_key<T>(track: &mut Vec<(f32, T)>, pos: f32, value: T) {
     }
 }
 
+/// Sample a local day with fixed halves taking precedence over animation.
+pub fn local_frames(
+    day: Option<&DayCycle>,
+    sky: Option<SkyFrame>,
+    water: Option<WaterFrame>,
+    altitudes: &[f32; 4],
+    altitude: f32,
+    pos: f32,
+) -> (usize, SkyFrame, WaterFrame) {
+    let track = match (day, sky) {
+        (Some(day), None) => day.track_for_altitude(altitudes, altitude),
+        _ => 0,
+    };
+    let sky = sky.unwrap_or_else(|| day.map_or_else(SkyFrame::default, |day| day.sky_at(pos, track)));
+    let water = water.unwrap_or_else(|| day.map_or_else(WaterFrame::default, |day| day.water_at(pos)));
+    (track, sky, water)
+}
+
 impl DayCycle {
     /// Tracks of a day cycle settings map (`frames` + `tracks`): the
     /// `day_cycle` of an ExtEnvironment answer or a daycycle settings asset.

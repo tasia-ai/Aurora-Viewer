@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The native EEP selector and browser share pure slot precedence, fixed-half day
+sampling and crossfade frame interpolation. Native retains ownership of source
+generations, edit, push and photo layers and transition state; the browser
+renderer does not yet drive these selector inputs.
+
 `eep_transition_shared.rs` shares native EEP crossfade duration decisions and
 progress calculation with the browser; source selection and frame blending
 remain in the native selector.

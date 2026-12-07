@@ -146,22 +146,14 @@ impl LocalEnv {
 
     /// Sky track, sky and water at a time (the fixed halves first).
     fn frames(&self, altitudes: &[f32; 4], input: &FrameInput) -> (usize, SkyFrame, WaterFrame) {
-        let pos = eep::cycle_position(input.unix_secs, self.length, self.offset);
-        let track = match (&self.day, &self.sky) {
-            (Some((_, d)), None) => d.track_for_altitude(altitudes, input.altitude),
-            _ => 0,
-        };
-        let sky = match (&self.sky, &self.day) {
-            (Some((_, s)), _) => *s,
-            (None, Some((_, d))) => d.sky_at(pos, track),
-            (None, None) => SkyFrame::default(),
-        };
-        let water = match (&self.water, &self.day) {
-            (Some((_, w)), _) => *w,
-            (None, Some((_, d))) => d.water_at(pos),
-            (None, None) => WaterFrame::default(),
-        };
-        (track, sky, water)
+        eep::local_frames(
+            self.day.as_ref().map(|(_, day)| day.as_ref()),
+            self.sky.map(|(_, sky)| sky),
+            self.water.map(|(_, water)| water),
+            altitudes,
+            input.altitude,
+            eep::cycle_position(input.unix_secs, self.length, self.offset),
+        )
     }
 
     /// What the selector's lists show (FloaterQuickPrefs::setSelectedEnvironment):
@@ -1412,19 +1404,14 @@ impl EnvSelector {
 
     /// The selected shared slot (getSelectedEnvironmentInstance below ENV_LOCAL).
     fn selected(&self, input: &FrameInput) -> (Source, Option<&Slot>) {
-        if input.eep_region == Some(false) {
-            return (Source::Legacy, None);
+        use super::env::eep_transition_shared::{select_shared_slot, SharedSlot};
+        let parcel = self.parcel.as_ref().filter(|p| Some(p.handle) == input.main_region);
+        match select_shared_slot(input.eep_region, parcel.is_some(), self.region.is_some(), self.default_pending.is_some()) {
+            SharedSlot::Legacy => (Source::Legacy, None),
+            SharedSlot::BuiltIn => (Source::BuiltIn, None),
+            SharedSlot::Parcel => parcel.map_or((Source::Legacy, None), |p| (Source::Parcel(p.generation), Some(p))),
+            SharedSlot::Region => self.region.as_ref().map_or((Source::Legacy, None), |r| (Source::Region(r.generation), Some(r))),
         }
-        if let Some(p) = self.parcel.as_ref().filter(|p| Some(p.handle) == input.main_region) {
-            return (Source::Parcel(p.generation), Some(p));
-        }
-        if let Some(r) = &self.region {
-            return (Source::Region(r.generation), Some(r));
-        }
-        if input.eep_region == Some(true) || self.default_pending.is_some() {
-            return (Source::BuiltIn, None);
-        }
-        (Source::Legacy, None)
     }
 
     /// Source of the environment shown last (tests, sky log).
@@ -1515,18 +1502,14 @@ impl EnvSelector {
             });
         }
         let photo_sky = sky;
-        let (sky, water) = match self.fade {
-            Some(f) => {
-                let t = super::env::eep_transition_shared::fade_progress(input.now, f.start, f.duration);
-                if t >= 1.0 {
-                    self.fade = None;
-                    (sky, water)
-                } else {
-                    (f.sky.lerp(&sky, t), f.water.lerp(&water, t))
-                }
-            }
-            None => (sky, water),
-        };
+        let mut fade = self.fade.map(|f| ((f.sky, f.water), f.start, f.duration));
+        let (sky, water) = super::env::eep_transition_shared::blend_frame(
+            &mut fade,
+            (sky, water),
+            input.now,
+            |(a, b), (c, d), t| (a.lerp(&c, t), b.lerp(&d, t)),
+        );
+        self.fade = fade.map(|((sky, water), start, duration)| Fade { sky, water, start, duration });
         self.shown = Some(Shown {
             source,
             target_source,

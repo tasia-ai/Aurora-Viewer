@@ -48,6 +48,23 @@ mod eep_browser_tests {
         assert_eq!(day.water_at(0.25).fog_density, 4.0);
         assert_eq!(day.sky_at(0.75, 0).gamma, 2.0);
     }
+
+    #[test]
+    fn browser_uses_native_slot_overrides_and_transition_blending() {
+        use super::eep_transition_shared::{blend_frame, select_shared_slot, SharedSlot};
+        assert_eq!(select_shared_slot(None, true, true, false), SharedSlot::Parcel);
+        assert_eq!(select_shared_slot(None, false, true, false), SharedSlot::Region);
+        let day = DayCycle::fixed(SkyFrame::default(), WaterFrame::default());
+        let fixed = SkyFrame { gamma: 4.0, ..Default::default() };
+        let (_, sky, water) = super::eep::local_frames(Some(&day), Some(fixed), None, &[0.0; 4], 0.0, 0.0);
+        assert_eq!(sky.gamma, 4.0);
+        assert_eq!(water.fog_density, day.water_at(0.0).fog_density);
+        let mut fade = Some(((SkyFrame::default(), water), 0.0, 4.0));
+        let (mid, _) = blend_frame(&mut fade, (sky, water), 2.0, |(a, b), (c, d), t| {
+            (a.lerp(&c, t), b.lerp(&d, t))
+        });
+        assert_eq!(mid.gamma, (SkyFrame::default().gamma + 4.0) / 2.0);
+    }
 }
 
 /// Placements of the desktop demo's real plaza, with no network access.

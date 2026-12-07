@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser EEP selector extraction: shared pure slot precedence, local fixed-half sampling and frame blending are used by the native selector and exposed to browser code, with unit tests. Browser renderer integration and validation remain pending; no local builds or tests were run.
 - 🔧 Browser EEP transition extraction: shared duration precedence, one-shot
   instant consumption and fade progress with the native selector. Browser slot
   selection and blending remain to be connected; builds and tests were not run.
