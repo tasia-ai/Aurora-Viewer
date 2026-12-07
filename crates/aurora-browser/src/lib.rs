@@ -11,6 +11,8 @@ mod calc;
 /// Pure inputs shared with the desktop offline demo; no grid session is opened.
 #[path = "../../aurora-viewer/src/demo_terrain_data.rs"]
 pub mod demo_terrain;
+#[path = "../../aurora-viewer/src/demo_lighting_data.rs"]
+pub mod demo_lighting;
 
 /// Placements of the desktop demo's real plaza, with no network access.
 #[path = "../../aurora-viewer/src/demo_plaza_data.rs"]

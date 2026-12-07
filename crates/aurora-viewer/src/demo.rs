@@ -16,6 +16,8 @@ use uuid::Uuid;
 mod terrain_data;
 #[path = "demo_plaza_data.rs"]
 mod plaza_data;
+#[path = "demo_lighting_data.rs"]
+mod lighting_data;
 
 #[path = "demo_anti_spam.rs"]
 pub mod anti_spam;
@@ -7087,7 +7089,7 @@ pub fn events() -> Vec<NetEvent> {
         });
     }
     ev.push(NetEvent::Sun(SunInfo {
-        sun_direction: Vec3::new(0.55, 0.35, 0.6).normalize(),
+        sun_direction: lighting_data::sun_direction(),
         sun_phase: 0.0,
         sec_per_day: 14400,
         usec_since_start: 0,
@@ -7114,7 +7116,7 @@ pub fn events() -> Vec<NetEvent> {
         let ambient = fields.next().and_then(demo_ambient);
         let probe_ambiance = fields.next().and_then(|s| s.parse::<f64>().ok());
         Some(demo_sky(
-            Vec3::new(0.55, 0.35, 0.6).normalize(),
+            lighting_data::sun_direction(),
             gamma,
             haze,
             ambient,

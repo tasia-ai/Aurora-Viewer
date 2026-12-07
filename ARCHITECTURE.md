@@ -1,5 +1,9 @@
 # Aurora Viewer architecture
 
+The desktop offline demo's simulator sun direction is shared with the browser
+through `demo_lighting_data.rs`. This alone does not provide the desktop EEP
+defaults, derived environment palette, or browser terrain lighting.
+
 `aurora-browser::terrain_geometry` assembles the shared offline demo height
 patches into desktop-sized terrain chunks with matching winding, edge clamping
 and diagonal normals, desktop composition and blend-noise UVs and per-chunk
