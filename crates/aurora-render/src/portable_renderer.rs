@@ -69,8 +69,11 @@ impl<'window> PortableRenderer<'window> {
             .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
             .or_else(|| caps.formats.first().copied())
             .ok_or("no surface formats")?;
+        if matches!(mode, StartupMode::OfflineOpaque) && !caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            return Err("offline diagnostic surface copy unavailable".into());
+        }
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | if matches!(mode, StartupMode::OfflineOpaque) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
             format,
             color_space: Default::default(),
             width: width.max(1),
@@ -245,7 +248,7 @@ impl<'window> PortableRenderer<'window> {
     }
 
     /// Present the explicitly limited, static offline opaque preview only.
-    pub async fn present_offline_plaza(&self) -> Result<(), String> {
+    pub async fn present_offline_plaza(&self, diagnose: bool) -> Result<Option<String>, String> {
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("offline plaza presentation is not available in full viewer mode".into());
         };
@@ -290,6 +293,17 @@ impl<'window> PortableRenderer<'window> {
                 pass.draw_indexed(face.first_index..face.first_index + face.index_count, 0, i as u32..i as u32 + 1);
             }
         }
+        let readbacks = if diagnose {
+            if !matches!(self.config.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb) {
+                return Err("offline diagnostic surface format unsupported".into());
+            }
+            let width = self.config.width.min(32);
+            let height = self.config.height.min(32);
+            let hdr = diagnostic_buffer(&self.device, height);
+            let final_color = diagnostic_buffer(&self.device, height);
+            diagnostic_copy(&mut encoder, &targets.scene, &hdr, self.config.width, self.config.height, width, height);
+            Some((hdr, final_color, width, height))
+        } else { None };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("offline plaza post"),
@@ -304,6 +318,9 @@ impl<'window> PortableRenderer<'window> {
             pass.set_bind_group(1, &targets.bloom_group, &[]);
             pass.draw(0..3, 0..1);
         }
+        if let Some((_, final_color, width, height)) = &readbacks {
+            diagnostic_copy(&mut encoder, &target.texture, final_color, self.config.width, self.config.height, *width, *height);
+        }
         self.queue.submit(Some(encoder.finish()));
         let invalid = validation.pop().await;
         let out_of_memory = oom.pop().await;
@@ -311,7 +328,13 @@ impl<'window> PortableRenderer<'window> {
             return Err(format!("offline plaza rendering failed: {error}"));
         }
         self.queue.present(target);
-        Ok(())
+        let result = if let Some((hdr, final_color, width, height)) = readbacks {
+            let hdr_bytes = diagnostic_map(&hdr).await?;
+            let final_bytes = diagnostic_map(&final_color).await?;
+            Some(format!("gpu_complete width={width} height={height} hdr_nonzero={} final_nonzero={}",
+                diagnostic_count(&hdr_bytes, width, height, 8), diagnostic_count(&final_bytes, width, height, 4)))
+        } else { None };
+        Ok(result)
     }
 
     /// Allocate first, then configure. Invalid sizes or allocation failures
@@ -345,6 +368,47 @@ impl<'window> PortableRenderer<'window> {
         let _draws = prepared.map_err(|error| format!("portable scene preparation failed: {error:?}"))?;
         Err("portable scene not ready: frame globals, terrain, sky, water and submission are not connected".into())
     }
+}
+
+// A bounded centre crop of synthetic offline content; no pixels leave this process.
+fn diagnostic_buffer(device: &wgpu::Device, height: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("offline diagnostic readback"), size: 256 * height as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+    })
+}
+
+fn diagnostic_copy(encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, buffer: &wgpu::Buffer, full_width: u32, full_height: u32, width: u32, height: u32) {
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: (full_width - width) / 2, y: (full_height - height) / 2, z: 0 }, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyBufferInfo { buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(height) } },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    );
+}
+
+async fn diagnostic_map(buffer: &wgpu::Buffer) -> Result<Vec<u8>, String> {
+    use std::sync::{Arc, Mutex};
+    let state = Arc::new(Mutex::new((None, None::<std::task::Waker>)));
+    let callback = state.clone();
+    buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+        let mut state = callback.lock().unwrap_or_else(|e| e.into_inner());
+        state.0 = Some(result.is_ok());
+        if let Some(waker) = state.1.take() { waker.wake(); }
+    });
+    let success = std::future::poll_fn(|cx| {
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        match state.0 { Some(ok) => std::task::Poll::Ready(ok), None => { state.1 = Some(cx.waker().clone()); std::task::Poll::Pending } }
+    }).await;
+    if !success { return Err("offline diagnostic mapping failed".into()); }
+    let bytes = buffer.slice(..).get_mapped_range().to_vec();
+    buffer.unmap();
+    Ok(bytes)
+}
+
+// RGB nonzero samples, ignoring alpha, row padding and the sign bit of HDR zero.
+fn diagnostic_count(bytes: &[u8], width: u32, height: u32, stride: usize) -> usize {
+    (0..height as usize).flat_map(|y| (0..width as usize).map(move |x| y * 256 + x * stride))
+        .filter(|&i| if stride == 8 { (0..3).any(|c| u16::from_le_bytes([bytes[i + c * 2], bytes[i + c * 2 + 1]]) & 0x7fff != 0) } else { bytes[i..i+3].iter().any(|&v| v != 0) }).count()
 }
 
 struct PlazaBuffers {

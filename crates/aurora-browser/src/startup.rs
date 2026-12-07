@@ -105,7 +105,7 @@ fn resize(runtime: Rc<RefCell<Runtime>>, width: u32, height: u32) {
             };
             let result = match renderer.resize(size.0, size.1).await {
                 Ok(()) => match upload_camera(&mut renderer, size.0, size.1).await {
-                    Ok(()) => renderer.present_offline_plaza().await,
+                    Ok(()) => renderer.present_offline_plaza(false).await,
                     Err(error) => Err(error),
                 },
                 Err(error) => Err(error),
@@ -196,11 +196,12 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
-                    if let Err(error) = renderer.present_offline_plaza().await {
-                        status(&format!("Renderer unavailable: {error}"));
-                        return;
+                    match renderer.present_offline_plaza(true).await {
+                        Ok(Some(summary)) => diagnostic("data-offline-gpu", &summary),
+                        Ok(None) => { status("Renderer unavailable: diagnostic missing"); return; },
+                        Err(error) => { diagnostic("data-offline-gpu", "error"); status(&format!("Renderer unavailable: {error}")); return; }
                     }
-                    diagnostic("data-offline-submission", "first submission accepted; GPU completion and readback unknown");
+                    diagnostic("data-offline-submission", "GPU readback complete");
                     if runtime.borrow().stopped {
                         return;
                     }
@@ -238,7 +239,7 @@ impl ApplicationHandler for App {
                 };
                 let Some(renderer) = renderer else { return };
                 wasm_bindgen_futures::spawn_local(async move {
-                    let result = renderer.present_offline_plaza().await;
+                    let result = renderer.present_offline_plaza(false).await;
                     let pending = {
                         let mut state = runtime.borrow_mut();
                         if state.stopped { return; }
