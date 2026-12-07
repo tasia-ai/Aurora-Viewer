@@ -343,6 +343,22 @@ fn environment_shader(slots: &[u32], plan: &EnvironmentPages, group: u32) -> Res
         }
         source.push_str(" default: { return vec4<f32>(1.0, 0.0, 1.0, 1.0); }\n }\n}\n");
     }
+    for (name, result, expression, fallback) in [
+        ("env_levels", "f32", "f32(textureNumLevels(PAGE)) - 1.0", "0.0"),
+        ("env_dimensions", "vec2<f32>", "vec2<f32>(textureDimensions(PAGE))", "vec2<f32>(1.0)"),
+    ] {
+        source.push_str(&format!("fn {name}(slot: u32) -> {result} {{\n switch slot {{\n"));
+        let mut seen = Vec::new();
+        for (&slot, &(page, _)) in slots.iter().zip(&plan.locations) {
+            if seen.contains(&slot) {
+                continue;
+            }
+            seen.push(slot);
+            let value = expression.replace("PAGE", &format!("env_page_{page}"));
+            source.push_str(&format!(" case {slot}u: {{ return {value}; }}\n"));
+        }
+        source.push_str(&format!(" default: {{ return {fallback}; }}\n }}\n}}\n"));
+    }
     source.push_str("fn env_sample_grad(slot: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> { return env_sample_grad_with_sampler(slot, uv, gx, gy, env_sampler); }\n");
     source.push_str("fn env_sample(slot: u32, uv: vec2<f32>) -> vec4<f32> { let bias = exp2(frame.tex_lod.x); return env_sample_grad(slot, uv, dpdx(uv) * bias, dpdy(uv) * bias); }\n");
     Ok(source)
@@ -672,6 +688,21 @@ pub fn scene_wgsl(environment: &str, material_locations: &[(u32, u32)]) -> Resul
     }
     replace_one(&mut common, "return sample_tex_unbiased(slot, uv);", "return portable_base_unbiased(slot, uv);")?;
     replace_one(&mut common, "return sample_tex_grad(slot, uv, dx, dy);", "return portable_base_grad(slot, uv, dx, dy);")?;
+    replace_one(
+        &mut common,
+        "let loc = tex_loc.values[slot];\n    return f32(textureNumLevels(tex_pages[texture_page_index(loc)])) - 1.0;",
+        "return env_levels(slot);",
+    )?;
+    replace_one(
+        &mut common,
+        "let loc = tex_loc.values[slot];\n    let size = vec2<f32>(textureDimensions(tex_pages[texture_page_index(loc)]));",
+        "let size = env_dimensions(slot);",
+    )?;
+    replace_one(
+        &mut common,
+        "textureSampleLevel(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, lod)",
+        "env_sample_level(slot, uv, lod)",
+    )?;
     let mut material = MATERIAL_WGSL.replace("\r\n", "\n");
     remove_between(&mut material, "struct MaterialSamples {", "fn portable_material_sample(")?;
     // The rez effect compares the base slot's physical location with slot 4,
