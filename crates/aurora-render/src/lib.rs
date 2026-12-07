@@ -71,6 +71,7 @@ pub mod preview;
 mod preview_blend;
 mod preview_mesh;
 mod preview_mips;
+mod portable_post;
 pub mod probes;
 pub mod projector_shadows;
 mod readback;

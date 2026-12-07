@@ -1,5 +1,9 @@
 # Aurora Viewer architecture
 
+`portable_post.rs` constructs and asynchronously validates the existing final
+post pipeline with ordinary WebGPU bindings. It is not yet wired to frame
+submission and does not change the portable scene readiness gate.
+
 `aurora-render/src/textures/portable.rs` plans portable PBR terrain resources
 from each draw's four layer records and paint map. It keeps all four channels
 per layer, deduplicates physical pages, checks the caller's remaining budgets
