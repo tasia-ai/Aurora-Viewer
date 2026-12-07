@@ -1390,7 +1390,9 @@ fn test_material(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         let generated = environment_shader(&slots, &plan, 2).unwrap();
         assert!(generated.contains("case 2u: { return textureSampleLevel(env_page_0, env_sampler, uv, 3u, lod); }"));
         assert!(generated.contains("case 1u: { return textureSampleLevel(env_page_1, env_sampler, uv, 2u, lod); }"));
-        assert_eq!(generated.matches("case 2u:").count(), 2);
+        assert_eq!(generated.matches("case 2u:").count(), 4);
+        assert!(generated.contains("case 2u: { return f32(textureNumLevels(env_page_0)) - 1.0; }"));
+        assert!(generated.contains("case 1u: { return vec2<f32>(textureDimensions(env_page_1)); }"));
         let source = format!(
             "struct Frame {{ tex_lod: vec4<f32> }}\n@group(0) @binding(0) var<uniform> frame: Frame;\n{generated}\n@fragment fn test(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {{ return env_sample(2u, uv) + env_sample_level(1u, uv, 0.0); }}"
         );
