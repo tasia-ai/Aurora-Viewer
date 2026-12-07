@@ -158,7 +158,12 @@ impl TerrainSubmission {
         resources: Vec<(TerrainBindings, wgpu::RenderPipeline)>,
     ) -> Result<Self, Error> {
         let draws = terrain_direct_draws(draws, plan)?;
-        if resources.len() != plan.len() {
+        if resources.len() != plan.len()
+            || plan
+                .iter()
+                .zip(&resources)
+                .any(|(batch, (bindings, _))| !bindings.matches_submission(&batch.resources))
+        {
             return Err(Error::InvalidPlan);
         }
         let batches = plan
@@ -645,9 +650,21 @@ pub struct TerrainBindings {
     /// Append to the adapted environment shader. `terrain_sample` must call
     /// `terrain_mapped_sample` instead of `env_sample_grad`.
     pub mapping_shader: String,
+    resources: TerrainResources,
+    environment_group_index: u32,
+    mapping_group_index: u32,
 }
 
 impl TerrainBindings {
+    fn matches_submission(&self, resources: &TerrainResources) -> bool {
+        terrain_submission_bindings_match(
+            resources,
+            &self.resources,
+            self.environment_group_index,
+            self.mapping_group_index,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
@@ -719,8 +736,22 @@ impl TerrainBindings {
             mapping_layout,
             mapping_group,
             mapping_shader,
+            resources: resources.clone(),
+            environment_group_index: environment_group,
+            mapping_group_index: mapping_group,
         })
     }
+}
+
+// TerrainSubmission::encode binds these fixed groups. Refuse snapshots made
+// for another plan or layout rather than rendering with unrelated textures.
+fn terrain_submission_bindings_match(
+    planned: &TerrainResources,
+    bound: &TerrainResources,
+    environment_group: u32,
+    mapping_group: u32,
+) -> bool {
+    environment_group == 2 && mapping_group == 3 && planned == bound
 }
 
 fn terrain_mapping_shader(group: u32) -> String {
@@ -762,6 +793,23 @@ mod terrain_binding_tests {
         assert!(mapping.contains("@group(3) @binding(0)"));
         assert!(mapping.contains("array<vec4<u32>, 17>"));
         assert!(mapping.contains("i = 1u; i < 17u"));
+    }
+
+    #[test]
+    fn terrain_submission_requires_the_exact_snapshot_and_group_indices() {
+        let snapshot = TerrainResources {
+            slots: [1; 17],
+            locations: [(0, 0); 17],
+            pages: vec![3],
+        };
+        assert!(terrain_submission_bindings_match(&snapshot, &snapshot, 2, 3));
+        assert!(!terrain_submission_bindings_match(&snapshot, &snapshot, 3, 2));
+        let mut stale = snapshot.clone();
+        stale.locations[4] = (0, 1);
+        assert!(!terrain_submission_bindings_match(&snapshot, &stale, 2, 3));
+        stale = snapshot.clone();
+        stale.pages[0] = 4;
+        assert!(!terrain_submission_bindings_match(&snapshot, &stale, 2, 3));
     }
 }
 
