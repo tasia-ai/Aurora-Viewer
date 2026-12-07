@@ -14,6 +14,8 @@ const TERRAIN_SOURCE: &str = include_str!("shaders/portable_terrain.wgsl");
 struct OfflineTerrain {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    frame_buffer: wgpu::Buffer,
+    frame_bind_group: wgpu::BindGroup,
 }
 
 /// Values must come from the shared EEP/atmosphere calculations, not the
@@ -28,6 +30,40 @@ struct TerrainFrame {
     indirect: [f32; 4],
     effects: [f32; 4],
     modes: [f32; 4],
+}
+
+/// Values not derivable from SkyParams must be provided explicitly by the
+/// eventual scene bridge; they are not evidence that fragment lighting is ready.
+struct TerrainLightingInputs {
+    indirect: glam::Vec3,
+    shadow: f32,
+    shadow_lift: f32,
+    sun_glass: f32,
+    ao: f32,
+    sky_visibility: f32,
+}
+
+fn terrain_frame(
+    view_proj: glam::Mat4, sun_dir: glam::Vec3, sky: &crate::types::SkyParams, light: &TerrainLightingInputs,
+) -> Result<TerrainFrame, String> {
+    let (sunlit, amblit) = terrain_atmospheric_light(sky).ok_or("invalid terrain atmosphere")?;
+    let effects = [light.shadow, light.shadow_lift, light.sun_glass, light.ao];
+    let sun_len_sq = sun_dir.length_squared();
+    if !view_proj.is_finite() || !sun_dir.is_finite() || !sun_len_sq.is_finite() || sun_len_sq < 1.0e-12
+        || !sky.light_norm.is_finite() || !light.indirect.is_finite()
+        || !effects.iter().all(|v| v.is_finite()) || !light.sky_visibility.is_finite()
+    {
+        return Err("invalid terrain frame inputs".into());
+    }
+    Ok(TerrainFrame {
+        view_proj: view_proj.to_cols_array_2d(),
+        sun_dir: sun_dir.normalize().extend(0.0).to_array(),
+        sunlit: sunlit.extend(0.0).to_array(),
+        amblit: amblit.extend(0.0).to_array(),
+        indirect: light.indirect.extend(0.0).to_array(),
+        effects,
+        modes: [light.sky_visibility, sky.classic as u8 as f32, sky.colored_ambient as u8 as f32, 0.0],
+    })
 }
 
 /// The spatially constant terms of `ll_atmos_core` in common.wgsl. The
@@ -66,10 +102,21 @@ impl OfflineTerrain {
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: None,
+                    min_binding_size: wgpu::BufferSize::new(FRAME_SIZE),
                 },
                 count: None,
             }],
+        });
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offline terrain frame"),
+            size: FRAME_SIZE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("offline terrain frame"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() }],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("offline terrain"),
@@ -110,7 +157,23 @@ impl OfflineTerrain {
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(format!("offline terrain initialization failed: {error}"));
         }
-        Ok(Self { layout, pipeline })
+        Ok(Self { layout, pipeline, frame_buffer, frame_bind_group })
+    }
+
+    async fn upload_frame(
+        &self, device: &wgpu::Device, queue: &wgpu::Queue, view_proj: glam::Mat4,
+        sun_dir: glam::Vec3, sky: &crate::types::SkyParams, light: &TerrainLightingInputs,
+    ) -> Result<(), String> {
+        let frame = terrain_frame(view_proj, sun_dir, sky, light)?;
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("offline terrain frame upload failed: {error}"));
+        }
+        Ok(())
     }
 }
 
@@ -379,6 +442,41 @@ impl OfflineOpaque {
 mod tests {
     use super::*;
 
+    fn terrain_lighting() -> TerrainLightingInputs {
+        TerrainLightingInputs {
+            indirect: glam::Vec3::new(0.1, 0.2, 0.3),
+            shadow: 0.4,
+            shadow_lift: 0.5,
+            sun_glass: 0.6,
+            ao: 0.7,
+            sky_visibility: 0.8,
+        }
+    }
+
+    #[test]
+    fn terrain_frame_packs_sky_and_explicit_inputs() {
+        let mut sky = crate::types::SkyParams::default();
+        sky.classic = true;
+        sky.colored_ambient = true;
+        let matrix = glam::Mat4::from_translation(glam::Vec3::new(1.0, 2.0, 3.0));
+        let light = terrain_lighting();
+        let frame = terrain_frame(matrix, glam::Vec3::Z * 2.0, &sky, &light).expect("frame");
+        let (sun, ambient) = terrain_atmospheric_light(&sky).expect("sky");
+        assert_eq!(frame.view_proj, matrix.to_cols_array_2d());
+        assert_eq!(frame.sun_dir, [0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(frame.sunlit, sun.extend(0.0).to_array());
+        assert_eq!(frame.amblit, ambient.extend(0.0).to_array());
+        assert_eq!(frame.indirect, [0.1, 0.2, 0.3, 0.0]);
+        assert_eq!(frame.effects, [0.4, 0.5, 0.6, 0.7]);
+        assert_eq!(frame.modes, [0.8, 1.0, 1.0, 0.0]);
+        assert!(terrain_frame(matrix, glam::Vec3::ZERO, &sky, &light).is_err());
+        let mut bad = terrain_lighting();
+        bad.ao = f32::NAN;
+        assert!(terrain_frame(matrix, glam::Vec3::Z, &sky, &bad).is_err());
+        sky.light_norm.x = f32::NAN;
+        assert!(terrain_frame(matrix, glam::Vec3::Z, &sky, &light).is_err());
+    }
+
     #[test]
     fn terrain_atmospheric_terms_follow_shared_sky_and_desktop_shader() {
         let mut sky = crate::types::SkyParams::default();
@@ -415,8 +513,9 @@ mod tests {
         assert!(module.entry_points.iter().any(|e| e.name == "vs_compact_terrain"));
         assert!(module.entry_points.iter().any(|e| e.name == "fs_compact_terrain"));
         let frame = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("TerrainFrame")).expect("terrain frame").1;
-        let naga::TypeInner::Struct { span, .. } = &frame.inner else { panic!("terrain frame is not a struct") };
+        let naga::TypeInner::Struct { span, members } = &frame.inner else { panic!("terrain frame is not a struct") };
         assert_eq!(*span as usize, std::mem::size_of::<TerrainFrame>());
+        assert_eq!(members.iter().map(|m| m.offset).collect::<Vec<_>>(), [0, 64, 80, 96, 112, 128, 144]);
         for line in [
             "let p0 = vec3<f32>(0.62, 0.55, 0.40);",
             "let p1 = vec3<f32>(0.20, 0.32, 0.14);",
@@ -447,8 +546,12 @@ mod tests {
             .expect("offline opaque test device");
         let resources = pollster::block_on(OfflineOpaque::create(&device))
             .expect("compact opaque pipeline must initialize");
-        let _terrain = pollster::block_on(OfflineTerrain::create(&device))
+        let terrain = pollster::block_on(OfflineTerrain::create(&device))
             .expect("compact terrain pipeline must initialize");
+        pollster::block_on(terrain.upload_frame(
+            &device, &queue, glam::Mat4::IDENTITY, glam::Vec3::Z,
+            &crate::types::SkyParams::default(), &terrain_lighting(),
+        )).expect("terrain uniform upload");
         assert_eq!(resources.layouts.len(), 3);
         let eye = glam::Vec3::new(132.0, 126.0, 26.0);
         let view = glam::camera::rh::view::look_to_mat4(eye, glam::Vec3::X, glam::Vec3::Z);
