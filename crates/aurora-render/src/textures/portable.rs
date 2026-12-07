@@ -47,6 +47,21 @@ mod direct_draw_tests {
     }
 
     #[test]
+    fn probe_layers_are_bounded_without_truncating_the_request() {
+        assert_eq!(check_probe_layers(256, 42), Ok(()));
+        assert_eq!(
+            check_probe_layers(256, 43),
+            Err(Error::InsufficientProbeLayers {
+                available: 256,
+                required: 258,
+            })
+        );
+        assert_eq!(check_probe_layers(5, 1), Err(Error::InsufficientProbeLayers { available: 5, required: 6 }));
+        assert_eq!(check_probe_layers(256, 0), Err(Error::InvalidPlan));
+        assert_eq!(check_probe_layers(u32::MAX, u32::MAX), Err(Error::InvalidPlan));
+    }
+
+    #[test]
     fn preserves_record_and_geometry_and_rejects_overflow() {
         let mut draw = DrawCmd {
             index_count: 6,
@@ -489,6 +504,7 @@ pub enum Error {
     InsufficientSamplers,
     InsufficientBindings { available: u32, required: u32 },
     InsufficientBindGroups { available: u32, required: u32 },
+    InsufficientProbeLayers { available: u32, required: u32 },
     InvalidFrame,
     InvalidPlan,
     InvalidDraw,
@@ -505,6 +521,19 @@ pub(crate) fn check_scene_groups(available: u32) -> Result<(), Error> {
             available,
             required: REQUIRED,
         });
+    }
+    Ok(())
+}
+
+/// Reject an incomplete probe allocation instead of silently dropping probes.
+/// Each radiance and irradiance cube requires six layers in its own texture.
+pub fn check_probe_layers(available: u32, probes: u32) -> Result<(), Error> {
+    let required = probes.checked_mul(6).ok_or(Error::InvalidPlan)?;
+    if probes == 0 {
+        return Err(Error::InvalidPlan);
+    }
+    if available < required {
+        return Err(Error::InsufficientProbeLayers { available, required });
     }
     Ok(())
 }
@@ -1542,7 +1571,13 @@ fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
                 }
             }
         }
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+        // Cube arrays are part of core WebGPU, not an optional binding-array
+        // feature. An empty Naga capability set models a downlevel target,
+        // and incorrectly rejects the scene's reflection and irradiance probes.
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::CUBE_ARRAY_TEXTURES,
+        )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         assert_eq!(scene_wgsl("", &[(4, 4)]), Err(Error::InvalidPlan));

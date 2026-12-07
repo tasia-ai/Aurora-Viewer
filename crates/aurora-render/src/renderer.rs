@@ -2558,6 +2558,9 @@ impl PortableBlendScene {
         environment_slots: &[u32],
     ) -> Result<Self, crate::textures::portable::Error> {
         crate::textures::portable::check_scene_groups(device.limits().max_bind_groups)?;
+        // The frame group needs at least the global environment cube; the
+        // eventual probe allocator must check its full requested count too.
+        crate::textures::portable::check_probe_layers(device.limits().max_texture_array_layers, 1)?;
         for &slot in environment_slots {
             let slots = &dynamic.slots;
             if !slots.particles.contains(&slot)
