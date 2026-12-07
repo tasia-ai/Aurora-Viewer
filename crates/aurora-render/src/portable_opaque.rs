@@ -52,7 +52,9 @@ fn depth_state() -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
         format: crate::renderer::DEPTH_FORMAT,
         depth_write_enabled: Some(true),
-        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        // The shared desktop camera uses an infinite reverse-Z projection:
+        // near is 1 and distant geometry approaches 0.
+        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
         stencil: Default::default(),
         bias: Default::default(),
     }
@@ -141,6 +143,7 @@ mod tests {
         assert_eq!(actual, expected);
         assert_eq!(entries()[2].iter().filter(|e| matches!(e.ty, wgpu::BindingType::Texture { .. })).count(), 4);
         assert_eq!(depth_state().depth_write_enabled, Some(true));
+        assert_eq!(depth_state().depth_compare, Some(wgpu::CompareFunction::GreaterEqual));
         let record = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("DrawRecord")).expect("record").1;
         let naga::TypeInner::Struct { span, .. } = &record.inner else { panic!("record is not a struct") };
         assert_eq!(*span as usize, std::mem::size_of::<crate::types::DrawRecord>());
