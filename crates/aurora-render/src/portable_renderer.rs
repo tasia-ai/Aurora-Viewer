@@ -15,6 +15,10 @@ pub struct PortableRenderer<'window> {
     uniform: wgpu::Buffer,
     post: PortablePost,
     scene: SceneResources,
+    // Own the stores and their initial journal until a frame producer can
+    // hand them off together; no writes are replayed during startup.
+    #[cfg(target_arch = "wasm32")]
+    stores: crate::main_thread::SceneStores,
     // None after a failed surface reconfiguration: never use mismatched targets.
     targets: Option<PortablePostTargets>,
 }
@@ -82,6 +86,8 @@ impl<'window> PortableRenderer<'window> {
         )
         .await?;
         let scene = SceneResources::create(&device).await?;
+        #[cfg(target_arch = "wasm32")]
+        let stores = create_scene_stores(&device).await?;
         configure(&surface, &device, &config).await?;
         Ok(Self {
             surface,
@@ -92,6 +98,8 @@ impl<'window> PortableRenderer<'window> {
             uniform,
             post,
             scene,
+            #[cfg(target_arch = "wasm32")]
+            stores,
             targets: Some(targets),
         })
     }
@@ -107,6 +115,24 @@ impl<'window> PortableRenderer<'window> {
         self.config = config;
         Ok(())
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn create_scene_stores(device: &wgpu::Device) -> Result<crate::main_thread::SceneStores, String> {
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let stores = crate::main_thread::SceneStores::new_portable(device, crate::textures::slot_capacity(None));
+    let invalid = validation.pop().await;
+    let out_of_memory = oom.pop().await;
+    finish_scene_allocation(stores, invalid.map(|e| e.to_string()).or_else(|| out_of_memory.map(|e| e.to_string())))
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn finish_scene_allocation<T>(stores: Result<T, String>, gpu_error: Option<String>) -> Result<T, String> {
+    if let Some(error) = gpu_error {
+        return Err(format!("portable scene allocation failed: {error}"));
+    }
+    stores.map_err(|error| format!("portable scene allocation failed: {error}"))
 }
 
 // These are the layouts consumed by the existing portable scene pipelines,
@@ -227,7 +253,15 @@ async fn configure(
 
 #[cfg(test)]
 mod tests {
-    use super::{install_after_configure, scene_entries};
+    use super::{finish_scene_allocation, install_after_configure, scene_entries};
+
+    #[test]
+    fn scene_allocation_propagates_cpu_and_gpu_errors_without_installing_stores() {
+        assert_eq!(finish_scene_allocation(Ok(7), None), Ok(7));
+        assert!(finish_scene_allocation(Ok(7), Some("validation".into())).unwrap_err().contains("validation"));
+        assert!(finish_scene_allocation::<u32>(Err("reserved slot".into()), None).unwrap_err().contains("reserved slot"));
+        assert!(finish_scene_allocation::<u32>(Err("reserved slot".into()), Some("out of memory".into())).unwrap_err().contains("out of memory"));
+    }
 
     #[test]
     fn scene_layouts_cover_the_existing_frame_and_record_interfaces() {

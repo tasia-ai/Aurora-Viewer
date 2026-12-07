@@ -206,7 +206,19 @@ impl SceneStores {
         #[cfg(not(target_arch = "wasm32"))]
         let textures = TextureTable::new_with_integrated(device, &mut writes, slots, pages, 8, integrated);
         #[cfg(target_arch = "wasm32")]
-        let textures = TextureTable::new_portable(device, &mut writes, slots, pages, 8, integrated);
+        let textures = TextureTable::new_portable(device, &mut writes, slots, pages, 8, integrated)
+            .expect("guarded native scene texture initialization");
+        Self::with_textures(device, max_buffer_size, textures, writes)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn new_portable(device: &wgpu::Device, slots: u32) -> Result<Self, String> {
+        let mut writes = GpuWrites::default();
+        let textures = TextureTable::new_portable(device, &mut writes, slots, 1, 8, false)?;
+        Ok(Self::with_textures(device, device.limits().max_buffer_size, textures, writes))
+    }
+
+    fn with_textures(device: &wgpu::Device, max_buffer_size: u64, textures: TextureTable, writes: GpuWrites) -> Self {
         let geometry = GeometryArena::new(device, scene_geometry_limit(max_buffer_size));
         let records = RecordStore::new(device);
         let cull = CullTables::new(device);

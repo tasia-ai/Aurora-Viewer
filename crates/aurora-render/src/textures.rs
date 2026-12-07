@@ -409,7 +409,19 @@ fn make_page(device: &wgpu::Device, key: PageKey, layers: u32, integrated: bool)
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     };
-    crate::gpu_alloc::try_texture(device, &desc, &view, layers as u64 * key.layer_bytes(), integrated)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::gpu_alloc::try_texture(device, &desc, &view, layers as u64 * key.layer_bytes(), integrated)
+    }
+    // Browser error scopes must be awaited by the outer startup transaction;
+    // blocking on a scope here prevents the browser from resolving it.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = integrated;
+        let texture = device.create_texture(&desc);
+        let view = texture.create_view(&view);
+        Ok((texture, view))
+    }
 }
 
 const NO_SLOT: u32 = u32::MAX;
@@ -1367,6 +1379,7 @@ impl TextureTable {
         integrated: bool,
     ) -> Self {
         Self::new_for_scene(device, writes, capacity, bindable, anisotropy, integrated, false)
+            .expect("native texture construction does not return an error")
     }
 
     /// Portable scenes retain the same page store, but never create a binding
@@ -1379,7 +1392,7 @@ impl TextureTable {
         bindable: u32,
         anisotropy: u16,
         integrated: bool,
-    ) -> Self {
+    ) -> Result<Self, String> {
         Self::new_for_scene(device, writes, capacity, bindable, anisotropy, integrated, true)
     }
 
@@ -1391,7 +1404,7 @@ impl TextureTable {
         anisotropy: u16,
         integrated: bool,
         portable: bool,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let partial = device.features().contains(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
         let limits = device.limits();
         let capacity = capacity.max(RESERVED + 1);
@@ -1462,8 +1475,8 @@ impl TextureTable {
                     data: &rgba,
                 }],
             );
-            if portable {
-                assert_eq!(created, Some(slot), "portable texture store could not create reserved slot {slot}");
+            if portable && created != Some(slot) {
+                return Err(format!("portable texture store could not create reserved slot {slot}"));
             }
             debug_assert_eq!(created, Some(slot));
         }
@@ -1478,8 +1491,8 @@ impl TextureTable {
             })
             .collect();
         let created = store.create(device, writes, &levels);
-        if portable {
-            assert_eq!(created, Some(TERRAIN_RAMP), "portable texture store could not create terrain ramp");
+        if portable && created != Some(TERRAIN_RAMP) {
+            return Err("portable texture store could not create terrain ramp".into());
         }
         debug_assert_eq!(created, Some(TERRAIN_RAMP));
         debug_assert_eq!(store.loc[WHITE as usize], WHITE_LOC);
@@ -1494,7 +1507,7 @@ impl TextureTable {
         writes.write_buffer(&loc_buffer, 0, bytemuck::bytes_of(&bound));
         writes.write_buffer(&loc_buffer, 4, bytemuck::cast_slice(&store.loc));
         let bind_group = Self::build(device, &layout, &sampler, &loc_buffer, &store, bound, portable);
-        Self {
+        Ok(Self {
             layout,
             layout_entries,
             bind_group,
@@ -1514,7 +1527,7 @@ impl TextureTable {
             last_destroy: Instant::now(),
             shrinks: Vec::new(),
             compacting: false,
-        }
+        })
     }
 
     fn make_sampler(device: &wgpu::Device, anisotropy: u16) -> wgpu::Sampler {
