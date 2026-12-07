@@ -11,6 +11,7 @@ pub enum SourceKind {
 }
 
 /// Choose the fade duration and whether to consume the one-shot instant flag.
+#[allow(clippy::too_many_arguments)]
 pub fn transition_duration(
     previous: SourceKind,
     next: SourceKind,
