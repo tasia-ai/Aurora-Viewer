@@ -74,6 +74,8 @@ mod preview_mesh;
 mod preview_mips;
 mod portable_post;
 #[cfg(any(target_arch = "wasm32", test))]
+mod portable_opaque;
+#[cfg(any(target_arch = "wasm32", test))]
 mod portable_renderer;
 #[cfg(target_arch = "wasm32")]
 pub use portable_renderer::PortableRenderer;

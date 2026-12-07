@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+`portable_opaque.rs` and `shaders/portable_opaque.wgsl` define an isolated,
+unconnected browser opaque slice using native camera-prefix, vertex and full
+draw-record layouts, four per-material texture pages and a depth state. It is
+not the full scene: submission, eligibility enforcement, skinning, animation,
+planar mapping and complete material lighting remain future work.
+
 The browser-only portable renderer prepares opaque, mask and ordered blend
 draws from the packet's own snapshots using the existing scene pipelines.
 The retained draw encoder is not presented until frame globals and the other
