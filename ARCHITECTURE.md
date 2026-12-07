@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The browser offline renderer retains the desktop default `SkyParams` in
+`portable_demo_lighting`; unknown shadow, AO and indirect settings stay
+explicitly unavailable. Fragment samples are distinct from frame-wide sky
+state and absent until a spatial producer supplies them. The terrain pass
+remains disconnected: retaining this state does not establish lighting parity.
+
 `eep_lighting_shared.rs` exposes the desktop EEP cloud-adjusted ambient calculation
 to the browser; it does not itself supply EEP defaults or a terrain draw.
 

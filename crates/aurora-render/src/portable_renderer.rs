@@ -77,6 +77,7 @@ pub struct PortableRenderer<'window> {
     plaza_material: Option<crate::portable_opaque::PlazaMaterial>,
     plaza_draws: Option<PlazaDraws>,
     camera_ready: bool,
+    demo_lighting: Option<crate::portable_demo_lighting::DemoLighting>,
     // The producer retains the initial journal until a consumer is ready.
     #[cfg(target_arch = "wasm32")]
     producer: Option<crate::frame_producer::PortableProducer>,
@@ -200,6 +201,7 @@ impl<'window> PortableRenderer<'window> {
             plaza_material: None,
             plaza_draws: None,
             camera_ready: false,
+            demo_lighting: None,
             #[cfg(target_arch = "wasm32")]
             producer,
             targets: Some(targets),
@@ -499,6 +501,15 @@ impl<'window> PortableRenderer<'window> {
 fn offline_terrain_ready(has_geometry: bool) -> Result<(), String> {
     if !has_geometry {
         return Err("offline terrain geometry is missing".into());
+    }
+
+    /// Retain the supplied environment without enabling the incomplete terrain pass.
+    pub fn set_demo_lighting(&mut self, lighting: crate::portable_demo_lighting::DemoLighting) -> Result<(), &'static str> {
+        if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
+            return Err("demo lighting requires the offline renderer");
+        }
+        self.demo_lighting = Some(lighting);
+        Ok(())
     }
     Err("offline terrain pipeline unavailable: composition ramp and per-fragment EEP lighting inputs are not connected".into())
 }

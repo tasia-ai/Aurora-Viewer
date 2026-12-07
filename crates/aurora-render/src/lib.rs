@@ -75,6 +75,7 @@ mod preview_mips;
 mod portable_post;
 #[cfg(any(target_arch = "wasm32", test))]
 mod portable_opaque;
+pub mod portable_demo_lighting;
 #[cfg(any(target_arch = "wasm32", test))]
 mod portable_renderer;
 #[cfg(target_arch = "wasm32")]

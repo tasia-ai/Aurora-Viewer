@@ -205,6 +205,12 @@ impl ApplicationHandler for App {
                         status("Renderer unavailable: demo terrain buffers missing");
                         return;
                     }
+                    let lighting = aurora_render::portable_demo_lighting::DemoLighting::desktop_default();
+                    diagnostic("data-offline-lighting", "desktop-default-sky; missing:effect-state-and-fragment-lighting");
+                    if renderer.set_demo_lighting(lighting).is_err() {
+                        status("Renderer unavailable: demo lighting handoff failed");
+                        return;
+                    }
                     // The plaza's blank material is not a substitute for the
                     // terrain composition and its actual layer textures.
                     diagnostic("data-offline-terrain", "geometry uploaded; missing:terrain-pipeline-ramp-and-eep-lighting");
