@@ -103,6 +103,98 @@ pub struct EnvironmentPages {
     pub locations: Vec<(u32, u32)>,
 }
 
+/// One PBR terrain draw's paint map and four material records. Channel order
+/// is base colour, normal, metallic-roughness, emissive, as in env.wgsl.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerrainResources {
+    pub slots: [u32; 17],
+    /// Binding index and array layer, in the same order as `slots`.
+    pub locations: [(u32, u32); 17],
+    pub pages: Vec<u32>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TerrainBatch {
+    pub draws: Range<usize>,
+    pub resources: TerrainResources,
+}
+
+/// Plan only adjacent identical resource mappings. Each batch can supply its
+/// slots and pages to the environment binding/shader machinery. This is not
+/// a terrain render pass; all inputs must be from the same texture snapshot.
+#[allow(clippy::too_many_arguments)]
+pub fn terrain_pbr_batches(
+    draws: &[DrawCmd],
+    records: &[DrawRecord],
+    locations: &[u32],
+    allocated: impl Fn(u32) -> bool,
+    page_present: impl Fn(u32) -> bool,
+    textures: u32,
+    samplers: u32,
+    bindings: u32,
+) -> Result<Vec<TerrainBatch>, Error> {
+    terrain_pbr_batches_with(
+        draws,
+        |id| records.get(id as usize).map(|record| (record.tex, record.flags[2])),
+        locations,
+        allocated,
+        page_present,
+        textures,
+        samplers,
+        bindings,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn terrain_pbr_batches_with(
+    draws: &[DrawCmd],
+    mut record: impl FnMut(u32) -> Option<([u32; 4], u32)>,
+    locations: &[u32],
+    allocated: impl Fn(u32) -> bool,
+    page_present: impl Fn(u32) -> bool,
+    textures: u32,
+    samplers: u32,
+    bindings: u32,
+) -> Result<Vec<TerrainBatch>, Error> {
+    let mut batches: Vec<TerrainBatch> = Vec::new();
+    for (index, draw) in draws.iter().enumerate() {
+        let (layers, paint) = record(draw.record).ok_or(Error::RecordOutOfRange(draw.record))?;
+        let mut slots = [0; 17];
+        // terrain_mix_weights uses the alpha ramp when the paint map is absent.
+        slots[0] = if paint == 0 { 6 } else { paint };
+        for (i, id) in layers.into_iter().enumerate() {
+            let (channels, _) = record(id).ok_or(Error::RecordOutOfRange(id))?;
+            slots[1 + i * 4..1 + (i + 1) * 4].copy_from_slice(&channels);
+        }
+        for &slot in &slots {
+            if !allocated(slot) {
+                return Err(Error::UnresolvedSlot(slot));
+            }
+        }
+        let plan = environment_pages(&slots, locations, textures)?;
+        environment_budget(plan.pages.len(), textures, samplers, bindings)?;
+        for &page in &plan.pages {
+            if !page_present(page) {
+                return Err(Error::MissingPage(page));
+            }
+        }
+        let mapped = plan.locations.try_into().map_err(|_| Error::InvalidPlan)?;
+        let resources = TerrainResources {
+            slots,
+            locations: mapped,
+            pages: plan.pages,
+        };
+        match batches.last_mut() {
+            Some(batch) if batch.resources == resources => batch.draws.end = index + 1,
+            _ => batches.push(TerrainBatch {
+                draws: index..index + 1,
+                resources,
+            }),
+        }
+    }
+    Ok(batches)
+}
+
 /// Dynamic slots from the lists and parameters handed to one view.
 /// Particle order and light indices are retained; lights without a projector
 /// have no texture. Terrain entries retain draw order.
@@ -993,7 +1085,11 @@ impl BlendPass {
         for (batch, material) in self.batches.iter().zip(&self.materials) {
             pass.set_bind_group(2, material, &[]);
             for index in batch.draws.clone() {
-                pass.set_pipeline(if draw_double_sided(all_double, sided, index) { pipeline_2s } else { pipeline });
+                pass.set_pipeline(if draw_double_sided(all_double, sided, index) {
+                    pipeline_2s
+                } else {
+                    pipeline
+                });
                 pass.set_bind_group(3, &self.layers[index], &[]);
                 self.draws[index].encode(pass);
             }
@@ -1277,6 +1373,28 @@ impl Bindings {
 }
 
 impl TextureTable {
+    /// Resolve a PBR terrain plan against live allocated slots and page views.
+    /// The caller must rebuild it after texture or record maintenance.
+    pub fn portable_terrain_pbr_plan(
+        &self,
+        draws: &[DrawCmd],
+        records: &[DrawRecord],
+        textures: u32,
+        samplers: u32,
+        bindings: u32,
+    ) -> Result<Vec<TerrainBatch>, Error> {
+        terrain_pbr_batches(
+            draws,
+            records,
+            &self.store.loc,
+            |slot| self.store.slots.get(slot as usize).is_some_and(Option::is_some),
+            |page| self.store.page(page).is_some(),
+            textures,
+            samplers,
+            bindings,
+        )
+    }
+
     /// Plan against the same CPU slot-to-page mapping used by the native
     /// location buffer. Missing pages are errors, never silently remapped.
     pub fn portable_plan(&self, draws: &[DrawCmd], records: &[DrawRecord]) -> Result<Plan, Error> {
@@ -1304,6 +1422,79 @@ mod tests {
             record,
             bounds: [0.0; 4],
         }
+    }
+
+    #[test]
+    fn terrain_pbr_maps_each_layer_channel_and_preserves_order() {
+        let mut records = vec![DrawRecord::default(); 7];
+        records[0].tex = [1, 2, 3, 4];
+        records[5].tex = [1, 2, 3, 6];
+        for (i, record) in records[1..5].iter_mut().enumerate() {
+            record.tex = [7 + i as u32 * 4, 8 + i as u32 * 4, 9 + i as u32 * 4, 10 + i as u32 * 4];
+        }
+        records[6].tex = [7, 8, 9, 23];
+        let locations: Vec<_> = (0..24).map(|i| ((i % 3) << LAYER_BITS) | i).collect();
+        let batches = terrain_pbr_batches(
+            &[draw(0), draw(0), draw(5), draw(0)],
+            &records,
+            &locations,
+            |_| true,
+            |_| true,
+            3,
+            1,
+            4,
+        )
+        .unwrap();
+        assert_eq!(batches.iter().map(|b| b.draws.clone()).collect::<Vec<_>>(), [0..2, 2..3, 3..4]);
+        let a = &batches[0].resources;
+        assert_eq!(a.slots, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
+        for (&slot, &(page, layer)) in a.slots.iter().zip(&a.locations) {
+            assert_eq!(a.pages[page as usize], slot % 3);
+            assert_eq!(layer, slot);
+        }
+        assert_eq!(batches[1].resources.slots[16], 23);
+        assert_eq!(batches[2].resources, *a);
+    }
+
+    #[test]
+    fn terrain_pbr_rejects_missing_resources_and_insufficient_budgets() {
+        let mut records = vec![DrawRecord::default(); 5];
+        records[0].tex = [1, 2, 3, 4];
+        records[0].flags[2] = 9;
+        for record in &mut records[1..] {
+            record.tex = [1, 2, 3, 4];
+        }
+        let locations = [0, 0x10001, 0x20002, 0x10003, 0x20004, 0, 0, 0, 0, 0x30009];
+        let run = |draws: &[DrawCmd], records: &[DrawRecord], loc: &[u32], missing_slot, missing_page, textures, samplers, bindings| {
+            terrain_pbr_batches(
+                draws,
+                records,
+                loc,
+                |s| s != missing_slot,
+                |p| p != missing_page,
+                textures,
+                samplers,
+                bindings,
+            )
+        };
+        let draws = [draw(0)];
+        assert_eq!(run(&draws, &records, &locations, 2, 99, 3, 1, 4), Err(Error::UnresolvedSlot(2)));
+        assert_eq!(run(&draws, &records, &locations, 99, 2, 3, 1, 4), Err(Error::MissingPage(2)));
+        assert_eq!(
+            run(&draws, &records, &locations, 99, 99, 2, 1, 4),
+            Err(Error::InsufficientSampledTextures { available: 2, required: 3 })
+        );
+        assert_eq!(run(&draws, &records, &locations, 99, 99, 3, 0, 4), Err(Error::InsufficientSamplers));
+        assert_eq!(
+            run(&draws, &records, &locations, 99, 99, 3, 1, 3),
+            Err(Error::InsufficientBindings { available: 3, required: 4 })
+        );
+        assert_eq!(
+            run(&draws, &records, &locations[..9], 99, 99, 3, 1, 4),
+            Err(Error::SlotOutOfRange(9))
+        );
+        records[0].tex[2] = 99;
+        assert_eq!(run(&draws, &records, &locations, 99, 99, 3, 1, 4), Err(Error::RecordOutOfRange(99)));
     }
 
     #[test]

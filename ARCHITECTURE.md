@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+`aurora-render/src/textures/portable.rs` plans portable PBR terrain resources
+from each draw's four layer records and paint map. It keeps all four channels
+per layer, deduplicates physical pages, checks the caller's remaining budgets
+and missing slots/pages, and batches only adjacent identical mappings. This
+is a resource-planning prerequisite, not a portable terrain render pass.
+
 The wasm `aurora-browser` entry owns a canvas-backed winit window and keeps the
 real renderer alive after asynchronous initialization. It reports initialization
 failure instead of substituting a mock; scene submission is not connected yet.
