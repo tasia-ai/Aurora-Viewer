@@ -340,6 +340,7 @@ impl<'window> PortableRenderer<'window> {
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("offline plaza presentation is not available in full viewer mode".into());
         };
+        offline_terrain_ready(self.terrain_buffers.is_some())?;
         let targets = self.targets.as_ref().ok_or("surface targets unavailable")?;
         let geometry = self.plaza_buffers.as_ref().ok_or("plaza geometry is missing")?;
         let material = self.plaza_material.as_ref().ok_or("plaza material is missing")?;
@@ -491,6 +492,15 @@ impl<'window> PortableRenderer<'window> {
         let _draws = prepared.map_err(|error| format!("portable scene preparation failed: {error:?}"))?;
         Err("portable scene not ready: frame globals, terrain, sky, water and submission are not connected".into())
     }
+}
+
+// Do not present an incomplete scene as though the uploaded terrain were drawn.
+// The compact helpers still lack the actual ramp and per-fragment EEP inputs.
+fn offline_terrain_ready(has_geometry: bool) -> Result<(), String> {
+    if !has_geometry {
+        return Err("offline terrain geometry is missing".into());
+    }
+    Err("offline terrain pipeline unavailable: composition ramp and per-fragment EEP lighting inputs are not connected".into())
 }
 
 // Never publish a driver message: it may contain labels or private source.
@@ -914,6 +924,16 @@ async fn configure(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terrain_preview_fails_closed_before_surface_acquisition() {
+        assert_eq!(
+            super::offline_terrain_ready(false).unwrap_err(),
+            "offline terrain geometry is missing"
+        );
+        let error = super::offline_terrain_ready(true).unwrap_err();
+        assert!(error.contains("composition ramp"));
+        assert!(error.contains("EEP lighting"));
+    }
     use super::{check_frame_texture_limit, draw_sidedness, finish_scene_allocation, install_after_configure, scene_entries};
 
     #[test]

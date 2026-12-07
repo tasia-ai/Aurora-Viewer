@@ -207,7 +207,7 @@ impl ApplicationHandler for App {
                     }
                     // The plaza's blank material is not a substitute for the
                     // terrain composition and its actual layer textures.
-                    diagnostic("data-offline-terrain", "geometry uploaded; missing:terrain-material-textures-and-draws");
+                    diagnostic("data-offline-terrain", "geometry uploaded; missing:terrain-pipeline-ramp-and-eep-lighting");
                     if let Err(error) = upload_camera(&mut renderer, width, height).await {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
@@ -219,6 +219,10 @@ impl ApplicationHandler for App {
                         },
                         Ok(None) => { status("Renderer unavailable: diagnostic missing"); return; },
                         Err(error) => {
+                            if error.starts_with("offline terrain ") {
+                                status(&format!("Renderer unavailable: {error}"));
+                                return;
+                            }
                             let category = match error.as_str() {
                                 "gpu:render-copy:validation-copy" | "gpu:render-copy:validation-render-pass" |
                                 "gpu:render-copy:validation-pipeline" | "gpu:render-copy:validation-bind-group" |
