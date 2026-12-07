@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+`aurora-render/src/frame_producer.rs` shares native scene mirror flushing,
+upload collection and journal/draw-list handoff independently of the surface.
+The portable renderer retains same-device scene stores but does not yet produce
+or submit scene packets; its startup journal remains pending.
+
 `main_thread::SceneStores` initializes the frame producer's scene resources
 and first-frame write journal from a supplied device, independently of native
 backend and surface creation. Native construction still supplies its existing

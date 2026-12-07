@@ -1814,11 +1814,14 @@ impl Renderer {
             ui.textures_delta = held;
         }
         // ---- the scene's mirrors join the journal of this frame
-        self.records.flush(&self.device, &mut self.writes);
-        self.cull.objects.flush(&self.device, &mut self.writes);
-        self.cull.boxes.flush(&self.device, &mut self.writes);
-        self.textures.maintain(&self.device, &mut self.writes, &mut self.uploads, false);
-        let uploads = self.uploads.take_frame();
+        let uploads = crate::frame_producer::flush_scene(
+            &self.device,
+            &mut self.records,
+            &mut self.cull,
+            &mut self.textures,
+            &mut self.writes,
+            &mut self.uploads,
+        );
         let mut stats = RenderStats {
             records_uploaded: self.records.uploaded,
             palettes_uploaded: std::mem::take(&mut self.palettes_uploaded),
@@ -1843,9 +1846,7 @@ impl Renderer {
         }
         // ---- the packet: this frame's journal leaves, an empty one (with
         // the memory of an earlier frame) takes its place
-        let mut spent = self.spare.pop().unwrap_or_default();
-        std::mem::swap(&mut self.writes, &mut spent.writes);
-        spent.lists.copy_from(lists);
+        let spent = crate::frame_producer::seal_scene(&mut self.writes, &mut self.spare, lists);
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
         let capture = match self.snapshot_request {

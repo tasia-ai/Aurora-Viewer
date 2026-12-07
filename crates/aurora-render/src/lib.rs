@@ -38,6 +38,7 @@ mod fit_clip;
 pub use fit_clip::FitClipParams;
 mod fog;
 pub mod frame_priority;
+mod frame_producer;
 mod fsr;
 pub mod gi;
 pub mod gpu_alloc;
