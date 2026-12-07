@@ -174,6 +174,17 @@ impl<'window> PortableRenderer<'window> {
         Ok(())
     }
 
+    /// Upload the camera prefix to the compact pipeline's own frame binding.
+    /// This does not submit a scene or present a frame.
+    pub async fn upload_offline_camera(
+        &self, view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3,
+    ) -> Result<(), String> {
+        let SceneKind::OfflineOpaque(scene) = &self.scene else {
+            return Err("camera upload requires the offline opaque renderer".into());
+        };
+        scene.upload_camera(&self.device, &self.queue, view, projection, eye).await
+    }
+
     /// Allocate first, then configure. Invalid sizes or allocation failures
     /// retain the old resources; a failed configuration disables all targets.
     pub async fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {

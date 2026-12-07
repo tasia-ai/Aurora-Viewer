@@ -60,17 +60,76 @@ fn depth_state() -> wgpu::DepthStencilState {
     }
 }
 
-/// Pipeline resources only. No scene, bind groups, or presentation are implied.
+/// The exact prefix consumed by the compact shader, in column-major order.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Frame {
+    view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
+    eye_view_proj: [[f32; 4]; 4],
+    inv_view_proj_rot: [[f32; 4]; 4],
+    eye: [f32; 4],
+    camera_pos: [f32; 4],
+    sun_dir: [f32; 4],
+    sun_color: [f32; 4],
+    sky_zenith: [f32; 4],
+}
+
+fn camera_frame(view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3) -> Result<Frame, String> {
+    let vp = projection * view;
+    let relative = vp * glam::Mat4::from_translation(eye);
+    if !eye.is_finite() || !vp.is_finite() || !relative.is_finite() || vp.determinant().abs() < 1.0e-20 {
+        return Err("invalid offline camera transform".into());
+    }
+    let inverse = vp.inverse();
+    let inverse_relative = relative.inverse();
+    if !inverse.is_finite() || !inverse_relative.is_finite() {
+        return Err("invalid offline camera inverse".into());
+    }
+    Ok(Frame {
+        view_proj: vp.to_cols_array_2d(),
+        inv_view_proj: inverse.to_cols_array_2d(),
+        eye_view_proj: relative.to_cols_array_2d(),
+        inv_view_proj_rot: inverse_relative.to_cols_array_2d(),
+        eye: eye.extend(1.0).to_array(),
+        camera_pos: eye.extend(1.0).to_array(),
+        // Lighting is not connected yet. Do not invent environmental data.
+        sun_dir: [0.0; 4],
+        sun_color: [0.0; 4],
+        sky_zenith: [0.0; 4],
+    })
+}
+
+/// Pipeline and frame resources; scene submission is not connected.
 pub(crate) struct OfflineOpaque {
     pub(crate) layouts: [wgpu::BindGroupLayout; 3],
     pub(crate) pipeline: wgpu::RenderPipeline,
+    frame_buffer: wgpu::Buffer,
+    pub(crate) frame_bind_group: wgpu::BindGroup,
 }
 
 impl OfflineOpaque {
     pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
+        let frame_size = std::mem::size_of::<Frame>() as u64;
+        if frame_size > device.limits().max_buffer_size
+            || frame_size > u64::from(device.limits().max_uniform_buffer_binding_size)
+        {
+            return Err("offline opaque frame exceeds device limits".into());
+        }
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let layouts = create_layouts(device);
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offline opaque frame"),
+            size: frame_size,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("offline opaque frame"),
+            layout: &layouts[0],
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() }],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("offline opaque"),
             bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1]), Some(&layouts[2])],
@@ -110,7 +169,23 @@ impl OfflineOpaque {
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(format!("offline opaque initialization failed: {error}"));
         }
-        Ok(Self { layouts, pipeline })
+        Ok(Self { layouts, pipeline, frame_buffer, frame_bind_group })
+    }
+
+    pub(crate) async fn upload_camera(
+        &self, device: &wgpu::Device, queue: &wgpu::Queue,
+        view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3,
+    ) -> Result<(), String> {
+        let frame = camera_frame(view, projection, eye)?;
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("offline camera upload failed: {error}"));
+        }
+        Ok(())
     }
 }
 
@@ -123,11 +198,16 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .expect("offline opaque test requires a GPU adapter");
-        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
             .expect("offline opaque test device");
         let resources = pollster::block_on(OfflineOpaque::create(&device))
             .expect("compact opaque pipeline must initialize");
         assert_eq!(resources.layouts.len(), 3);
+        let eye = glam::Vec3::new(132.0, 126.0, 26.0);
+        let view = glam::camera::rh::view::look_to_mat4(eye, glam::Vec3::X, glam::Vec3::Z);
+        let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
+        pollster::block_on(resources.upload_camera(&device, &queue, view, projection, eye))
+            .expect("compact camera upload");
     }
 
     #[test]
@@ -149,5 +229,23 @@ mod tests {
         assert_eq!(*span as usize, std::mem::size_of::<crate::types::DrawRecord>());
         assert_eq!(vertex_layout().array_stride, 24);
         assert_eq!(VERTEX_ATTRIBUTES.map(|a| a.offset), [0, 12, 16]);
+        let frame = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("Frame")).expect("frame").1;
+        let naga::TypeInner::Struct { span, members } = &frame.inner else { panic!("frame is not a struct") };
+        assert_eq!(*span as usize, std::mem::size_of::<Frame>());
+        assert_eq!(members.iter().map(|m| m.offset).collect::<Vec<_>>(), [0, 64, 128, 192, 256, 272, 288, 304, 320]);
+    }
+
+    #[test]
+    fn camera_relative_matrix_matches_world_projection_and_rejects_bad_inputs() {
+        let eye = glam::Vec3::new(132.0, 126.0, 26.0);
+        let view = glam::camera::rh::view::look_to_mat4(eye, glam::Vec3::X, glam::Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
+        let frame = camera_frame(view, proj, eye).unwrap();
+        let p = eye + glam::Vec3::new(5.0, 1.0, 2.0);
+        let a = proj * view * p.extend(1.0);
+        let b = glam::Mat4::from_cols_array_2d(&frame.eye_view_proj) * (p - eye).extend(1.0);
+        assert!((a - b).length() < 0.0001);
+        assert!(camera_frame(view, glam::Mat4::ZERO, eye).is_err());
+        assert!(camera_frame(view, proj, glam::Vec3::splat(f32::NAN)).is_err());
     }
 }

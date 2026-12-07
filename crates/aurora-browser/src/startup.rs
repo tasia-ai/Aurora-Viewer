@@ -24,6 +24,14 @@ struct Runtime {
     stopped: bool,
 }
 
+async fn upload_camera(renderer: &aurora_render::PortableRenderer<'_>, width: u32, height: u32) -> Result<(), String> {
+    let eye = glam::Vec3::new(132.0, 126.0, 26.0);
+    let target = glam::Vec3::new(crate::demo_plaza::CENTER.0, crate::demo_plaza::CENTER.1, 20.0);
+    let view = crate::camera_transform::view(eye, (target - eye).normalize(), glam::Vec3::Z);
+    let projection = crate::camera_transform::projection(1.0, width as f32 / height as f32, 0.1);
+    renderer.upload_offline_camera(view, projection, eye).await
+}
+
 fn resize(runtime: Rc<RefCell<Runtime>>, width: u32, height: u32) {
     {
         let mut state = runtime.borrow_mut();
@@ -52,7 +60,10 @@ fn resize(runtime: Rc<RefCell<Runtime>>, width: u32, height: u32) {
                     }
                 }
             };
-            let result = renderer.resize(size.0, size.1).await;
+            let result = match renderer.resize(size.0, size.1).await {
+                Ok(()) => upload_camera(&renderer, size.0, size.1).await,
+                Err(error) => Err(error),
+            };
             let mut state = runtime.borrow_mut();
             if state.stopped {
                 return;
@@ -116,6 +127,10 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
+                    if let Err(error) = upload_camera(&renderer, width, height).await {
+                        status(&format!("Renderer unavailable: {error}"));
+                        return;
+                    }
                     if runtime.borrow().stopped {
                         return;
                     }
@@ -125,7 +140,7 @@ impl ApplicationHandler for App {
                         state.renderer = Some(renderer);
                     }
                     // A device is not a presented scene frame.
-                    status("Renderer unavailable: offline plaza camera, material textures and scene submission are not connected.");
+                    status("Renderer unavailable: offline plaza lighting, material textures and scene submission are not connected.");
                     let pending = runtime.borrow().pending_size;
                     if let Some((width, height)) = pending {
                         resize(runtime, width, height);
