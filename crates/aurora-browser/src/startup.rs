@@ -22,13 +22,56 @@ struct Runtime {
     pending_size: Option<(u32, u32)>,
     resizing: bool,
     stopped: bool,
+    submitted_frames: u64,
 }
 
-async fn upload_camera(renderer: &mut aurora_render::PortableRenderer<'_>, width: u32, height: u32) -> Result<(), String> {
+// Only the synthetic offline plaza is measured. No asset identifiers or URLs
+// enter these attributes; "submitted" does not claim GPU completion.
+fn diagnostic(name: &str, value: &str) {
+    if let Some(canvas) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("viewer-canvas"))
+    {
+        let _ = canvas.set_attribute(name, value);
+    }
+}
+
+fn camera(width: u32, height: u32) -> (glam::Vec3, glam::Mat4, glam::Mat4) {
     let eye = glam::Vec3::new(132.0, 126.0, 26.0);
     let target = glam::Vec3::new(crate::demo_plaza::CENTER.0, crate::demo_plaza::CENTER.1, 20.0);
     let view = crate::camera_transform::view(eye, (target - eye).normalize(), glam::Vec3::Z);
     let projection = crate::camera_transform::projection(1.0, width as f32 / height as f32, 0.1);
+    (eye, view, projection)
+}
+
+fn projection_diagnostic(geometry: &crate::plaza_geometry::Geometry, width: u32, height: u32) {
+    let (_, view, projection) = camera(width, height);
+    let mut min = glam::Vec3::splat(f32::INFINITY);
+    let mut max = glam::Vec3::splat(f32::NEG_INFINITY);
+    let (mut front, mut inside) = (0usize, 0usize);
+    for face in &geometry.faces {
+        let matrix = projection * view * glam::Mat4::from_cols_array_2d(&face.model);
+        let start = face.first_index as usize;
+        let end = start + face.index_count as usize;
+        for &index in &geometry.indices[start..end] {
+            let clip = matrix * glam::Vec3::from_array(geometry.vertices[index as usize].pos).extend(1.0);
+            if clip.is_finite() && clip.w > 0.0 {
+                front += 1;
+                let ndc = clip.truncate() / clip.w;
+                min = min.min(ndc);
+                max = max.max(ndc);
+                if ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0 && (0.0..=1.0).contains(&ndc.z) {
+                    inside += 1;
+                }
+            }
+        }
+    }
+    diagnostic("data-offline-geometry", &format!("vertices={} indices={} faces={} triangles={}", geometry.vertices.len(), geometry.indices.len(), geometry.faces.len(), geometry.indices.len() / 3));
+    diagnostic("data-offline-projection", &format!("front={front} inside={inside} ndc_min={min:?} ndc_max={max:?}"));
+}
+
+async fn upload_camera(renderer: &mut aurora_render::PortableRenderer<'_>, width: u32, height: u32) -> Result<(), String> {
+    let (eye, view, projection) = camera(width, height);
     renderer.upload_offline_camera(view, projection, eye).await
 }
 
@@ -77,6 +120,9 @@ fn resize(runtime: Rc<RefCell<Runtime>>, width: u32, height: u32) {
                 return;
             }
             state.renderer = Some(renderer);
+            if let Some(geometry) = &state.plaza_geometry {
+                projection_diagnostic(geometry, size.0, size.1);
+            }
         }
     });
 }
@@ -126,6 +172,7 @@ impl ApplicationHandler for App {
                             return;
                         }
                     };
+                    projection_diagnostic(&geometry, width, height);
                     if let Err(error) = renderer.upload_plaza_geometry(&geometry.vertices, &geometry.indices).await {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
@@ -153,6 +200,7 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
+                    diagnostic("data-offline-submission", "first submission accepted; GPU completion and readback unknown");
                     if runtime.borrow().stopped {
                         return;
                     }
@@ -195,9 +243,12 @@ impl ApplicationHandler for App {
                         let mut state = runtime.borrow_mut();
                         if state.stopped { return; }
                         if let Err(error) = result {
+                            diagnostic("data-offline-submission", "submission failed");
                             status(&format!("Renderer unavailable: {error}"));
                             return;
                         }
+                        state.submitted_frames += 1;
+                        diagnostic("data-offline-frames", &state.submitted_frames.to_string());
                         state.renderer = Some(renderer);
                         state.pending_size
                     };
