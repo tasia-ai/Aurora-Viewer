@@ -2285,6 +2285,22 @@ enum DevicePath {
     Portable,
 }
 
+/// A single working pass cannot make the native frame graph portable. Keep
+/// startup closed until each mandatory part has its own validated path.
+#[derive(Clone, Copy, Default)]
+struct PortableSceneReadiness {
+    opaque_and_masked: bool,
+    ordered_blend: bool,
+    environment: bool,
+    frame_and_postprocess: bool,
+}
+
+impl PortableSceneReadiness {
+    fn ready(self) -> bool {
+        self.opaque_and_masked && self.ordered_blend && self.environment && self.frame_and_postprocess
+    }
+}
+
 /// This checks the material group alone; the portable scene pipeline must
 /// separately establish its complete resource budget before it can be enabled.
 #[allow(clippy::too_many_arguments)]
@@ -2321,7 +2337,7 @@ fn device_path(
 
 #[cfg(test)]
 mod device_path_tests {
-    use super::{DevicePath, device_path};
+    use super::{DevicePath, PortableSceneReadiness, device_path};
 
     #[test]
     fn native_requires_its_existing_features() {
@@ -2338,6 +2354,40 @@ mod device_path_tests {
         assert!(device_path(true, false, false, 0, 4, 0, 5, true).is_err());
         assert!(device_path(true, false, false, 0, 4, 1, 4, true).is_err());
         assert_eq!(device_path(true, false, false, 0, 4, 1, 5, true), Ok(DevicePath::Portable));
+    }
+
+    #[test]
+    fn portable_startup_requires_every_mandatory_scene_component() {
+        let all = PortableSceneReadiness {
+            opaque_and_masked: true,
+            ordered_blend: true,
+            environment: true,
+            frame_and_postprocess: true,
+        };
+        assert!(!PortableSceneReadiness::default().ready());
+        assert!(all.ready());
+        assert!(
+            !PortableSceneReadiness {
+                opaque_and_masked: false,
+                ..all
+            }
+            .ready()
+        );
+        assert!(
+            !PortableSceneReadiness {
+                ordered_blend: false,
+                ..all
+            }
+            .ready()
+        );
+        assert!(!PortableSceneReadiness { environment: false, ..all }.ready());
+        assert!(
+            !PortableSceneReadiness {
+                frame_and_postprocess: false,
+                ..all
+            }
+            .ready()
+        );
     }
 }
 
@@ -2361,8 +2411,9 @@ async fn open_device(
         alim.max_storage_buffers_per_shader_stage
     );
     let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
-    // The portable material planner is not a scene pipeline. Keep this false
-    // until every pass and its full resource requirements have been validated.
+    // The ordered-blend pipeline is not yet submitted by the browser frame
+    // graph. None of these flags may be enabled just because a shader compiles.
+    let portable_scene = PortableSceneReadiness::default();
     let path = device_path(
         cfg!(target_arch = "wasm32"),
         bindless,
@@ -2371,7 +2422,7 @@ async fn open_device(
         alim.max_sampled_textures_per_shader_stage,
         alim.max_samplers_per_shader_stage,
         alim.max_bindings_per_bind_group,
-        false,
+        portable_scene.ready(),
     )
     .map_err(|message| RenderError::Device(message.into()))?;
     // Never open the native renderer with portable limits by accident.
