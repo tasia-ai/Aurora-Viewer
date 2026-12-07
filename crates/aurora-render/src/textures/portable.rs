@@ -608,6 +608,7 @@ pub(crate) struct DynamicFrame {
     pub locations: Vec<u32>,
     pub pages: Vec<(u32, wgpu::TextureView)>,
     pub sampler: wgpu::Sampler,
+    pub sky: SkyResources,
     pub lit_terrain: Vec<LitTerrainResources>,
     pub terrain_classic: TerrainPlan,
     pub terrain_pbr: TerrainPlan,
@@ -1054,6 +1055,16 @@ mod terrain_binding_tests {
         assert_eq!(sky_resources(7, 8, sky, &locations, |_| true, |_| true, 9, 1, 10), Err(Error::InvalidFrame));
         assert_eq!(sky_resources(7, 7, sky, &locations, |s| s != 4, |_| true, 9, 1, 10), Err(Error::UnresolvedSlot(4)));
         assert_eq!(sky_resources(7, 7, sky, &locations, |_| true, |p| p != 3, 9, 1, 10), Err(Error::MissingPage(3)));
+    }
+
+    #[test]
+    fn sky_capture_reuses_the_white_fallback_for_absent_effects() {
+        let sky = SkySlots { sun: 1, moon: 0, rainbow: 0, halo: 0 };
+        let locations = [3 << LAYER_BITS | 2, 5 << LAYER_BITS | 7];
+        let capture = sky_resources(9, 9, sky, &locations, |_| true, |_| true, 6, 1, 7).unwrap();
+        assert_eq!(capture.slots, [0, 1, 0, 0, 0]);
+        assert_eq!(capture.pages.pages, vec![3, 5]);
+        assert_eq!(capture.pages.locations, vec![(0, 2), (1, 7), (0, 2), (0, 2), (0, 2)]);
     }
 
     #[test]
@@ -1773,6 +1784,24 @@ impl TextureTable {
         validate_dynamic_slots(&slots, |slot| {
             self.store.slots.get(slot as usize).is_some_and(Option::is_some) && self.store.loc.get(slot as usize).is_some()
         })?;
+        // Capture the exact sky mapping with the page views below, rather
+        // than reconstructing it from a later texture table.
+        let sky = sky_resources(
+            frame,
+            frame,
+            SkySlots {
+                sun: s.sun_texture,
+                moon: s.moon_texture,
+                rainbow: s.rainbow_texture,
+                halo: s.halo_texture,
+            },
+            &self.store.loc,
+            |slot| self.store.slots.get(slot as usize).is_some_and(Option::is_some),
+            |page| self.store.page(page).is_some(),
+            u32::MAX,
+            u32::MAX,
+            u32::MAX,
+        )?;
         // Build from the same authoritative capture as the lists, including
         // masked PBR terrain. Never consult a later live texture table.
         let classic = slots.terrain[..lists.terrain.len()].iter()
@@ -1820,6 +1849,7 @@ impl TextureTable {
             locations: self.store.loc.clone(),
             pages,
             sampler: self.sampler.clone(),
+            sky,
             lit_terrain,
             terrain_classic,
             terrain_pbr,
