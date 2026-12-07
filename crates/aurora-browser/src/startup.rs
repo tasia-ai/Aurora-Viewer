@@ -192,6 +192,22 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
+                    let terrain = match crate::terrain_geometry::generate(crate::demo_terrain::TerrainOptions::default()) {
+                        Ok(terrain) => terrain,
+                        Err(_) => {
+                            diagnostic("data-offline-terrain", "missing:geometry");
+                            status("Renderer unavailable: demo terrain geometry missing");
+                            return;
+                        }
+                    };
+                    if renderer.upload_offline_terrain_geometry(&terrain.vertices, &terrain.indices).await.is_err() {
+                        diagnostic("data-offline-terrain", "missing:gpu-buffers");
+                        status("Renderer unavailable: demo terrain buffers missing");
+                        return;
+                    }
+                    // The plaza's blank material is not a substitute for the
+                    // terrain composition and its actual layer textures.
+                    diagnostic("data-offline-terrain", "geometry uploaded; missing:terrain-material-textures-and-draws");
                     if let Err(error) = upload_camera(&mut renderer, width, height).await {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
@@ -225,9 +241,9 @@ impl ApplicationHandler for App {
                         state.renderer = Some(renderer);
                     }
                     status(if diagnostic_failed {
-                        "Limited offline plaza preview submitted; GPU diagnostic failed. Opaque geometry only; no terrain, sky, water, glow, reflections or grid."
+                        "Limited offline plaza preview submitted; GPU diagnostic failed. Terrain mesh uploaded but terrain material, textures and draws are missing; no sky, water, glow, reflections or grid."
                     } else {
-                        "Limited offline plaza preview: opaque geometry only; no terrain, sky, water, glow, reflections or grid."
+                        "Limited offline plaza preview: terrain mesh uploaded but terrain material, textures and draws are missing; no sky, water, glow, reflections or grid."
                     });
                     let pending = runtime.borrow().pending_size;
                     if let Some((width, height)) = pending {

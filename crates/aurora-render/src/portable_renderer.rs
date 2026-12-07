@@ -73,6 +73,7 @@ pub struct PortableRenderer<'window> {
     post: PortablePost,
     scene: SceneKind,
     plaza_buffers: Option<PlazaBuffers>,
+    terrain_buffers: Option<PlazaBuffers>,
     plaza_material: Option<crate::portable_opaque::PlazaMaterial>,
     plaza_draws: Option<PlazaDraws>,
     camera_ready: bool,
@@ -195,6 +196,7 @@ impl<'window> PortableRenderer<'window> {
             post,
             scene,
             plaza_buffers: None,
+            terrain_buffers: None,
             plaza_material: None,
             plaza_draws: None,
             camera_ready: false,
@@ -235,6 +237,40 @@ impl<'window> PortableRenderer<'window> {
         }
         self.plaza_buffers = Some(PlazaBuffers { vertex, index, index_count: indices.len() });
         self.plaza_draws = None;
+        Ok(())
+    }
+
+    /// Retain the real offline terrain mesh separately from plaza resources.
+    /// A mesh alone is not a terrain material: it is not drawn until the
+    /// desktop terrain textures and composition bindings are available.
+    pub async fn upload_offline_terrain_geometry(&mut self, vertices: &[crate::types::Vertex], indices: &[u32]) -> Result<(), String> {
+        if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
+            return Err("terrain upload requires the offline opaque renderer".into());
+        }
+        let (vertex_size, index_size) = plaza_buffer_sizes(vertices.len(), indices.len(), self.device.limits().max_buffer_size)?;
+        validate_plaza_indices(vertices.len(), indices)?;
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let vertex = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offline terrain vertices"),
+            size: vertex_size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let index = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offline terrain indices"),
+            size: index_size,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&vertex, 0, bytemuck::cast_slice(vertices));
+        self.queue.write_buffer(&index, 0, bytemuck::cast_slice(indices));
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if invalid.or(out_of_memory).is_some() {
+            return Err("terrain buffer upload failed".into());
+        }
+        self.terrain_buffers = Some(PlazaBuffers { vertex, index, index_count: indices.len() });
         Ok(())
     }
 
