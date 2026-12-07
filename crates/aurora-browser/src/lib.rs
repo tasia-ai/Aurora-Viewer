@@ -29,6 +29,9 @@ mod env {
 #[path = "../../aurora-viewer/src/world/eep.rs"]
 pub mod eep;
 
+/// Offline selection of the shared desktop EEP frames.
+pub mod environment_selector;
+
 #[cfg(test)]
 mod eep_browser_tests {
     use super::eep::{DayCycle, SkyFrame, WaterFrame};
