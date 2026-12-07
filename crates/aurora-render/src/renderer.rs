@@ -2539,7 +2539,6 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 /// The specialized scene shader uses these exact four group layouts.
 /// This single-sided, single-sample pass is not the complete renderer.
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
 struct PortableBlendScene {
     materials: crate::textures::portable::Bindings,
     layers: wgpu::BindGroupLayout,
@@ -2548,7 +2547,6 @@ struct PortableBlendScene {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
 impl PortableBlendScene {
     fn new(
         device: &wgpu::Device,
@@ -2678,7 +2676,6 @@ impl PortableBlendScene {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
 struct PreparedPortableBlend {
     draws: crate::textures::portable::BlendPass,
     records: wgpu::BindGroup,
@@ -2686,7 +2683,6 @@ struct PreparedPortableBlend {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
 impl PreparedPortableBlend {
     fn encode(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline, frame: &wgpu::BindGroup) {
         self.draws.encode(pass, pipeline, &self.scene, frame, &self.records);
@@ -9769,6 +9765,49 @@ impl Backend {
     }
 
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
+        #[cfg(target_arch = "wasm32")]
+        let portable_blend = (|| {
+            use crate::textures::portable::Error;
+            let dynamic = packet
+                .portable_dynamic
+                .as_ref()
+                .ok_or(Error::MissingFrame)?
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let blend = packet
+                .portable_blend
+                .as_ref()
+                .ok_or(Error::MissingFrame)?
+                .as_ref()
+                .map_err(Clone::clone)?;
+            if dynamic.frame != packet.index || blend.frame != packet.index {
+                return Err(Error::InvalidFrame);
+            }
+            let mut slots = vec![0];
+            slots.extend(dynamic.slots.projectors.iter().flatten().copied());
+            slots.extend(dynamic.slots.snow.iter().copied());
+            slots.sort_unstable();
+            slots.dedup();
+            // The current frame layout has 29 sampled textures and three
+            // samplers visible to the fragment stage.
+            let limits = self.device.limits();
+            let pipeline = PortableBlendScene::new(
+                &self.device,
+                &self.frame_layout,
+                &self.records_layout,
+                limits.max_sampled_textures_per_shader_stage.saturating_sub(29),
+                limits.max_samplers_per_shader_stage.saturating_sub(3),
+                dynamic,
+                &slots,
+                &blend.material_locations,
+            )?;
+            let prepared = pipeline.prepare(&self.device, &self.records_layout, &packet)?;
+            Ok::<_, Error>((pipeline, prepared))
+        })();
+        #[cfg(target_arch = "wasm32")]
+        if let Err(error) = &portable_blend {
+            log::warn!("portable ordered blend unavailable for frame {}: {error:?}", packet.index);
+        }
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
         if self.remake && self.oom.targets_due(Instant::now()) {
@@ -13367,7 +13406,9 @@ impl Backend {
             .filter(|_| exact_mode && bn > 0 && self.targets.depth_msaa.is_none() && !st_on);
         let split = (n_depth > 0 || exact.is_some()) && !st_on;
         // the first blended face the last part still draws over the others
+        #[cfg(not(target_arch = "wasm32"))]
         let rest_from = if exact.is_some() { bn } else { n_depth };
+        #[cfg(not(target_arch = "wasm32"))]
         let blend_pipe = self
             .pipelines
             .blend_late
@@ -13398,7 +13439,21 @@ impl Backend {
                 if exact.is_none() {
                     draw(pass, &self.pipelines.creation_preview, rg.creation_preview);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 blended(pass, blend_pipe, rest_from, bn);
+                #[cfg(target_arch = "wasm32")]
+                if let Ok((pipeline, prepared)) = &portable_blend {
+                    // This pipeline is single-sample, single-sided and has no
+                    // rigged depth or glow pass. Never substitute it for those.
+                    if self.targets.depth_msaa.is_none()
+                        && n_depth == 0
+                        && !lists.blend_double_sided.contains(&true)
+                        && !lists.blend_glow.contains(&true)
+                    {
+                        pipeline.encode(prepared, pass, &self.groups.b);
+                        bind_mesh(pass, &self.groups.b);
+                    }
+                }
             }
             // the face-select pattern, whatever "Show highlight" gives the
             // halo: LL's renderHighlights calls renderSelectedFaces without

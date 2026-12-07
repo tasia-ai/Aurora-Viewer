@@ -56,7 +56,10 @@ mod direct_draw_tests {
                 required: 258,
             })
         );
-        assert_eq!(check_probe_layers(5, 1), Err(Error::InsufficientProbeLayers { available: 5, required: 6 }));
+        assert_eq!(
+            check_probe_layers(5, 1),
+            Err(Error::InsufficientProbeLayers { available: 5, required: 6 })
+        );
         assert_eq!(check_probe_layers(256, 0), Err(Error::InvalidPlan));
         assert_eq!(check_probe_layers(u32::MAX, u32::MAX), Err(Error::InvalidPlan));
     }
@@ -360,7 +363,12 @@ fn environment_shader(slots: &[u32], plan: &EnvironmentPages, group: u32) -> Res
     }
     for (name, result, expression, fallback) in [
         ("env_levels", "f32", "f32(textureNumLevels(PAGE)) - 1.0", "0.0"),
-        ("env_dimensions", "vec2<f32>", "vec2<f32>(textureDimensions(PAGE))", "vec2<f32>(1.0)"),
+        (
+            "env_dimensions",
+            "vec2<f32>",
+            "vec2<f32>(textureDimensions(PAGE))",
+            "vec2<f32>(1.0)",
+        ),
     ] {
         source.push_str(&format!("fn {name}(slot: u32) -> {result} {{\n switch slot {{\n"));
         let mut seen = Vec::new();
@@ -634,14 +642,20 @@ fn unified_budget(pages: usize, textures: u32, samplers: u32, bindings: u32) -> 
     let pages = u32::try_from(pages).map_err(|_| Error::InvalidPlan)?;
     let required = pages.checked_add(4).ok_or(Error::InvalidPlan)?;
     if textures < required {
-        return Err(Error::InsufficientSampledTextures { available: textures, required });
+        return Err(Error::InsufficientSampledTextures {
+            available: textures,
+            required,
+        });
     }
     if samplers == 0 {
         return Err(Error::InsufficientSamplers);
     }
     let required = pages.checked_add(5).ok_or(Error::InvalidPlan)?;
     if bindings < required {
-        return Err(Error::InsufficientBindings { available: bindings, required });
+        return Err(Error::InsufficientBindings {
+            available: bindings,
+            required,
+        });
     }
     Ok(())
 }
@@ -654,7 +668,10 @@ fn unified_environment_shader(slots: &[u32], plan: &EnvironmentPages) -> Result<
             continue;
         }
         if let Some(index) = (0..plan.pages.len()).find(|i| line.contains(&format!("var env_page_{i}:"))) {
-            result.push_str(&format!("@group(2) @binding({}) var env_page_{index}: texture_2d_array<f32>;\n", 5 + index));
+            result.push_str(&format!(
+                "@group(2) @binding({}) var env_page_{index}: texture_2d_array<f32>;\n",
+                5 + index
+            ));
         } else {
             result.push_str(&line.replace("env_sampler", "material_sampler"));
             result.push('\n');
@@ -667,7 +684,12 @@ fn unified_environment_shader(slots: &[u32], plan: &EnvironmentPages) -> Result<
 /// group. This deliberately fails if a native shader anchor changes: leaving a
 /// native texture operation behind would otherwise produce a misleading module.
 pub fn scene_wgsl(environment: &str, material_locations: &[(u32, u32)]) -> Result<String, Error> {
-    for required in ["fn env_sample(", "fn env_sample_level(", "fn env_sample_grad(", "fn env_sample_grad_with_sampler("] {
+    for required in [
+        "fn env_sample(",
+        "fn env_sample_level(",
+        "fn env_sample_grad(",
+        "fn env_sample_grad_with_sampler(",
+    ] {
         if !environment.contains(required) {
             return Err(Error::InvalidPlan);
         }
@@ -711,12 +733,24 @@ pub fn scene_wgsl(environment: &str, material_locations: &[(u32, u32)]) -> Resul
     for channel in ["base", "normal", "specular"] {
         replace_one(
             &mut common,
-            &format!("fn sample_material_{channel}_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {{\n    return sample_tex_level(slot, uv, lod);"),
-            &format!("fn sample_material_{channel}_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {{\n    return portable_{channel}_level(slot, uv, lod);"),
+            &format!(
+                "fn sample_material_{channel}_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {{\n    return sample_tex_level(slot, uv, lod);"
+            ),
+            &format!(
+                "fn sample_material_{channel}_level(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {{\n    return portable_{channel}_level(slot, uv, lod);"
+            ),
         )?;
     }
-    replace_one(&mut common, "return sample_tex_unbiased(slot, uv);", "return portable_base_unbiased(slot, uv);")?;
-    replace_one(&mut common, "return sample_tex_grad(slot, uv, dx, dy);", "return portable_base_grad(slot, uv, dx, dy);")?;
+    replace_one(
+        &mut common,
+        "return sample_tex_unbiased(slot, uv);",
+        "return portable_base_unbiased(slot, uv);",
+    )?;
+    replace_one(
+        &mut common,
+        "return sample_tex_grad(slot, uv, dx, dy);",
+        "return portable_base_grad(slot, uv, dx, dy);",
+    )?;
     replace_one(
         &mut common,
         "let loc = tex_loc.values[slot];\n    return f32(textureNumLevels(tex_pages[texture_page_index(loc)])) - 1.0;",
@@ -738,7 +772,11 @@ pub fn scene_wgsl(environment: &str, material_locations: &[(u32, u32)]) -> Resul
     // The rez effect compares the base slot's physical location with slot 4,
     // not its numeric slot. Require an explicit location for every material
     // slot used by the frame, including the placeholder.
-    let placeholder = material_locations.iter().find(|(slot, _)| *slot == 4).ok_or(Error::UnresolvedSlot(4))?.1;
+    let placeholder = material_locations
+        .iter()
+        .find(|(slot, _)| *slot == 4)
+        .ok_or(Error::UnresolvedSlot(4))?
+        .1;
     let mut grey = String::from("fn portable_rez_still_grey(slot: u32) -> bool {\n switch slot {\n");
     for (i, &(slot, location)) in material_locations.iter().enumerate() {
         if material_locations[..i].iter().any(|&(prior, _)| prior == slot) {
@@ -805,6 +843,7 @@ pub(crate) struct FrameBlend {
     /// One entry per batch, in the same order and channel order as the plan.
     pub pages: Vec<[wgpu::TextureView; 4]>,
     pub sampler: wgpu::Sampler,
+    pub material_locations: Vec<(u32, u32)>,
 }
 
 /// An executable ordered blend pass. The caller must provide a matching scene
@@ -951,6 +990,8 @@ impl TextureTable {
         records: &crate::arena::RecordStore,
     ) -> Result<DynamicFrame, Error> {
         let mut slots = DynamicSlots::collect(&lists.particles, &params.lights);
+        // The specialized scene shader can sample the built-in white texture.
+        slots.sky.push(0);
         let s = &params.sky;
         slots.sky.extend(
             [s.cloud_texture, s.sun_texture, s.moon_texture, s.rainbow_texture, s.halo_texture]
@@ -1015,6 +1056,27 @@ impl TextureTable {
             |slot| self.store.slots.get(slot as usize).is_some_and(Option::is_some),
         )?;
         let plan = plan_with(draws, &self.store.loc, |id| records.get(id).map(|record| record.tex))?;
+        let mut slots = vec![4];
+        for draw in draws {
+            let record = records.get(draw.record).ok_or(Error::RecordOutOfRange(draw.record))?;
+            slots.extend(record.tex);
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        let material_locations = slots
+            .into_iter()
+            .map(|slot| {
+                if !self.store.slots.get(slot as usize).is_some_and(Option::is_some) {
+                    return Err(Error::UnresolvedSlot(slot));
+                }
+                self.store
+                    .loc
+                    .get(slot as usize)
+                    .copied()
+                    .map(|location| (slot, location))
+                    .ok_or(Error::UnresolvedSlot(slot))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut pages = Vec::with_capacity(plan.batches.len());
         for batch in &plan.batches {
             let [a, b, c, d] = batch.pages.0;
@@ -1027,6 +1089,7 @@ impl TextureTable {
             plan,
             pages,
             sampler: self.sampler.clone(),
+            material_locations,
         })
     }
 }
@@ -1091,10 +1154,23 @@ impl Bindings {
         let sampled_texture_budget = sampled_texture_budget.min(limits.max_sampled_textures_per_shader_stage);
         let sampler_budget = sampler_budget.min(limits.max_samplers_per_shader_stage);
         let plan = environment_pages(slots, locations, u32::MAX)?;
-        unified_budget(plan.pages.len(), sampled_texture_budget, sampler_budget, limits.max_bindings_per_bind_group)?;
-        let environment = plan.pages.iter().map(|id| {
-            pages.iter().find(|(page, _)| page == id).map(|(_, view)| view.clone()).ok_or(Error::MissingPage(*id))
-        }).collect::<Result<Vec<_>, _>>()?;
+        unified_budget(
+            plan.pages.len(),
+            sampled_texture_budget,
+            sampler_budget,
+            limits.max_bindings_per_bind_group,
+        )?;
+        let environment = plan
+            .pages
+            .iter()
+            .map(|id| {
+                pages
+                    .iter()
+                    .find(|(page, _)| page == id)
+                    .map(|(_, view)| view.clone())
+                    .ok_or(Error::MissingPage(*id))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let environment_shader = unified_environment_shader(slots, &plan)?;
         let mut entries: Vec<_> = (0..4)
             .map(|binding| wgpu::BindGroupLayoutEntry {
@@ -1353,9 +1429,17 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module)
             .unwrap();
-        let mut group: Vec<_> = module.global_variables.iter().filter_map(|(_, variable)| {
-            variable.binding.as_ref().filter(|binding| binding.group == 2).map(|binding| binding.binding)
-        }).collect();
+        let mut group: Vec<_> = module
+            .global_variables
+            .iter()
+            .filter_map(|(_, variable)| {
+                variable
+                    .binding
+                    .as_ref()
+                    .filter(|binding| binding.group == 2)
+                    .map(|binding| binding.binding)
+            })
+            .collect();
         group.sort_unstable();
         assert_eq!(group, vec![0, 1, 2, 3, 4, 5, 6]);
     }
@@ -1584,8 +1668,8 @@ fn sample_material(tex: vec4<u32>, uv: vec2<f32>, uv_n: vec2<f32>,
                 | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32
                 | naga::valid::Capabilities::MULTISAMPLED_SHADING,
         )
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         assert_eq!(scene_wgsl("", &[(4, 4)]), Err(Error::InvalidPlan));
         assert_eq!(scene_wgsl(&env, &[(7, 7)]), Err(Error::UnresolvedSlot(4)));
         assert_eq!(scene_wgsl(&env, &[(4, 4), (4, 5)]), Err(Error::InvalidPlan));

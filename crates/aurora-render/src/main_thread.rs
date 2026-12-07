@@ -2411,8 +2411,8 @@ async fn open_device(
         alim.max_storage_buffers_per_shader_stage
     );
     let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
-    // The ordered-blend pipeline is not yet submitted by the browser frame
-    // graph. None of these flags may be enabled just because a shader compiles.
+    // The ordered-blend path only covers a subset of draws. The other
+    // mandatory passes and the complete frame graph remain unavailable.
     let portable_scene = PortableSceneReadiness::default();
     let path = device_path(
         cfg!(target_arch = "wasm32"),
