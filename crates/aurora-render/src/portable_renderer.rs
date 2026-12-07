@@ -6,7 +6,7 @@
 use crate::portable_post::{self, PortablePost, PortablePostTargets};
 
 #[allow(dead_code)] // Kept separate from native startup until the frame graph exists.
-pub(crate) struct PortableRenderer<'window> {
+pub struct PortableRenderer<'window> {
     surface: wgpu::Surface<'window>,
     device: wgpu::Device,
     _queue: wgpu::Queue,
@@ -21,6 +21,52 @@ pub(crate) struct PortableRenderer<'window> {
 
 #[allow(dead_code)]
 impl<'window> PortableRenderer<'window> {
+    /// Initialize only the portable resources, not the guarded scene renderer.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn start<W>(window: std::sync::Arc<W>, width: u32, height: u32) -> Result<PortableRenderer<'static>, String>
+    where
+        W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
+    {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = crate::BACKENDS;
+        let instance = wgpu::Instance::new(desc);
+        let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        }).await.map_err(|e| e.to_string())?;
+        let (device, queue) = adapter.request_device(&crate::main_thread::portable_device_descriptor(&adapter.limits()))
+            .await.map_err(|e| e.to_string())?;
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps.formats.iter().copied()
+            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+            .or_else(|| caps.formats.first().copied())
+            .ok_or("no surface formats")?;
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            color_space: Default::default(),
+            width: width.max(1),
+            height: height.max(1),
+            present_mode: crate::present::choose(&caps.present_modes, true, crate::present::forced()),
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
+            view_formats: vec![],
+        };
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("portable post uniforms"),
+            size: crate::renderer::portable_post_uniform_size(),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        PortableRenderer::new(surface, device, queue, config, sampler, uniform).await
+    }
+
     /// The caller supplies the device and post inputs belonging to this surface.
     /// This does not bypass the native renderer's device guard.
     pub(crate) async fn new(
@@ -52,7 +98,7 @@ impl<'window> PortableRenderer<'window> {
 
     /// Allocate first, then configure. Invalid sizes or allocation failures
     /// retain the old resources; a failed configuration disables all targets.
-    pub(crate) async fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
+    pub async fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         let targets = self.post.targets(&self.device, width, height, &self.sampler, &self.uniform).await?;
         let mut config = self.config.clone();
         config.width = width;

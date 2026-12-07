@@ -2352,7 +2352,7 @@ impl PortableSceneReadiness {
 // Request only the assessed adapter's supported limits, without the native
 // renderer's binding-array, indirect-draw or experimental features. Device
 // creation alone does not establish that the portable frame graph is ready.
-fn portable_device_descriptor(limits: &wgpu::Limits) -> wgpu::DeviceDescriptor<'static> {
+pub(crate) fn portable_device_descriptor(limits: &wgpu::Limits) -> wgpu::DeviceDescriptor<'static> {
     wgpu::DeviceDescriptor {
         label: Some("aurora portable"),
         required_features: wgpu::Features::empty(),

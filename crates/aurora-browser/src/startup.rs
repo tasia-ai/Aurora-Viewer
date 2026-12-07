@@ -1,6 +1,6 @@
 //! Start the actual viewer renderer on the page's canvas, without a grid session.
 
-use std::{cell::RefCell, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use winit::{
@@ -12,8 +12,58 @@ use winit::{
 };
 
 thread_local! {
-    // The surface and device must outlive the asynchronous initialization.
-    static RENDERER: RefCell<Option<aurora_render::Renderer>> = const { RefCell::new(None) };
+    static RUNTIME: RefCell<Option<Rc<RefCell<Runtime>>>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct Runtime {
+    renderer: Option<aurora_render::PortableRenderer<'static>>,
+    pending_size: Option<(u32, u32)>,
+    resizing: bool,
+    stopped: bool,
+}
+
+fn resize(runtime: Rc<RefCell<Runtime>>, width: u32, height: u32) {
+    {
+        let mut state = runtime.borrow_mut();
+        if state.stopped || width == 0 || height == 0 {
+            return;
+        }
+        state.pending_size = Some((width, height));
+        if state.resizing || state.renderer.is_none() {
+            return;
+        }
+        state.resizing = true;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        loop {
+            let (mut renderer, size) = {
+                let mut state = runtime.borrow_mut();
+                if state.stopped {
+                    return;
+                }
+                match (state.renderer.take(), state.pending_size.take()) {
+                    (Some(renderer), Some(size)) => (renderer, size),
+                    (renderer, _) => {
+                        state.renderer = renderer;
+                        state.resizing = false;
+                        return;
+                    }
+                }
+            };
+            let result = renderer.resize(size.0, size.1).await;
+            let mut state = runtime.borrow_mut();
+            if state.stopped {
+                return;
+            }
+            if let Err(error) = result {
+                state.resizing = false;
+                status(&format!("Renderer unavailable: {error}"));
+                return;
+            }
+            state.renderer = Some(renderer);
+        }
+    });
 }
 
 fn status(message: &str) {
@@ -28,6 +78,7 @@ fn status(message: &str) {
 struct App {
     canvas: Option<web_sys::HtmlCanvasElement>,
     window: Option<Arc<Window>>,
+    runtime: Rc<RefCell<Runtime>>,
 }
 
 impl ApplicationHandler for App {
@@ -45,33 +96,63 @@ impl ApplicationHandler for App {
         };
         self.window = Some(window.clone());
         status("Starting the viewer renderer…");
+        let runtime = self.runtime.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match aurora_render::Renderer::new_async(window, width, height, true, "", false).await {
+            let result = aurora_render::PortableRenderer::start(window, width, height).await;
+            if runtime.borrow().stopped {
+                return;
+            }
+            match result {
                 Ok(renderer) => {
-                    RENDERER.with_borrow_mut(|slot| *slot = Some(renderer));
+                    runtime.borrow_mut().renderer = Some(renderer);
                     // A device is not a presented scene frame.
-                    status("Renderer initialized; scene submission is not connected yet.");
+                    status("Portable resources initialized; scene submission is not connected yet.");
+                    let pending = runtime.borrow().pending_size;
+                    if let Some((width, height)) = pending {
+                        resize(runtime, width, height);
+                    }
                 }
                 Err(error) => status(&format!("Renderer unavailable: {error}")),
             }
         });
     }
 
-    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let WindowEvent::Resized(size) = event {
-            if size.width > 0 && size.height > 0 {
-                RENDERER.with_borrow_mut(|slot| {
-                    if let Some(renderer) = slot.as_mut() {
-                        renderer.resize(size.width, size.height);
-                    }
-                });
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::Resized(size) => resize(self.runtime.clone(), size.width, size.height),
+            WindowEvent::CloseRequested => {
+                stop_renderer();
+                event_loop.exit();
             }
+            _ => {}
         }
     }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        stop_renderer();
+        self.window = None;
+    }
+}
+
+/// Stop retaining GPU resources. In-flight initialization and resize results
+/// are discarded when they complete rather than resurrecting the runtime.
+#[wasm_bindgen]
+pub fn stop_renderer() {
+    RUNTIME.with_borrow_mut(|slot| {
+        if let Some(runtime) = slot.as_ref() {
+            let mut state = runtime.borrow_mut();
+            state.stopped = true;
+            state.pending_size = None;
+            state.renderer = None;
+        }
+    });
 }
 
 #[wasm_bindgen]
 pub fn start_renderer() -> Result<(), JsValue> {
+    if RUNTIME.with_borrow(|slot| slot.is_some()) {
+        return Err(JsValue::from_str("Renderer already started"));
+    }
     let document = web_sys::window()
         .and_then(|window| window.document())
         .ok_or_else(|| JsValue::from_str("Browser document unavailable"))?;
@@ -80,9 +161,12 @@ pub fn start_renderer() -> Result<(), JsValue> {
         .ok_or_else(|| JsValue::from_str("Viewer canvas unavailable"))?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
     let event_loop = EventLoop::new().map_err(|error| JsValue::from_str(&error.to_string()))?;
+    let runtime = Rc::new(RefCell::new(Runtime::default()));
+    RUNTIME.with_borrow_mut(|slot| *slot = Some(runtime.clone()));
     event_loop.spawn_app(App {
         canvas: Some(canvas),
         window: None,
+        runtime,
     });
     Ok(())
 }
