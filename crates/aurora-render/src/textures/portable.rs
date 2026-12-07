@@ -655,6 +655,21 @@ pub struct TerrainBindings {
     mapping_group_index: u32,
 }
 
+const TERRAIN_MAPPING_ENTRIES: usize = 17;
+const TERRAIN_MAPPING_BYTES: usize = TERRAIN_MAPPING_ENTRIES * std::mem::size_of::<[u32; 4]>();
+
+// Reject incomplete or oversized plans instead of silently truncating a zip.
+fn terrain_mapping(slots: &[u32], locations: &[(u32, u32)]) -> Result<[[u32; 4]; TERRAIN_MAPPING_ENTRIES], Error> {
+    if slots.len() != TERRAIN_MAPPING_ENTRIES || locations.len() != TERRAIN_MAPPING_ENTRIES {
+        return Err(Error::InvalidPlan);
+    }
+    let mut mapping = [[u32::MAX, u32::MAX, u32::MAX, 0]; TERRAIN_MAPPING_ENTRIES];
+    for (entry, (&slot, &(page, layer))) in mapping.iter_mut().zip(slots.iter().zip(locations)) {
+        *entry = [slot, page, layer, 1];
+    }
+    Ok(mapping)
+}
+
 impl TerrainBindings {
     fn matches_submission(&self, resources: &TerrainResources) -> bool {
         terrain_submission_bindings_match(
@@ -695,16 +710,11 @@ impl TerrainBindings {
                 return Err(Error::MissingPage(page));
             }
         }
+        let mapping = terrain_mapping(&resources.slots, &resources.locations)?;
         let mapping_shader = terrain_mapping_shader(mapping_group);
         let environment = EnvironmentBindings::new(device, table, &resources.slots, environment_group, textures, samplers)?;
         // vec4 alignment is required for uniform arrays; retain the slot as
         // well as its page and layer to detect an unexpected shader access.
-        let mapping: Vec<[u32; 4]> = resources
-            .slots
-            .iter()
-            .zip(resources.locations.iter())
-            .map(|(&slot, &(page, layer))| [slot, page, layer, 0])
-            .collect();
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("portable terrain mapping"),
             contents: bytemuck::cast_slice(&mapping),
@@ -718,7 +728,7 @@ impl TerrainBindings {
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: None,
+                    min_binding_size: wgpu::BufferSize::new(TERRAIN_MAPPING_BYTES as u64),
                 },
                 count: None,
             }],
@@ -756,11 +766,11 @@ fn terrain_submission_bindings_match(
 
 fn terrain_mapping_shader(group: u32) -> String {
     format!(
-        "struct PortableTerrainMapping {{ entries: array<vec4<u32>, 17>, }};\n\
+         "struct PortableTerrainMapping {{ entries: array<vec4<u32>, {TERRAIN_MAPPING_ENTRIES}>, }};\n\
          @group({group}) @binding(0) var<uniform> portable_terrain: PortableTerrainMapping;\n\
          fn terrain_mapped_sample(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {{\n\
-             for (var i = 1u; i < 17u; i++) {{\n\
-                 if (portable_terrain.entries[i].x == slot) {{ return env_sample_grad(slot, uv, dx, dy); }}\n\
+             for (var i = 1u; i < {TERRAIN_MAPPING_ENTRIES}u; i++) {{\n\
+                 if (portable_terrain.entries[i].w == 1u && portable_terrain.entries[i].x == slot) {{ return env_sample_grad(slot, uv, dx, dy); }}\n\
              }}\n\
              return vec4<f32>(1.0, 0.0, 1.0, 1.0);\n\
          }}\n"
@@ -793,6 +803,23 @@ mod terrain_binding_tests {
         assert!(mapping.contains("@group(3) @binding(0)"));
         assert!(mapping.contains("array<vec4<u32>, 17>"));
         assert!(mapping.contains("i = 1u; i < 17u"));
+        assert!(mapping.contains("entries[i].w == 1u"));
+    }
+
+    #[test]
+    fn terrain_mapping_upload_has_the_full_shader_size_and_rejects_missing_entries() {
+        let slots = std::array::from_fn::<_, TERRAIN_MAPPING_ENTRIES, _>(|i| i as u32);
+        let locations = std::array::from_fn::<_, TERRAIN_MAPPING_ENTRIES, _>(|i| (i as u32, i as u32 + 1));
+        let mapping = terrain_mapping(&slots, &locations).expect("complete mapping");
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&mapping).len(), 272);
+        assert_eq!(TERRAIN_MAPPING_BYTES, 272);
+        for (i, entry) in mapping.iter().enumerate() {
+            assert_eq!(*entry, [i as u32, i as u32, i as u32 + 1, 1]);
+        }
+        assert_eq!(terrain_mapping(&slots[..16], &locations), Err(Error::InvalidPlan));
+        assert_eq!(terrain_mapping(&slots, &locations[..16]), Err(Error::InvalidPlan));
+        assert_eq!(terrain_mapping(&[0; 18], &locations), Err(Error::InvalidPlan));
+        assert_eq!(terrain_mapping(&slots, &[(0, 0); 18]), Err(Error::InvalidPlan));
     }
 
     #[test]
