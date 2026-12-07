@@ -110,6 +110,11 @@ pub fn generate_volume(params: &VolumeParams, detail: f32) -> VolumeMesh {
     }
 }
 
+/// Build the same LOD selected by the desktop scene's prim geometry worker.
+pub fn generate_volume_lod(params: &VolumeParams, lod: u8) -> VolumeMesh {
+    generate_volume(params, DETAIL_SCALES[lod as usize % DETAIL_SCALES.len()])
+}
+
 /// LLVolume swept along the simulated flexible path. Generate in metres,
 /// then undo the object's scale for the common draw/picking model matrix.
 /// Profile cuts, hollow, taper, twist, face order and UVs use the same face

@@ -9,6 +9,10 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[dependencies]
+aurora-prim = { path = "../aurora-prim" }
+glam = "0.34.1"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 aurora-render = { path = "../aurora-render" }
 wasm-bindgen = "0.2"

@@ -5203,10 +5203,7 @@ pub fn events() -> Vec<NetEvent> {
     // plaza
     let (cx, cy) = plaza_data::CENTER;
     let plaza_te = |m: plaza_data::Material| te(m.color, m.shiny, m.fullbright, m.glow);
-    let plaza_shape = |s| match s {
-        plaza_data::Shape::Cylinder => cyl,
-        plaza_data::Shape::Sphere => sphere,
-    };
+    let plaza_shape = |s: plaza_data::Shape| s.volume();
     add(prim(
         id,
         Vec3::new(cx, cy, g(cx, cy) + plaza_data::FLOOR_ABOVE_TERRAIN),

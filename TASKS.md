@@ -1,4 +1,9 @@
 # Aurora Viewer — task tracking
+- 🔧 Offline browser plaza shared geometry: desktop demo shape parameters and
+  the native LOD prim mesher are available to the browser with per-face geometry
+  and material inputs; the final desktop camera view and projection transforms
+  are shared. Browser submission, GPU vertex/tangent conversion, camera
+  controller and visual validation remain to do. Tests added, not run.
 - 🔧 Browser offline plaza inputs: share the native demo floor, pillar and light volume profiles, placement heights, materials and default movement start inputs with the browser. Native consumes those same values; meshing, remaining plaza objects and the camera controller are not yet shared. No local builds or tests run.
 - 🔧 Browser offline opaque initialization: construct the compact opaque pipeline on the browser device without the full native frame layout or a scene producer. Scene submission, feature coverage and browser GPU validation remain pending; this is not a presented scene.
 - 🔧 Browser compact opaque slice: an isolated shader and layouts use native camera, geometry and draw-record formats with four material pages and depth; validator coverage is included. This is not wired to presentation and does not implement full materials, skinning, planar or animated faces. ⬜ Later: enforce eligibility, connect submission and complete rendering.

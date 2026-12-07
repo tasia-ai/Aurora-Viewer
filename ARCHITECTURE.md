@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The offline browser shares the demo plaza's native volume parameters and
+`aurora-prim` LOD mesher, retaining per-face positions, normals, UVs and indices
+and the demo material inputs. `camera/portable.rs` shares the desktop's final
+view and reverse-Z projection transforms. Browser scene submission and the
+desktop camera controller remain separate; these inputs do not claim a rendered
+or complete plaza.
+
 The offline demo's `demo_plaza_data.rs` is shared with `aurora-browser`:
 the native plaza consumes its floor, column and light volume profiles,
 placements and material inputs, and its default movement start inputs.

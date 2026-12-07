@@ -19,6 +19,7 @@ mod mouselook_zoom;
 pub mod presets;
 pub mod second;
 mod settings;
+mod portable;
 pub mod track;
 pub mod vr;
 
@@ -3492,7 +3493,7 @@ impl Camera {
         // Scripts may set identical eye / focus points or look vertically.
         let direction = self.forward();
         let up = self.view_up();
-        glam::camera::rh::view::look_to_mat4(self.position + self.shake, direction, up)
+        portable::view(self.position + self.shake, direction, up)
     }
 
     pub fn view_up(&self) -> Vec3 {
@@ -3550,7 +3551,7 @@ impl Camera {
     }
 
     pub fn proj(&self, aspect: f32) -> Mat4 {
-        glam::camera::rh::proj::directx::perspective_infinite_reverse(self.fov_y, aspect.max(0.1), self.near)
+        portable::projection(self.fov_y, aspect, self.near)
     }
 
     /// The projection of a photo of `aspect` taken from a window of

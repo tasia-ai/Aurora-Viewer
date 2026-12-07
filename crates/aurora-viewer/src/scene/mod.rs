@@ -2094,11 +2094,10 @@ impl Scene {
         match key {
             GeomKey::Prim { lod, .. } => {
                 let params = obj.volume;
-                let detail = aurora_prim::volume::DETAIL_SCALES[lod as usize % 4];
                 let pool = self.staging.clone();
                 self.jobs.spawn_or(
                     move || {
-                        let mesh = aurora_prim::generate_volume(&params, detail);
+                        let mesh = aurora_prim::volume::generate_volume_lod(&params, lod);
                         JobResult::geometry(key, jobs::volume_to_faces(&mesh), (1.0, mesh.grid_area), pool.as_deref())
                     },
                     failed,
