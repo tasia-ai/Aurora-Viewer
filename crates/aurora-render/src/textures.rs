@@ -122,6 +122,24 @@ pub fn slot_capacity(forced: Option<&str>) -> u32 {
 fn page_capacity(bindable: u32, partial: bool) -> u32 {
     if partial { bindable } else { bindable.min(UNPARTIAL_PAGES) }.clamp(1, MAX_PAGES)
 }
+
+fn texture_layout_count(page_capacity: u32, portable: bool) -> Option<NonZeroU32> {
+    if portable { None } else { NonZeroU32::new(page_capacity) }
+}
+
+fn scene_page_capacity(bindable: u32, partial: bool, portable: bool) -> u32 {
+    if portable { MAX_PAGES } else { page_capacity(bindable, partial) }
+}
+
+#[cfg(test)]
+#[test]
+fn portable_store_does_not_require_a_binding_array_or_limit_page_storage_to_a_draw() {
+    assert_eq!(texture_layout_count(8, true), None);
+    assert_eq!(texture_layout_count(8, false), NonZeroU32::new(8));
+    assert_eq!(scene_page_capacity(1, false, true), MAX_PAGES);
+    assert_eq!(scene_page_capacity(8, false, false), page_capacity(8, false));
+    assert_eq!(scene_page_capacity(8, true, false), page_capacity(8, true));
+}
 /// Descriptors of the "textures" layout besides its pages: the sampler and
 /// locations storage buffer. A set holds the pages plus these.
 pub(crate) const OTHER_DESCRIPTORS: u32 = 2;
@@ -1308,6 +1326,8 @@ pub struct TextureTable {
     /// The device allows a bind group shorter than the layout's array
     /// (PARTIALLY_BOUND_BINDING_ARRAY); else every page element is bound.
     partial: bool,
+    /// The table's compatibility group contains one page, not a binding array.
+    portable: bool,
     /// Page elements in the current bind group.
     bound: u32,
     /// The bind group must be rebuilt before the next draw, whatever the
@@ -1346,10 +1366,36 @@ impl TextureTable {
         anisotropy: u16,
         integrated: bool,
     ) -> Self {
+        Self::new_for_scene(device, writes, capacity, bindable, anisotropy, integrated, false)
+    }
+
+    /// Portable scenes retain the same page store, but never create a binding
+    /// array. Their actual pages are bound per snapshot by `portable`.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn new_portable(
+        device: &wgpu::Device,
+        writes: &mut GpuWrites,
+        capacity: u32,
+        bindable: u32,
+        anisotropy: u16,
+        integrated: bool,
+    ) -> Self {
+        Self::new_for_scene(device, writes, capacity, bindable, anisotropy, integrated, true)
+    }
+
+    fn new_for_scene(
+        device: &wgpu::Device,
+        writes: &mut GpuWrites,
+        capacity: u32,
+        bindable: u32,
+        anisotropy: u16,
+        integrated: bool,
+        portable: bool,
+    ) -> Self {
         let partial = device.features().contains(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
         let limits = device.limits();
         let capacity = capacity.max(RESERVED + 1);
-        let page_capacity = page_capacity(bindable, partial);
+        let page_capacity = scene_page_capacity(bindable, partial, portable);
         let max_layers = limits.max_texture_array_layers.clamp(1, MAX_LAYERS);
         // the ray-traced passes read the textures under their hits
         // (rt_shadows.rs)
@@ -1367,7 +1413,7 @@ impl TextureTable {
                     view_dimension: wgpu::TextureViewDimension::D2Array,
                     multisampled: false,
                 },
-                count: NonZeroU32::new(page_capacity),
+                count: texture_layout_count(page_capacity, portable),
             },
             // the entries after the pages: `OTHER_DESCRIPTORS`
             wgpu::BindGroupLayoutEntry {
@@ -1416,6 +1462,9 @@ impl TextureTable {
                     data: &rgba,
                 }],
             );
+            if portable {
+                assert_eq!(created, Some(slot), "portable texture store could not create reserved slot {slot}");
+            }
             debug_assert_eq!(created, Some(slot));
         }
         let ramp: Vec<u8> = TERRAIN_RAMP_PIXELS.iter().flat_map(|&v| [v, v, v, 255]).collect();
@@ -1429,6 +1478,9 @@ impl TextureTable {
             })
             .collect();
         let created = store.create(device, writes, &levels);
+        if portable {
+            assert_eq!(created, Some(TERRAIN_RAMP), "portable texture store could not create terrain ramp");
+        }
         debug_assert_eq!(created, Some(TERRAIN_RAMP));
         debug_assert_eq!(store.loc[WHITE as usize], WHITE_LOC);
         // the reserved slots are not counted in the statistics
@@ -1441,7 +1493,7 @@ impl TextureTable {
         debug_assert!(page_locations_fit(&store.loc, bound));
         writes.write_buffer(&loc_buffer, 0, bytemuck::bytes_of(&bound));
         writes.write_buffer(&loc_buffer, 4, bytemuck::cast_slice(&store.loc));
-        let bind_group = Self::build(device, &layout, &sampler, &loc_buffer, &store, bound);
+        let bind_group = Self::build(device, &layout, &sampler, &loc_buffer, &store, bound, portable);
         Self {
             layout,
             layout_entries,
@@ -1450,6 +1502,7 @@ impl TextureTable {
             loc_buffer,
             store,
             partial,
+            portable,
             bound,
             rebuild_now: false,
             dirty: false,
@@ -1496,18 +1549,27 @@ impl TextureTable {
         loc_buffer: &wgpu::Buffer,
         store: &PageStore,
         len: u32,
+        portable: bool,
     ) -> wgpu::BindGroup {
         let Some(first) = store.page(0) else {
             unreachable!("page 0 holds the reserved slots and is never dropped");
         };
-        let views: Vec<&wgpu::TextureView> = (0..len).map(|i| store.page(i).map_or(&first.view, |p| &p.view)).collect();
+        let views: Vec<&wgpu::TextureView> = if portable {
+            Vec::new()
+        } else {
+            (0..len).map(|i| store.page(i).map_or(&first.view, |p| &p.view)).collect()
+        };
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("textures"),
             layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureViewArray(&views),
+                    resource: if portable {
+                        wgpu::BindingResource::TextureView(&first.view)
+                    } else {
+                        wgpu::BindingResource::TextureViewArray(&views)
+                    },
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1878,7 +1940,7 @@ impl TextureTable {
             self.bound = bound_len(&self.store, self.partial);
             debug_assert!(page_locations_fit(&self.store.loc, self.bound));
             writes.write_buffer(&self.loc_buffer, 0, bytemuck::bytes_of(&self.bound));
-            self.bind_group = Self::build(device, &self.layout, &self.sampler, &self.loc_buffer, &self.store, self.bound);
+            self.bind_group = Self::build(device, &self.layout, &self.sampler, &self.loc_buffer, &self.store, self.bound, self.portable);
             self.dirty = false;
             self.rebuild_now = false;
             self.last_rebuild = Instant::now();

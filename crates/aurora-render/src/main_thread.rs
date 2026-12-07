@@ -203,7 +203,10 @@ fn scene_geometry_limit(max_buffer_size: u64) -> u64 {
 impl SceneStores {
     pub(crate) fn new(device: &wgpu::Device, slots: u32, pages: u32, integrated: bool, max_buffer_size: u64) -> Self {
         let mut writes = GpuWrites::default();
+        #[cfg(not(target_arch = "wasm32"))]
         let textures = TextureTable::new_with_integrated(device, &mut writes, slots, pages, 8, integrated);
+        #[cfg(target_arch = "wasm32")]
+        let textures = TextureTable::new_portable(device, &mut writes, slots, pages, 8, integrated);
         let geometry = GeometryArena::new(device, scene_geometry_limit(max_buffer_size));
         let records = RecordStore::new(device);
         let cull = CullTables::new(device);
