@@ -1257,7 +1257,11 @@ impl Renderer {
 
     /// The draw lists can be culled on the GPU (`DrawLists::gpu`).
     pub fn gpu_culling(&self) -> bool {
-        self.gpu_cull && GpuCull::fits(&self.device, self.records.faces.len(), self.cull.objects.len())
+        scene_gpu_culling(
+            cfg!(target_arch = "wasm32"),
+            self.gpu_cull,
+            self.gpu_cull && GpuCull::fits(&self.device, self.records.faces.len(), self.cull.objects.len()),
+        )
     }
 
     /// Supported MSAA sample counts (besides 1).
@@ -2293,6 +2297,12 @@ enum DevicePath {
     Portable,
 }
 
+// Portable draws consume CPU lists; choosing GPU culling would omit opaque
+// objects from those lists even on a browser device with indirect support.
+fn scene_gpu_culling(portable: bool, supported: bool, fits: bool) -> bool {
+    !portable && supported && fits
+}
+
 /// A single working pass cannot make the native frame graph portable. Keep
 /// startup closed until each mandatory part has its own validated path.
 #[derive(Clone, Copy, Default)]
@@ -2345,7 +2355,17 @@ fn device_path(
 
 #[cfg(test)]
 mod device_path_tests {
-    use super::{DevicePath, PortableSceneReadiness, device_path};
+    use super::{DevicePath, PortableSceneReadiness, device_path, scene_gpu_culling};
+
+    #[test]
+    fn portable_scene_always_builds_cpu_draw_lists() {
+        for supported in [false, true] {
+            for fits in [false, true] {
+                assert!(!scene_gpu_culling(true, supported, fits));
+                assert_eq!(scene_gpu_culling(false, supported, fits), supported && fits);
+            }
+        }
+    }
 
     #[test]
     fn native_requires_its_existing_features() {
