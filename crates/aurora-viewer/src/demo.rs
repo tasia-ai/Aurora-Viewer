@@ -5184,11 +5184,11 @@ pub fn events() -> Vec<NetEvent> {
 
     // prims
     let g = |x: f32, y: f32| height(x, y);
-    let violet = [0.545, 0.361, 0.965, 1.0];
-    let indigo = [0.31, 0.275, 0.898, 1.0];
-    let teal = [0.369, 0.918, 0.831, 1.0];
+    let violet = plaza_data::VIOLET;
+    let indigo = plaza_data::INDIGO;
+    let teal = plaza_data::TEAL;
     let ink = [0.91, 0.93, 0.98, 1.0];
-    let navy = [0.12, 0.13, 0.22, 1.0];
+    let navy = plaza_data::FLOOR_COLOR;
     let boxp = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
     let cyl = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 0);
     let sphere = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0);
@@ -5206,7 +5206,7 @@ pub fn events() -> Vec<NetEvent> {
         id,
         Vec3::new(cx, cy, g(cx, cy) + 0.1),
         Quat::IDENTITY,
-        Vec3::new(24.0, 24.0, 0.5),
+        Vec3::from_array(plaza_data::FLOOR_SIZE),
         cyl,
         te(navy, 2, false, 0.0),
         ExtraParams::default(),
@@ -5220,7 +5220,7 @@ pub fn events() -> Vec<NetEvent> {
             pillar.column_id,
             Vec3::new(x, y, g(cx, cy) + 3.0),
             Quat::IDENTITY,
-            Vec3::new(0.6, 0.6, 5.5),
+            Vec3::from_array(plaza_data::COLUMN_SIZE),
             cyl,
             te(c, 1, false, 0.0),
             ExtraParams::default(),
@@ -5231,7 +5231,7 @@ pub fn events() -> Vec<NetEvent> {
             pillar.light_id,
             Vec3::new(x, y, g(cx, cy) + 6.0),
             Quat::IDENTITY,
-            Vec3::new(0.9, 0.9, 0.9),
+            Vec3::from_array(plaza_data::LIGHT_SIZE),
             sphere,
             te(teal, 0, true, 0.6),
             ExtraParams {
@@ -6953,24 +6953,19 @@ pub fn events() -> Vec<NetEvent> {
     }
     // our avatar + a second one
     let mut avatars = Vec::new();
-    for (k, (pos, first, last)) in [
-        (Vec3::new(132.0, 126.0, 0.0), "Aurora", "Demo"),
-        (
-            Vec3::new(136.0, 128.5, 0.0),
-            aurora_i18n::tr!("demo-wolf"),
-            aurora_i18n::tr!("demo-purple"),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (k, input) in plaza_data::AVATARS.into_iter().enumerate() {
+        let (first, last) = if k == 0 {
+            ("Aurora", "Demo")
+        } else {
+            (aurora_i18n::tr!("demo-wolf"), aurora_i18n::tr!("demo-purple"))
+        };
         // standing on the plaza (top at plaza center height + 0.35)
-        let z = height(140.0, 130.0) + 0.35 + 0.84; // object center: half the default body height (1.69 m)
+        let z = height(140.0, 130.0) + input.floor_height + input.center_above_floor;
         let mut o = prim(
-            9000 + k as u32,
-            Vec3::new(pos.x, pos.y, z),
-            Quat::from_rotation_z(if k == 0 { 0.3 } else { 3.4 }),
-            Vec3::new(0.45, 0.6, 1.9),
+            input.local_id,
+            Vec3::new(input.position[0], input.position[1], z),
+            Quat::from_rotation_z(input.yaw),
+            Vec3::from_array(input.scale),
             boxp,
             te(ink, 0, false, 0.0),
             ExtraParams::default(),
