@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The browser-only portable renderer prepares opaque, mask and ordered blend
+draws from the packet's own snapshots using the existing scene pipelines.
+The retained draw encoder is not presented until frame globals and the other
+required scene passes and submission are connected; preparation currently
+returns a readiness error without consuming the packet's journal.
+
 `aurora-render/src/frame_producer.rs` shares native scene mirror flushing,
 upload collection and journal/draw-list handoff independently of the surface.
 The portable renderer owns a same-device producer capable of constructing a

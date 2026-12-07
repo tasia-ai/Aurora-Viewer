@@ -3120,7 +3120,7 @@ mod portable_opaque_tests {
 /// The specialized scene shader uses these exact four group layouts.
 /// These single-sample passes are not the complete renderer.
 #[cfg(target_arch = "wasm32")]
-struct PortableBlendScene {
+pub(crate) struct PortableBlendScene {
     materials: crate::textures::portable::Bindings,
     layers: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -3130,7 +3130,7 @@ struct PortableBlendScene {
 
 #[cfg(target_arch = "wasm32")]
 impl PortableBlendScene {
-    fn new(
+    pub(crate) fn new(
         device: &wgpu::Device,
         frame_layout: &wgpu::BindGroupLayout,
         records_layout: &wgpu::BindGroupLayout,
@@ -3237,7 +3237,7 @@ impl PortableBlendScene {
 
     /// Validate and bind the packet's exact record and material snapshots before
     /// opening the render pass. An invalid snapshot draws nothing.
-    fn prepare(
+    pub(crate) fn prepare(
         &self,
         device: &wgpu::Device,
         records_layout: &wgpu::BindGroupLayout,
@@ -3256,13 +3256,13 @@ impl PortableBlendScene {
         })
     }
 
-    fn encode(&self, prepared: &PreparedPortableBlend, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup, sided: &[bool], all_double: bool) {
+    pub(crate) fn encode(&self, prepared: &PreparedPortableBlend, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup, sided: &[bool], all_double: bool) {
         prepared.encode(pass, &self.pipeline, &self.pipeline_2s, frame, sided, all_double);
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-struct PreparedPortableBlend {
+pub(crate) struct PreparedPortableBlend {
     draws: crate::textures::portable::BlendPass,
     records: wgpu::BindGroup,
     scene: SceneGpu,

@@ -114,6 +114,23 @@ impl<'window> PortableRenderer<'window> {
         self.config = config;
         Ok(())
     }
+
+    /// Prepare actual ordered scene draws from this renderer's packet. Until
+    /// the frame globals and remaining passes are wired, do not consume its
+    /// journal, acquire a surface image, or present a partial frame.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) async fn prepare_packet(&self, packet: &crate::packet::FramePacket) -> Result<(), String> {
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let prepared = self.scene.prepare_draws(&self.device, packet);
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("portable scene preparation failed: {error}"));
+        }
+        let _draws = prepared.map_err(|error| format!("portable scene preparation failed: {error:?}"))?;
+        Err("portable scene not ready: frame globals, terrain, sky, water and submission are not connected".into())
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -144,6 +161,28 @@ struct SceneResources {
     frame_layout: wgpu::BindGroupLayout,
     records_layout: wgpu::BindGroupLayout,
     frame_buffer: wgpu::Buffer,
+}
+
+// This retains the pipelines and their packet-owned buffers until encoding.
+// The scene pass must only be opened once all other required passes and the
+// frame bind group have also been validated.
+#[cfg(target_arch = "wasm32")]
+struct PreparedDraws(Vec<(crate::renderer::PortableBlendScene, crate::renderer::PreparedPortableBlend)>);
+
+#[cfg(target_arch = "wasm32")]
+impl PreparedDraws {
+    #[allow(dead_code)]
+    fn encode(&self, pass: &mut wgpu::RenderPass<'_>, globals: &wgpu::BindGroup, blend_sided: &[bool]) {
+        for (index, (pipeline, draws)) in self.0.iter().enumerate() {
+            let (all_double, sided) = draw_sidedness(index);
+            pipeline.encode(draws, pass, globals, if sided { blend_sided } else { &[] }, all_double);
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn draw_sidedness(index: usize) -> (bool, bool) {
+    (index == 1 || index == 3, index == 4)
 }
 
 fn scene_entries() -> (Vec<wgpu::BindGroupLayoutEntry>, Vec<wgpu::BindGroupLayoutEntry>) {
@@ -220,6 +259,48 @@ impl SceneResources {
         }
         Ok(Self { frame_layout, records_layout, frame_buffer })
     }
+
+    /// Prepare the existing opaque, mask and ordered blend pipelines using
+    /// the exact resource snapshots carried by the frame, never fresh stores.
+    #[cfg(target_arch = "wasm32")]
+    fn prepare_draws(
+        &self,
+        device: &wgpu::Device,
+        packet: &crate::packet::FramePacket,
+    ) -> Result<PreparedDraws, crate::textures::portable::Error> {
+        use crate::textures::portable::Error;
+        let dynamic = packet.portable_dynamic.as_ref().ok_or(Error::MissingFrame)?
+            .as_ref().map_err(Clone::clone)?;
+        if dynamic.frame != packet.index {
+            return Err(Error::InvalidFrame);
+        }
+        let mut slots = vec![0];
+        slots.extend(dynamic.slots.projectors.iter().flatten().copied());
+        slots.extend(dynamic.slots.snow.iter().copied());
+        slots.sort_unstable();
+        slots.dedup();
+        let limits = device.limits();
+        let prepare = |frame: Option<&Result<crate::textures::portable::FrameBlend, Error>>, opaque, masked| {
+            let frame = frame.ok_or(Error::MissingFrame)?.as_ref().map_err(Clone::clone)?;
+            if frame.frame != packet.index {
+                return Err(Error::InvalidFrame);
+            }
+            let pipeline = crate::renderer::PortableBlendScene::new(
+                device, &self.frame_layout, &self.records_layout,
+                limits.max_sampled_textures_per_shader_stage.saturating_sub(29),
+                limits.max_samplers_per_shader_stage.saturating_sub(3),
+                dynamic, &slots, &frame.material_locations, opaque, masked,
+            )?;
+            let draws = pipeline.prepare(device, &self.records_layout, packet, frame)?;
+            Ok((pipeline, draws))
+        };
+        let mut draws = Vec::with_capacity(5);
+        for (index, frame) in packet.portable_opaque.iter().enumerate() {
+            draws.push(prepare(frame.as_ref(), true, index >= 2)?);
+        }
+        draws.push(prepare(packet.portable_blend.as_ref(), false, false)?);
+        Ok(PreparedDraws(draws))
+    }
 }
 
 fn install_after_configure<T>(current: &mut Option<T>, replacement: T, configured: Result<(), String>) -> Result<(), String> {
@@ -253,7 +334,14 @@ async fn configure(
 
 #[cfg(test)]
 mod tests {
-    use super::{finish_scene_allocation, install_after_configure, scene_entries};
+    use super::{draw_sidedness, finish_scene_allocation, install_after_configure, scene_entries};
+
+    #[test]
+    fn ordered_scene_passes_preserve_sidedness() {
+        assert_eq!((0..5).map(draw_sidedness).collect::<Vec<_>>(), [
+            (false, false), (true, false), (false, false), (true, false), (false, true),
+        ]);
+    }
 
     #[test]
     fn scene_allocation_propagates_cpu_and_gpu_errors_without_installing_stores() {
