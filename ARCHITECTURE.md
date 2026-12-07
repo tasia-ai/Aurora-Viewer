@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+`aurora-browser::terrain_geometry` assembles the shared offline demo height
+patches into desktop-sized terrain chunks with matching winding, edge clamping
+and diagonal normals, compact-preview UVs and per-chunk bounds. It is CPU
+geometry only: terrain materials and browser GPU submission are not connected.
+
 The browser's separate offline opaque preview submits the converted plaza faces,
 their camera and built-in blank material to the compact pipeline, then presents
 the post pass on its canvas. Its depth attachment clears to zero for reverse-Z.

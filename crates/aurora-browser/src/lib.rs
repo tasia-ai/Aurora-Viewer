@@ -19,6 +19,9 @@ pub mod demo_plaza;
 /// Conversion of the shared native plaza meshes to the compact GPU layout.
 pub mod plaza_geometry;
 
+/// Offline demo terrain patch meshing for the compact renderer.
+pub mod terrain_geometry;
+
 /// Final desktop camera transforms, shared without the native input controller.
 #[path = "../../aurora-viewer/src/camera/portable.rs"]
 pub mod camera_transform;
