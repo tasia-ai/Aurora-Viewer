@@ -734,7 +734,7 @@ pub struct TerrainBindings {
 }
 
 const TERRAIN_MAPPING_ENTRIES: usize = 17;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 const TERRAIN_MAPPING_BYTES: usize = TERRAIN_MAPPING_ENTRIES * std::mem::size_of::<[u32; 4]>();
 // Group 3 binding 0 belongs to native shadow/rain entry points in the same
 // module; binding 6 is the portable material layer uniform.
