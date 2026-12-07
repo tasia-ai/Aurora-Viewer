@@ -2536,13 +2536,15 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 
 /// The ordinary ordered blend pass's scene resources. This is only one part
 /// of the browser renderer: constructing it must not enable device startup.
-/// The eventual scene shader must use these exact four group layouts.
+/// The specialized scene shader uses these exact four group layouts.
+/// This single-sided, single-sample pass is not the complete renderer.
 #[cfg(target_arch = "wasm32")]
 #[allow(dead_code)]
 struct PortableBlendScene {
     materials: crate::textures::portable::Bindings,
     layers: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
+    pipeline: wgpu::RenderPipeline,
+    frame: u64,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2556,6 +2558,7 @@ impl PortableBlendScene {
         remaining_samplers: u32,
         dynamic: &crate::textures::portable::DynamicFrame,
         environment_slots: &[u32],
+        material_locations: &[(u32, u32)],
     ) -> Result<Self, crate::textures::portable::Error> {
         crate::textures::portable::check_scene_groups(device.limits().max_bind_groups)?;
         // The frame group needs at least the global environment cube; the
@@ -2570,6 +2573,11 @@ impl PortableBlendScene {
                 && !slots.water.contains(&slot)
                 && !slots.snow.contains(&slot)
             {
+                return Err(crate::textures::portable::Error::UnresolvedSlot(slot));
+            }
+        }
+        for &(slot, location) in material_locations {
+            if dynamic.locations.get(slot as usize).copied() != Some(location) {
                 return Err(crate::textures::portable::Error::UnresolvedSlot(slot));
             }
         }
@@ -2588,10 +2596,59 @@ impl PortableBlendScene {
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(&materials.layout), Some(&layers)],
             immediate_size: 0,
         });
+        // The shader specializes environment and rez-placeholder locations to
+        // this snapshot. Never retain it across frame maintenance.
+        let source = crate::textures::portable::scene_wgsl(&materials.environment_shader, material_locations)?;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("portable ordered blend scene"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("portable ordered blend scene"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[vertex_layout(), skin_layout()],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_blend"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: premultiplied().color,
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         Ok(Self {
             materials,
             layers,
-            pipeline_layout,
+            pipeline,
+            frame: dynamic.frame,
         })
     }
 
@@ -2603,6 +2660,9 @@ impl PortableBlendScene {
         records_layout: &wgpu::BindGroupLayout,
         packet: &FramePacket,
     ) -> Result<PreparedPortableBlend, crate::textures::portable::Error> {
+        if packet.index != self.frame {
+            return Err(crate::textures::portable::Error::InvalidFrame);
+        }
         let draws = crate::textures::portable::BlendPass::prepare_packet(device, &self.materials, &self.layers, packet)?;
         let records = Backend::make_records_bg(device, records_layout, &packet.scene);
         Ok(PreparedPortableBlend {
@@ -2610,6 +2670,10 @@ impl PortableBlendScene {
             records,
             scene: packet.scene.clone(),
         })
+    }
+
+    fn encode(&self, prepared: &PreparedPortableBlend, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) {
+        prepared.encode(pass, &self.pipeline, frame);
     }
 }
 
