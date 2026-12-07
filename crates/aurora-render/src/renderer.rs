@@ -2152,6 +2152,8 @@ pub(crate) struct Backend {
     records_layout: wgpu::BindGroupLayout,
     #[cfg(target_arch = "wasm32")]
     terrain_pipeline_cache: TerrainPipelineCache,
+    #[cfg(target_arch = "wasm32")]
+    sky_pipeline_cache: SkyPipelineCache<wgpu::RenderPipeline>,
     /// Layout of the scene's texture pages (textures.rs), for the pipelines.
     tex_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
@@ -2566,6 +2568,56 @@ fn portable_sky_target(multisampled: bool, gbuffer: bool) -> Result<(), crate::t
     Ok(())
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn sky_frame_result<T>(stats: &mut RenderStats, result: Result<T, crate::textures::portable::Error>) -> Result<T, crate::textures::portable::Error> {
+    if let Err(error) = &result {
+        stats.portable_sky_error = Some(*error);
+        stats.presented = false;
+    }
+    result
+}
+
+// The cache lives on the renderer, whose device and frame/records layouts are
+// fixed for its lifetime. Target recreation explicitly clears it.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SkyPipelineKey {
+    shader: String,
+    environment_pages: usize,
+    color: wgpu::TextureFormat,
+    depth: wgpu::TextureFormat,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+struct SkyPipelineCache<T> {
+    entries: Vec<(SkyPipelineKey, T)>,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl<T> Default for SkyPipelineCache<T> {
+    fn default() -> Self {
+        Self { entries: Vec::new() }
+    }
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl<T> SkyPipelineCache<T> {
+    fn get(&self, key: &SkyPipelineKey) -> Option<&T> {
+        self.entries.iter().find(|(existing, _)| existing == key).map(|(_, pipeline)| pipeline)
+    }
+
+    fn insert(&mut self, key: SkyPipelineKey, pipeline: T) {
+        if self.entries.len() >= 64 {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, pipeline));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 #[allow(clippy::too_many_arguments)]
 fn portable_sky_pipeline(
@@ -2573,6 +2625,7 @@ fn portable_sky_pipeline(
     frame_layout: &wgpu::BindGroupLayout,
     records_layout: &wgpu::BindGroupLayout,
     dynamic: &crate::textures::portable::DynamicFrame,
+    cache: &mut SkyPipelineCache<wgpu::RenderPipeline>,
     frame: u64,
     material_locations: &[(u32, u32)],
     textures: u32,
@@ -2590,6 +2643,15 @@ fn portable_sky_pipeline(
     }
     let (bindings, group) = portable::Bindings::sky(device, dynamic, frame, textures, samplers)?;
     let source = dynamic.sky.scene_wgsl(material_locations)?;
+    let key = SkyPipelineKey {
+        shader: source.clone(),
+        environment_pages: dynamic.sky.pages.pages.len(),
+        color: HDR_FORMAT,
+        depth: DEPTH_FORMAT,
+    };
+    if let Some(pipeline) = cache.get(&key) {
+        return Ok((pipeline.clone(), group));
+    }
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("portable sky"),
         bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(&bindings.layout)],
@@ -2630,6 +2692,7 @@ fn portable_sky_pipeline(
         multiview_mask: None,
         cache: None,
     });
+    cache.insert(key, pipeline.clone());
     Ok((pipeline, group))
 }
 
@@ -2781,6 +2844,51 @@ fn portable_terrain_submission(
 
 #[cfg(test)]
 mod portable_opaque_tests {
+    #[test]
+    fn sky_cache_keys_layout_shader_and_targets_and_is_bounded() {
+        use super::{SkyPipelineCache, SkyPipelineKey};
+        let key = SkyPipelineKey {
+            shader: "shader".into(),
+            environment_pages: 1,
+            color: super::HDR_FORMAT,
+            depth: super::DEPTH_FORMAT,
+        };
+        let mut cache = SkyPipelineCache::default();
+        cache.insert(key.clone(), 42);
+        assert_eq!(cache.get(&key), Some(&42));
+        let mut changed = key.clone();
+        changed.shader.push('x');
+        assert_eq!(cache.get(&changed), None);
+        changed = key.clone();
+        changed.environment_pages += 1;
+        assert_eq!(cache.get(&changed), None);
+        changed = key.clone();
+        changed.color = wgpu::TextureFormat::Rgba8Unorm;
+        assert_eq!(cache.get(&changed), None);
+        changed = key.clone();
+        changed.depth = wgpu::TextureFormat::Depth16Unorm;
+        assert_eq!(cache.get(&changed), None);
+        for i in 0..64 {
+            changed.shader = i.to_string();
+            cache.insert(changed.clone(), i);
+        }
+        assert_eq!(cache.entries.len(), 64);
+        assert_eq!(cache.get(&key), None);
+        cache.clear();
+        assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn sky_failure_is_reported_without_presenting() {
+        use crate::textures::portable::Error;
+        for error in [Error::MissingFrame, Error::InvalidFrame, Error::InvalidPlan, Error::UnsupportedSkyTarget] {
+            let mut stats = crate::RenderStats { presented: true, ..Default::default() };
+            assert_eq!(super::sky_frame_result::<()>(&mut stats, Err(error)), Err(error));
+            assert_eq!(stats.portable_sky_error, Some(error));
+            assert!(!stats.presented);
+        }
+    }
+
     #[test]
     fn sky_rejects_unsupported_targets() {
         use super::portable_sky_target;
@@ -5586,6 +5694,8 @@ impl Backend {
             records_layout,
             #[cfg(target_arch = "wasm32")]
             terrain_pipeline_cache: TerrainPipelineCache::default(),
+            #[cfg(target_arch = "wasm32")]
+            sky_pipeline_cache: SkyPipelineCache::default(),
             tex_layout,
             shadow_layout,
             post_layout,
@@ -8344,6 +8454,8 @@ impl Backend {
     fn make_targets_now(&mut self, refuse: bool, size: Option<(u32, u32)>) {
         #[cfg(target_arch = "wasm32")]
         self.terrain_pipeline_cache.entries.clear();
+        #[cfg(target_arch = "wasm32")]
+        self.sky_pipeline_cache.clear();
         self.occlusion.invalidate();
         // the soft shadows' pipelines, made when they are wanted and freed
         // with their masks when they no longer are
@@ -11963,17 +12075,15 @@ impl Backend {
                 let locations = terrain_material_locations.as_ref().map_err(Clone::clone)?;
                 let limits = self.device.limits();
                 portable_sky_pipeline(
-                    &self.device, &self.frame_layout, &self.records_layout, dynamic, index,
+                    &self.device, &self.frame_layout, &self.records_layout, dynamic, &mut self.sky_pipeline_cache, index,
                     locations, limits.max_sampled_textures_per_shader_stage.saturating_sub(1),
                     limits.max_samplers_per_shader_stage,
                     self.targets.depth_msaa.is_some(), self.targets.gbuf.is_some(),
                 )
             })();
-            match result {
+            match sky_frame_result(&mut stats, result) {
                 Ok(sky) => Some(sky),
                 Err(error) => {
-                    stats.portable_sky_error = Some(error);
-                    stats.presented = false;
                     log::error!("portable sky preparation failed for frame {index}: {error:?}");
                     let spent = Spent { writes, lists: draw_lists };
                     return self.skip(index, stats, upload_cmds, frame_uploads, spent);
