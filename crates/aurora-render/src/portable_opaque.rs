@@ -70,6 +70,19 @@ fn terrain_frame(
 /// remaining fragment inputs (including shadows and indirect light) must
 /// still be supplied before an offline terrain frame can be submitted.
 fn terrain_atmospheric_light(sky: &crate::types::SkyParams) -> Option<(glam::Vec3, glam::Vec3)> {
+    // Validate before max/pow: floating-point max may hide a NaN and produce
+    // a plausible-looking uniform for an invalid environment.
+    if !sky.blue_density.is_finite()
+        || !sky.haze_density.is_finite()
+        || !sky.density_multiplier.is_finite()
+        || !sky.max_y.is_finite()
+        || !sky.light_norm.is_finite()
+        || !sky.object_sunlight.is_finite()
+        || !sky.ambient.is_finite()
+        || !sky.cloud_shadow.is_finite()
+    {
+        return None;
+    }
     let attenuation = (sky.blue_density + glam::Vec3::splat(sky.haze_density * 0.25))
         * (sky.density_multiplier * sky.max_y);
     let exponent = -attenuation / sky.light_norm.z.max(1.0e-6);
@@ -494,6 +507,19 @@ mod tests {
         let mixed = sky.ambient + (glam::Vec3::ONE - sky.ambient) * sky.cloud_shadow * 0.5;
         assert!((colored - mixed.max(glam::Vec3::ZERO) * 0.7).length() < 1.0e-6);
         sky.object_sunlight.x = f32::NAN;
+        assert!(terrain_atmospheric_light(&sky).is_none());
+    }
+
+    #[test]
+    fn terrain_atmosphere_rejects_nonfinite_inputs_before_clamping() {
+        let mut sky = crate::types::SkyParams::default();
+        sky.light_norm.z = f32::NAN;
+        assert!(terrain_atmospheric_light(&sky).is_none());
+        sky = crate::types::SkyParams::default();
+        sky.ambient.x = f32::NAN;
+        assert!(terrain_atmospheric_light(&sky).is_none());
+        sky = crate::types::SkyParams::default();
+        sky.cloud_shadow = f32::INFINITY;
         assert!(terrain_atmospheric_light(&sky).is_none());
     }
 
