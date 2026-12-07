@@ -69,11 +69,8 @@ impl<'window> PortableRenderer<'window> {
             .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
             .or_else(|| caps.formats.first().copied())
             .ok_or("startup:surface-format")?;
-        if matches!(mode, StartupMode::OfflineOpaque) && !caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
-            return Err("startup:surface-copy-unavailable".into());
-        }
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | if matches!(mode, StartupMode::OfflineOpaque) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             color_space: Default::default(),
             width: width.max(1),
@@ -301,8 +298,18 @@ impl<'window> PortableRenderer<'window> {
             let height = self.config.height.min(32);
             let hdr = diagnostic_buffer(&self.device, height);
             let final_color = diagnostic_buffer(&self.device, height);
+            // Browser canvas textures need not support COPY_SRC. Render the
+            // identical post pass into an owned texture for diagnostic readback.
+            let final_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("offline diagnostic post"),
+                size: wgpu::Extent3d { width: self.config.width, height: self.config.height, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1,
+                dimension: wgpu::TextureDimension::D2, format: self.config.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
             diagnostic_copy(&mut encoder, &targets.scene, &hdr, self.config.width, self.config.height, width, height);
-            Some((hdr, final_color, width, height))
+            Some((hdr, final_color, final_texture, width, height))
         } else { None };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -318,8 +325,23 @@ impl<'window> PortableRenderer<'window> {
             pass.set_bind_group(1, &targets.bloom_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        if let Some((_, final_color, width, height)) = &readbacks {
-            diagnostic_copy(&mut encoder, &target.texture, final_color, self.config.width, self.config.height, *width, *height);
+        if let Some((_, final_color, final_texture, width, height)) = &readbacks {
+            let diagnostic_view = final_texture.create_view(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("offline diagnostic post"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &diagnostic_view, depth_slice: None, resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.post.pipeline);
+                pass.set_bind_group(0, &targets.scene_group, &[]);
+                pass.set_bind_group(1, &targets.bloom_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            diagnostic_copy(&mut encoder, final_texture, final_color, self.config.width, self.config.height, *width, *height);
         }
         self.queue.submit(Some(encoder.finish()));
         let invalid = validation.pop().await;
@@ -328,7 +350,7 @@ impl<'window> PortableRenderer<'window> {
             return Err(format!("offline plaza rendering failed: {error}"));
         }
         self.queue.present(target);
-        let result = if let Some((hdr, final_color, width, height)) = readbacks {
+        let result = if let Some((hdr, final_color, _final_texture, width, height)) = readbacks {
             let hdr_bytes = diagnostic_map(&hdr).await?;
             let final_bytes = diagnostic_map(&final_color).await?;
             Some(format!("gpu_complete width={width} height={height} hdr_nonzero={} final_nonzero={}",
