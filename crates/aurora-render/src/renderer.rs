@@ -2557,6 +2557,7 @@ struct TerrainPipelineKey {
     layout_revision: u64,
     target_revision: u64,
     environment_pages: usize,
+    classic: bool,
     shader: String,
 }
 
@@ -2602,7 +2603,8 @@ fn portable_terrain_submission(
     if plan.frame != frame {
         return Err(Error::InvalidFrame);
     }
-    if !std::ptr::eq(plan, &dynamic.terrain_pbr) && !std::ptr::eq(plan, &dynamic.terrain_mask) {
+    let classic = std::ptr::eq(plan, &dynamic.terrain_classic);
+    if !classic && !std::ptr::eq(plan, &dynamic.terrain_pbr) && !std::ptr::eq(plan, &dynamic.terrain_mask) {
         return Err(Error::InvalidPlan);
     }
     let draws = &plan.draws;
@@ -2638,7 +2640,7 @@ fn portable_terrain_submission(
         let index = terrain_offset.checked_add(batch.draws.start).ok_or(Error::InvalidPlan)?;
         let bindings = TerrainBindings::new(device, dynamic, dynamic.frame, index, &batch.resources, 2, 3, remaining_textures, remaining_samplers)?;
         let source = portable::terrain_scene_wgsl(&bindings, material_locations)?;
-        let key = TerrainPipelineKey { layout_revision, target_revision, environment_pages: dynamic.lit_terrain[index].pages.pages.len(), shader: source.clone() };
+        let key = TerrainPipelineKey { layout_revision, target_revision, environment_pages: dynamic.lit_terrain[index].pages.pages.len(), classic, shader: source.clone() };
         if let Some((_, pipeline)) = cache.entries.iter().find(|(existing, _)| *existing == key) {
             resources.push((bindings, pipeline.clone()));
             continue;
@@ -2657,7 +2659,7 @@ fn portable_terrain_submission(
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs_terrain_pbr"),
+                entry_point: Some(if classic { "vs_terrain" } else { "vs_terrain_pbr" }),
                 compilation_options: Default::default(),
                 buffers: &[Some(vertex_layout()), Some(skin_layout())],
             },
@@ -2672,7 +2674,7 @@ fn portable_terrain_submission(
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs_terrain_pbr"),
+                entry_point: Some(if classic { "fs_terrain" } else { "fs_terrain_pbr" }),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: HDR_FORMAT,
@@ -2713,8 +2715,11 @@ mod portable_opaque_tests {
 
     #[test]
     fn terrain_pipeline_key_invalidates_layout_target_and_shader_changes() {
-        let key = super::TerrainPipelineKey { layout_revision: 1, target_revision: 1, environment_pages: 2, shader: "shader".into() };
+        let key = super::TerrainPipelineKey { layout_revision: 1, target_revision: 1, environment_pages: 2, classic: false, shader: "shader".into() };
         assert_eq!(key, key.clone());
+        let mut changed = key.clone();
+        changed.classic = true;
+        assert_ne!(key, changed);
         let mut changed = key.clone();
         changed.layout_revision += 1;
         assert_ne!(key, changed);
@@ -11830,7 +11835,7 @@ impl Backend {
                 plan, &mut self.terrain_pipeline_cache, 0, 0, locations, textures, samplers,
                 self.targets.depth_msaa.is_some(), self.targets.gbuf.is_some(), lists.gpu.is_some(),
             );
-            Ok::<_, Error>((make(&dynamic.terrain_pbr)?, make(&dynamic.terrain_mask)?))
+            Ok::<_, Error>((make(&dynamic.terrain_classic)?, make(&dynamic.terrain_pbr)?, make(&dynamic.terrain_mask)?))
         })();
         #[cfg(target_arch = "wasm32")]
         if let Err(error) = &portable_terrain {
@@ -13228,15 +13233,15 @@ impl Backend {
                 }
             }
             pass_mark(&mut pass, MARK_SKY_END);
-            draw(&mut pass, &self.pipelines.terrain, rg.terrain);
             #[cfg(not(target_arch = "wasm32"))]
             {
+                draw(&mut pass, &self.pipelines.terrain, rg.terrain);
                 draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_pbr);
                 draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_mask);
             }
             #[cfg(target_arch = "wasm32")]
-            if let Ok((terrain, masked)) = &portable_terrain {
-                if let Err(error) = terrain.encode(index, &mut pass).and_then(|()| masked.encode(index, &mut pass)) {
+            if let Ok((classic, terrain, masked)) = &portable_terrain {
+                if let Err(error) = classic.encode(index, &mut pass).and_then(|()| terrain.encode(index, &mut pass)).and_then(|()| masked.encode(index, &mut pass)) {
                     log::warn!("portable terrain submission failed for frame {index}: {error:?}");
                 }
                 bind_mesh(&mut pass, &self.groups.a);

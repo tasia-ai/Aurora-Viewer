@@ -113,6 +113,16 @@ pub struct TerrainResources {
     pub pages: Vec<u32>,
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn classic_terrain_slots(slots: &[u32]) -> Result<Vec<u32>, Error> {
+    if slots.len() != 4 {
+        return Err(Error::InvalidPlan);
+    }
+    let mut padded = vec![0; 17];
+    padded[1..5].copy_from_slice(slots);
+    Ok(padded)
+}
+
 /// Complete sampled slots for a lit PBR terrain draw, captured with its frame.
 /// The first 17 entries retain the terrain mapping order; the remainder
 /// covers the dynamically indexed projector and snow paths and white fallback.
@@ -528,6 +538,7 @@ pub(crate) struct DynamicFrame {
     pub pages: Vec<(u32, wgpu::TextureView)>,
     pub sampler: wgpu::Sampler,
     pub lit_terrain: Vec<LitTerrainResources>,
+    pub terrain_classic: TerrainPlan,
     pub terrain_pbr: TerrainPlan,
     pub terrain_mask: TerrainPlan,
 }
@@ -957,6 +968,19 @@ pub fn terrain_scene_wgsl(bindings: &TerrainBindings, material_locations: &[(u32
 #[cfg(test)]
 mod terrain_binding_tests {
     use super::*;
+
+    #[test]
+    fn classic_terrain_captures_four_detail_slots() {
+        let slots = classic_terrain_slots(&[8, 3, 8, 12]).unwrap();
+        assert_eq!(&slots[..5], &[0, 8, 3, 8, 12]);
+        assert_eq!(slots.len(), 17);
+        assert_eq!(classic_terrain_slots(&[1, 2, 3]), Err(Error::InvalidPlan));
+        assert_eq!(classic_terrain_slots(&[1, 2, 3, 4, 5]), Err(Error::InvalidPlan));
+        let shader = portable_environment_wgsl(include_str!("../shaders/env.wgsl"));
+        for component in ["x", "y", "z", "w"] {
+            assert!(shader.contains(&format!("env_sample(rec.tex.{component}, tc)")));
+        }
+    }
 
     #[test]
     fn lit_terrain_capture_includes_dynamic_slots_and_checks_limits_and_frame() {
@@ -1638,13 +1662,15 @@ impl TextureTable {
         })?;
         // Build from the same authoritative capture as the lists, including
         // masked PBR terrain. Never consult a later live texture table.
-        let lit_terrain = slots.terrain[lists.terrain.len()..]
-            .iter()
+        let classic = slots.terrain[..lists.terrain.len()].iter()
+            .map(|terrain| classic_terrain_slots(terrain))
+            .collect::<Result<Vec<_>, _>>()?;
+        let lit_terrain = classic.into_iter().chain(slots.terrain[lists.terrain.len()..].iter().cloned())
             .map(|terrain| {
                 lit_terrain_resources(
                     frame,
                     frame,
-                    terrain,
+                    &terrain,
                     &slots.projectors,
                     &slots.snow,
                     &self.store.loc,
@@ -1656,8 +1682,9 @@ impl TextureTable {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let terrain_pbr = captured_terrain_plan(frame, &lists.terrain_pbr, &lit_terrain, 0)?;
-        let terrain_mask = captured_terrain_plan(frame, &lists.terrain_mask, &lit_terrain, lists.terrain_pbr.len())?;
+        let terrain_classic = captured_terrain_plan(frame, &lists.terrain, &lit_terrain, 0)?;
+        let terrain_pbr = captured_terrain_plan(frame, &lists.terrain_pbr, &lit_terrain, lists.terrain.len())?;
+        let terrain_mask = captured_terrain_plan(frame, &lists.terrain_mask, &lit_terrain, lists.terrain.len() + lists.terrain_pbr.len())?;
         let mut all = slots.for_draw(0..slots.particles.len(), true)?;
         all.extend(slots.terrain.iter().flatten().copied());
         all.extend(slots.sky.iter().copied());
@@ -1681,6 +1708,7 @@ impl TextureTable {
             pages,
             sampler: self.sampler.clone(),
             lit_terrain,
+            terrain_classic,
             terrain_pbr,
             terrain_mask,
         })
