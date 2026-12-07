@@ -233,9 +233,26 @@ fn scene_entries() -> (Vec<wgpu::BindGroupLayoutEntry>, Vec<wgpu::BindGroupLayou
     (frame, records)
 }
 
+// A stage limit applies across all groups, not to each group separately.
+// Count the actual layout so a later native-interface change cannot silently
+// invalidate the portable startup check.
+fn check_frame_texture_limit(frame: &[wgpu::BindGroupLayoutEntry], limit: u32) -> Result<(), String> {
+    let count = frame.iter().filter(|entry| {
+        entry.visibility.contains(wgpu::ShaderStages::FRAGMENT)
+            && matches!(entry.ty, wgpu::BindingType::Texture { .. })
+    }).map(|entry| entry.count.map_or(1, |count| count.get())).sum::<u32>();
+    if count > limit {
+        return Err(format!(
+            "portable scene unavailable: native frame layout requires {count} fragment textures, device grants {limit}; a smaller pass-specific layout is required"
+        ));
+    }
+    Ok(())
+}
+
 impl SceneResources {
     async fn create(device: &wgpu::Device) -> Result<Self, String> {
         let (frame, records) = scene_entries();
+        check_frame_texture_limit(&frame, device.limits().max_sampled_textures_per_shader_stage)?;
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -334,7 +351,16 @@ async fn configure(
 
 #[cfg(test)]
 mod tests {
-    use super::{draw_sidedness, finish_scene_allocation, install_after_configure, scene_entries};
+    use super::{check_frame_texture_limit, draw_sidedness, finish_scene_allocation, install_after_configure, scene_entries};
+
+    #[test]
+    fn native_frame_layout_is_not_a_browser_sized_layout() {
+        let (frame, _) = scene_entries();
+        let error = check_frame_texture_limit(&frame, 16).unwrap_err();
+        assert!(error.contains("requires 29 fragment textures"));
+        assert!(check_frame_texture_limit(&frame, 29).is_ok());
+        assert!(check_frame_texture_limit(&frame, 28).is_err());
+    }
 
     #[test]
     fn ordered_scene_passes_preserve_sidedness() {
