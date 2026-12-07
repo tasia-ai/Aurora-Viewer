@@ -1393,7 +1393,7 @@ fn validate_draws(
         .collect()
 }
 
-fn check_budget(textures: u32, samplers: u32, bindings: u32) -> Result<(), Error> {
+pub(crate) fn check_budget(textures: u32, samplers: u32, bindings: u32) -> Result<(), Error> {
     if textures < 4 {
         return Err(Error::InsufficientSampledTextures {
             available: textures,
@@ -1445,7 +1445,7 @@ fn plan_with(draws: &[DrawCmd], locations: &[u32], mut textures: impl FnMut(u32)
     Ok(result)
 }
 
-fn unified_budget(pages: usize, textures: u32, samplers: u32, bindings: u32) -> Result<(), Error> {
+pub(crate) fn unified_budget(pages: usize, textures: u32, samplers: u32, bindings: u32) -> Result<(), Error> {
     check_budget(textures, samplers, bindings)?;
     let pages = u32::try_from(pages).map_err(|_| Error::InvalidPlan)?;
     let required = pages.checked_add(4).ok_or(Error::InvalidPlan)?;

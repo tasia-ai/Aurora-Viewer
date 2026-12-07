@@ -2303,19 +2303,50 @@ fn scene_gpu_culling(portable: bool, supported: bool, fits: bool) -> bool {
     !portable && supported && fits
 }
 
-/// A single working pass cannot make the native frame graph portable. Keep
-/// startup closed until each mandatory part has its own validated path.
+/// Minimum resource checks are necessary, not proof that the frame graph can
+/// run. In particular, actual environment pages are budgeted per frame.
 #[derive(Clone, Copy, Default)]
 struct PortableSceneReadiness {
-    opaque_and_masked: bool,
-    ordered_blend: bool,
-    environment: bool,
+    material_budget: bool,
+    scene_groups: bool,
+    minimum_environment_budget: bool,
     frame_and_postprocess: bool,
 }
 
 impl PortableSceneReadiness {
     fn ready(self) -> bool {
-        self.opaque_and_masked && self.ordered_blend && self.environment && self.frame_and_postprocess
+        self.material_budget && self.scene_groups && self.minimum_environment_budget && self.frame_and_postprocess
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn assess(limits: &wgpu::Limits) -> Self {
+        use crate::textures::portable;
+
+        let groups = portable::check_scene_groups(limits.max_bind_groups).is_ok();
+        let material = portable::check_budget(
+            limits.max_sampled_textures_per_shader_stage,
+            limits.max_samplers_per_shader_stage,
+            limits.max_bindings_per_bind_group,
+        )
+        .is_ok();
+        // Even a single environment page shares the stage with four material
+        // pages. This is only a minimum; every real plan is checked again.
+        let environment = portable::unified_budget(
+            1,
+            limits.max_sampled_textures_per_shader_stage,
+            limits.max_samplers_per_shader_stage,
+            limits.max_bindings_per_bind_group,
+        )
+        .is_ok()
+            && portable::check_probe_layers(limits.max_texture_array_layers, 1).is_ok();
+        Self {
+            material_budget: material,
+            scene_groups: groups,
+            minimum_environment_budget: environment,
+            // Device creation and the remaining native frame/postprocess
+            // passes have not been ported, even for an offline scene.
+            frame_and_postprocess: false,
+        }
     }
 }
 
@@ -2387,28 +2418,28 @@ mod device_path_tests {
     #[test]
     fn portable_startup_requires_every_mandatory_scene_component() {
         let all = PortableSceneReadiness {
-            opaque_and_masked: true,
-            ordered_blend: true,
-            environment: true,
+            material_budget: true,
+            scene_groups: true,
+            minimum_environment_budget: true,
             frame_and_postprocess: true,
         };
         assert!(!PortableSceneReadiness::default().ready());
         assert!(all.ready());
         assert!(
             !PortableSceneReadiness {
-                opaque_and_masked: false,
+                material_budget: false,
                 ..all
             }
             .ready()
         );
         assert!(
             !PortableSceneReadiness {
-                ordered_blend: false,
+                scene_groups: false,
                 ..all
             }
             .ready()
         );
-        assert!(!PortableSceneReadiness { environment: false, ..all }.ready());
+        assert!(!PortableSceneReadiness { minimum_environment_budget: false, ..all }.ready());
         assert!(
             !PortableSceneReadiness {
                 frame_and_postprocess: false,
@@ -2416,6 +2447,33 @@ mod device_path_tests {
             }
             .ready()
         );
+    }
+
+    #[test]
+    fn portable_assessment_uses_real_resource_checks_but_never_enables_unported_graph() {
+        let mut limits = wgpu::Limits::default();
+        limits.max_bind_groups = 4;
+        limits.max_sampled_textures_per_shader_stage = 5;
+        limits.max_samplers_per_shader_stage = 1;
+        limits.max_bindings_per_bind_group = 6;
+        limits.max_texture_array_layers = 6;
+        let assessed = PortableSceneReadiness::assess(&limits);
+        assert!(assessed.material_budget && assessed.scene_groups && assessed.minimum_environment_budget);
+        assert!(!assessed.ready());
+
+        limits.max_bind_groups = 3;
+        assert!(!PortableSceneReadiness::assess(&limits).scene_groups);
+        limits.max_bind_groups = 4;
+        limits.max_sampled_textures_per_shader_stage = 4;
+        let assessed = PortableSceneReadiness::assess(&limits);
+        assert!(assessed.material_budget);
+        assert!(!assessed.minimum_environment_budget);
+        limits.max_sampled_textures_per_shader_stage = 5;
+        limits.max_texture_array_layers = 5;
+        assert!(!PortableSceneReadiness::assess(&limits).minimum_environment_budget);
+        limits.max_texture_array_layers = 6;
+        limits.max_samplers_per_shader_stage = 0;
+        assert!(!PortableSceneReadiness::assess(&limits).material_budget);
     }
 }
 
@@ -2439,8 +2497,9 @@ async fn open_device(
         alim.max_storage_buffers_per_shader_stage
     );
     let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
-    // The ordered-blend path only covers a subset of draws. The other
-    // mandatory passes and the complete frame graph remain unavailable.
+    #[cfg(target_arch = "wasm32")]
+    let portable_scene = PortableSceneReadiness::assess(&alim);
+    #[cfg(not(target_arch = "wasm32"))]
     let portable_scene = PortableSceneReadiness::default();
     let path = device_path(
         cfg!(target_arch = "wasm32"),
