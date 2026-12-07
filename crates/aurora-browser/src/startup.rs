@@ -207,8 +207,8 @@ impl ApplicationHandler for App {
                     }
                     let lighting = aurora_render::portable_demo_lighting::DemoLighting::desktop_default();
                     diagnostic("data-offline-lighting", "desktop-default-sky; missing:effect-state-and-fragment-lighting");
-                    if renderer.set_demo_lighting(lighting).is_err() {
-                        status("Renderer unavailable: demo lighting handoff failed");
+                    if let Err(error) = renderer.set_demo_lighting(lighting) {
+                        status(&format!("Renderer unavailable: demo lighting {error}"));
                         return;
                     }
                     // The plaza's blank material is not a substitute for the

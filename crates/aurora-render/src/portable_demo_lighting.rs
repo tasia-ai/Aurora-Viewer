@@ -34,11 +34,23 @@ impl DemoLighting {
         Self { sky: SkyParams::default(), effects: EffectState::default() }
     }
 
-    /// A frame-wide value cannot stand in for per-pixel shadow, AO or GI.
-    pub fn fragment_inputs(&self, sample: Option<FragmentLighting>) -> Result<FragmentLighting, &'static str> {
+    /// Unknown renderer choices must not be interpreted as disabled effects.
+    pub fn require_effect_state(&self) -> Result<(), &'static str> {
         if self.effects.shadows.is_none() || self.effects.ambient_occlusion.is_none() || self.effects.indirect.is_none() {
             return Err("effect state unavailable");
         }
+        Ok(())
+    }
+
+    /// The offline renderer has no desktop effect-resource producer yet.
+    pub fn require_spatial_resources(&self) -> Result<(), &'static str> {
+        self.require_effect_state()?;
+        Err("spatial lighting resources unavailable")
+    }
+
+    /// A frame-wide value cannot stand in for per-pixel shadow, AO or GI.
+    pub fn fragment_inputs(&self, sample: Option<FragmentLighting>) -> Result<FragmentLighting, &'static str> {
+        self.require_effect_state()?;
         let sample = sample.ok_or("per-fragment lighting unavailable")?;
         if !sample.indirect.is_finite()
             || ![sample.shadow, sample.shadow_lift, sample.sun_glass, sample.ao, sample.sky_visibility]
@@ -64,6 +76,7 @@ mod tests {
         assert_eq!(state.sky.blue_density, sky.blue_density);
         assert_eq!(state.sky.classic, sky.classic);
         assert_eq!(state.effects, EffectState::default());
+        assert_eq!(state.require_effect_state(), Err("effect state unavailable"));
         assert_eq!(state.fragment_inputs(None), Err("effect state unavailable"));
     }
 
@@ -71,6 +84,8 @@ mod tests {
     fn known_effect_flags_do_not_invent_fragment_samples() {
         let mut state = DemoLighting::desktop_default();
         state.effects = EffectState { shadows: Some(true), ambient_occlusion: Some(false), indirect: Some(true) };
+        assert_eq!(state.require_effect_state(), Ok(()));
+        assert_eq!(state.require_spatial_resources(), Err("spatial lighting resources unavailable"));
         assert_eq!(state.fragment_inputs(None), Err("per-fragment lighting unavailable"));
         let sample = FragmentLighting {
             shadow: 0.2, shadow_lift: 0.3, sun_glass: 0.4,

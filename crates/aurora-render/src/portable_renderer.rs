@@ -494,6 +494,15 @@ impl<'window> PortableRenderer<'window> {
         let _draws = prepared.map_err(|error| format!("portable scene preparation failed: {error:?}"))?;
         Err("portable scene not ready: frame globals, terrain, sky, water and submission are not connected".into())
     }
+    /// Retain the supplied environment without enabling the incomplete terrain pass.
+    pub fn set_demo_lighting(&mut self, lighting: crate::portable_demo_lighting::DemoLighting) -> Result<(), &'static str> {
+        if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
+            return Err("demo lighting requires the offline renderer");
+        }
+        lighting.require_spatial_resources()?;
+        self.demo_lighting = Some(lighting);
+        Ok(())
+    }
 }
 
 // Do not present an incomplete scene as though the uploaded terrain were drawn.
@@ -501,15 +510,6 @@ impl<'window> PortableRenderer<'window> {
 fn offline_terrain_ready(has_geometry: bool) -> Result<(), String> {
     if !has_geometry {
         return Err("offline terrain geometry is missing".into());
-    }
-
-    /// Retain the supplied environment without enabling the incomplete terrain pass.
-    pub fn set_demo_lighting(&mut self, lighting: crate::portable_demo_lighting::DemoLighting) -> Result<(), &'static str> {
-        if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
-            return Err("demo lighting requires the offline renderer");
-        }
-        self.demo_lighting = Some(lighting);
-        Ok(())
     }
     Err("offline terrain pipeline unavailable: composition ramp and per-fragment EEP lighting inputs are not connected".into())
 }
