@@ -1,5 +1,8 @@
 # Aurora Viewer architecture
 
+`eep_lighting_shared.rs` exposes the desktop EEP cloud-adjusted ambient calculation
+to the browser; it does not itself supply EEP defaults or a terrain draw.
+
 The desktop offline demo's simulator sun direction is shared with the browser
 through `demo_lighting_data.rs`. This alone does not provide the desktop EEP
 defaults, derived environment palette, or browser terrain lighting.

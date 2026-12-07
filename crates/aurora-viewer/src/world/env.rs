@@ -9,6 +9,9 @@ use aurora_render::{SkyParams, WaterParams};
 use glam::Vec3;
 use std::time::{Duration, Instant};
 
+#[path = "../eep_lighting_shared.rs"]
+pub(super) mod eep_lighting_shared;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Environment {
     /// Direction towards the dominant light (sun, or moon at night).
@@ -99,7 +102,7 @@ pub fn midday_sun() -> Vec3 {
 /// The sky ambient lightened by the cloud shadow (calculateLightSettings
 /// tmpAmbient).
 fn sky_tmp_ambient(sky: &SkyFrame) -> Vec3 {
-    sky.ambient + (Vec3::ONE - sky.ambient) * sky.cloud_shadow * 0.5
+    eep_lighting_shared::cloud_adjusted_ambient(sky.ambient, sky.cloud_shadow)
 }
 
 /// The volumetric clouds' inputs for a frame (Settings::volumetric_clouds);

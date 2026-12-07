@@ -13,6 +13,9 @@ mod calc;
 pub mod demo_terrain;
 #[path = "../../aurora-viewer/src/demo_lighting_data.rs"]
 pub mod demo_lighting;
+/// EEP ambient calculation shared with the desktop environment.
+#[path = "../../aurora-viewer/src/eep_lighting_shared.rs"]
+pub mod eep_lighting_shared;
 
 /// Placements of the desktop demo's real plaza, with no network access.
 #[path = "../../aurora-viewer/src/demo_plaza_data.rs"]
