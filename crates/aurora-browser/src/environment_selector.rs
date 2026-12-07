@@ -126,4 +126,23 @@ mod tests {
         assert_eq!(sample(&mut selector, 2.5, false).0.gamma, (initial + 4.0) / 2.0);
         assert_eq!(sample(&mut selector, 5.0, false).0.gamma, 4.0);
     }
+
+    #[test]
+    fn shared_precedence_and_legacy_fallback_use_selected_desktop_frames() {
+        let parcel = DayCycle::fixed(SkyFrame { gamma: 2.0, ..Default::default() }, WaterFrame::default());
+        let region = DayCycle::fixed(SkyFrame { gamma: 3.0, ..Default::default() }, WaterFrame::default());
+        let built_in = DayCycle::fixed(SkyFrame { gamma: 4.0, ..Default::default() }, WaterFrame::default());
+        let sample = |eep_region, parcel, region, built_in| {
+            Selector::default().sample(
+                0.0, eep_region, parcel, region, built_in, None, &[0.0; 4], 0.0, 0.0, false,
+            ).0.gamma
+        };
+        assert_eq!(sample(Some(true), Some(&parcel), Some(&region), Some(&built_in)), 2.0);
+        assert_eq!(sample(Some(true), None, Some(&region), Some(&built_in)), 3.0);
+        assert_eq!(sample(Some(true), None, None, Some(&built_in)), 4.0);
+        assert_eq!(
+            sample(Some(false), Some(&parcel), Some(&region), Some(&built_in)),
+            SkyFrame::with_sun(crate::demo_lighting::sun_direction()).gamma,
+        );
+    }
 }
