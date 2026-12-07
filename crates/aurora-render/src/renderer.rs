@@ -2546,6 +2546,27 @@ fn portable_opaque_supported(multisampled: bool, gbuffer: bool, gpu_culled: bool
     !multisampled && !gbuffer && !gpu_culled
 }
 
+// The placeholder post textures cannot represent either effect. Reject the
+// frame rather than silently presenting a world with missing illumination.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn portable_effects_supported(glow: bool, bloom: f32) -> bool {
+    !glow && bloom == 0.0
+}
+
+#[cfg(test)]
+mod portable_effect_tests {
+    use super::portable_effects_supported;
+
+    #[test]
+    fn refuses_effects_the_placeholder_cannot_render() {
+        assert!(portable_effects_supported(false, 0.0));
+        assert!(!portable_effects_supported(true, 0.0));
+        assert!(!portable_effects_supported(false, 0.1));
+        assert!(!portable_effects_supported(true, 0.1));
+        assert!(!portable_effects_supported(false, f32::NAN));
+    }
+}
+
 #[cfg(any(test, target_arch = "wasm32"))]
 fn portable_scene_preparation<T>(
     blend: &Result<T, crate::textures::portable::Error>,
@@ -12162,6 +12183,14 @@ impl Backend {
                 self.occlusion.visibility(),
                 ts,
             );
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        if !portable_effects_supported(glow_on, f.bloom) {
+            stats.presented = false;
+            log::error!("portable scene frame {index} requires unimplemented glow or bloom");
+            let spent = Spent { writes, lists: draw_lists };
+            return self.skip(index, stats, upload_cmds, frame_uploads, spent);
         }
 
         #[cfg(target_arch = "wasm32")]
