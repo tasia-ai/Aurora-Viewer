@@ -1,17 +1,22 @@
 //! Offline demo terrain geometry. This is not the desktop terrain material pass.
 //!
 //! Matches `world::terrain::build_chunk`'s grid, winding, clamped outer
-//! boundary and `terrain_normal` diagonal stencil. The compact preview uses
-//! region-space UVs instead of the desktop terrain shader's composition UVs.
+//! boundary and `terrain_normal` diagonal stencil. UVs carry the desktop
+//! composition and blend noise; material UVs are derived from position.
 
 use aurora_render::types::Vertex;
 use glam::Vec3;
 
 use crate::demo_terrain::{TerrainOptions, patch};
 
+#[path = "../../aurora-viewer/src/world/terrain_composition.rs"]
+mod composition;
+
 const SIZE: usize = 256;
 const PATCH: usize = 16;
 const CHUNK: usize = 32;
+// Default demo RegionHandshake and HANDLE (demo.rs / demo_region.rs).
+const ORIGIN: [f64; 2] = [256000.0; 2];
 
 /// One desktop-sized chunk, with absolute indices and a region-space AABB.
 pub struct Chunk {
@@ -78,7 +83,10 @@ fn mesh(heights: &[f32]) -> Geometry {
                     geometry.vertices.push(Vertex::new(
                         p.to_array(),
                         normal.to_array(),
-                        [x as f32 / SIZE as f32, y as f32 / SIZE as f32],
+                        [
+                            composition::value([20.0; 4], [30.0; 4], ORIGIN, [SIZE as u32; 2], x as f32, y as f32, p.z),
+                            composition::blend_noise(ORIGIN, x as f32, y as f32),
+                        ],
                     ));
                 }
             }
@@ -130,7 +138,11 @@ mod tests {
             assert_eq!(left.normal, right.normal);
             assert_eq!(left.uv, right.uv);
         }
-        assert_eq!(mesh.vertices.last().unwrap().uv, [1.0, 1.0]);
+        let last = mesh.vertices.last().unwrap();
+        assert_eq!(
+            last.uv[0],
+            composition::value([20.0; 4], [30.0; 4], ORIGIN, [256; 2], 256.0, 256.0, last.pos[2])
+        );
     }
 
     #[test]
@@ -147,5 +159,31 @@ mod tests {
             }),
             Err(Error::NonFiniteHeight)
         ));
+    }
+
+    #[test]
+    fn desktop_composition_reference_and_vertex_payload() {
+        // The same reference samples exercised by desktop terrain.rs.
+        for (x, y, h, expected) in [
+            (0.0, 0.0, 20.0, 0.828_389_2),
+            (10.0, 20.0, 21.5, 0.958_008_5),
+            (128.0, 64.0, 35.0, 1.700_175_2),
+            (200.0, 250.0, 60.0, 3.0),
+            (33.0, 177.0, 24.25, 0.699_741),
+        ] {
+            let actual = composition::value([10.0; 4], [60.0; 4], ORIGIN, [256; 2], x, y, h);
+            assert!((actual - expected).abs() <= 1e-5);
+        }
+        let geometry = generate(TerrainOptions::default()).unwrap();
+        for v in geometry.vertices.iter().step_by(1031) {
+            let [x, y, h] = v.pos;
+            assert_eq!(
+                v.uv,
+                [
+                    composition::value([20.0; 4], [30.0; 4], ORIGIN, [256; 2], x, y, h),
+                    composition::blend_noise(ORIGIN, x, y),
+                ]
+            );
+        }
     }
 }

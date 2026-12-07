@@ -2,8 +2,9 @@
 
 `aurora-browser::terrain_geometry` assembles the shared offline demo height
 patches into desktop-sized terrain chunks with matching winding, edge clamping
-and diagonal normals, compact-preview UVs and per-chunk bounds. It is CPU
-geometry only: terrain materials and browser GPU submission are not connected.
+and diagonal normals, desktop composition and blend-noise UVs and per-chunk
+bounds. The desktop and browser share `world/terrain_composition.rs`. The mesh
+is uploaded separately but not drawn: terrain materials and submission are not connected.
 
 The browser's separate offline opaque preview submits the converted plaza faces,
 their camera and built-in blank material to the compact pipeline, then presents
