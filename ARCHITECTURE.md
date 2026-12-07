@@ -2,15 +2,16 @@
 
 `aurora-render/src/frame_producer.rs` shares native scene mirror flushing,
 upload collection and journal/draw-list handoff independently of the surface.
-The portable renderer retains same-device scene stores but does not yet produce
-or submit scene packets; its startup journal remains pending.
+The portable renderer owns a same-device producer capable of constructing a
+packet from caller-supplied frame parameters and draw lists. Its startup journal
+remains pending: no world inputs or packet consumer are connected yet.
 
 `main_thread::SceneStores` initializes the frame producer's scene resources
 and first-frame write journal from a supplied device, independently of native
 backend and surface creation. Native construction still supplies its existing
 adapter limits and texture settings. This is only an incremental extraction:
-the portable frame producer and its lifecycle are not yet connected, and the
-portable scene gate remains closed.
+the portable world producer and packet consumer are not yet connected, and
+the portable scene gate remains closed.
 
 The wasm-only `aurora-render/src/portable_renderer.rs` separately owns a
 surface, device, queue and portable postprocess resources. Initialization and

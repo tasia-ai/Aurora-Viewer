@@ -15,10 +15,9 @@ pub struct PortableRenderer<'window> {
     uniform: wgpu::Buffer,
     post: PortablePost,
     scene: SceneResources,
-    // Own the stores and their initial journal until a frame producer can
-    // hand them off together; no writes are replayed during startup.
+    // The producer retains the initial journal until a consumer is ready.
     #[cfg(target_arch = "wasm32")]
-    stores: crate::main_thread::SceneStores,
+    producer: crate::frame_producer::PortableProducer,
     // None after a failed surface reconfiguration: never use mismatched targets.
     targets: Option<PortablePostTargets>,
 }
@@ -87,7 +86,7 @@ impl<'window> PortableRenderer<'window> {
         .await?;
         let scene = SceneResources::create(&device).await?;
         #[cfg(target_arch = "wasm32")]
-        let stores = create_scene_stores(&device).await?;
+        let producer = create_scene_producer(&device).await?;
         configure(&surface, &device, &config).await?;
         Ok(Self {
             surface,
@@ -99,7 +98,7 @@ impl<'window> PortableRenderer<'window> {
             post,
             scene,
             #[cfg(target_arch = "wasm32")]
-            stores,
+            producer,
             targets: Some(targets),
         })
     }
@@ -118,10 +117,11 @@ impl<'window> PortableRenderer<'window> {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn create_scene_stores(device: &wgpu::Device) -> Result<crate::main_thread::SceneStores, String> {
+async fn create_scene_producer(device: &wgpu::Device) -> Result<crate::frame_producer::PortableProducer, String> {
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let stores = crate::main_thread::SceneStores::new_portable(device, crate::textures::slot_capacity(None));
+    let stores = crate::main_thread::SceneStores::new_portable(device, crate::textures::slot_capacity(None))
+        .map(|stores| crate::frame_producer::PortableProducer::new(device, stores));
     let invalid = validation.pop().await;
     let out_of_memory = oom.pop().await;
     finish_scene_allocation(stores, invalid.map(|e| e.to_string()).or_else(|| out_of_memory.map(|e| e.to_string())))

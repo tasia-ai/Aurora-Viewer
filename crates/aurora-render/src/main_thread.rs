@@ -150,7 +150,7 @@ impl Drop for HeldTextures {
 }
 
 /// Handles of the scene's buffers (reference counted: no GPU work).
-fn scene_gpu(
+pub(crate) fn scene_gpu(
     records: &RecordStore,
     cull: &CullTables,
     textures: &TextureTable,
