@@ -310,7 +310,7 @@ impl<'window> PortableRenderer<'window> {
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(format!("offline plaza rendering failed: {error}"));
         }
-        target.present();
+        self.queue.present(target);
         Ok(())
     }
 

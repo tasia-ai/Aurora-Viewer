@@ -24,6 +24,15 @@
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "android", target_arch = "x86_64"))))]
 use intel_tex_2::{RgbaSurface, bc7};
 
+// intel_tex_2's bundled ASTC C++ object needs its exception runtime even when
+// a consumer only uses BC7. Link it here for every native renderer consumer.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[link(name = "stdc++")]
+unsafe extern "C" {}
+#[cfg(target_os = "macos")]
+#[link(name = "c++")]
+unsafe extern "C" {}
+
 /// Whether this build contains the native BC7 encoder. Decoding cached BC7
 /// remains available independently of this and of GPU BC support.
 pub const ENCODER_AVAILABLE: bool = !cfg!(any(target_arch = "wasm32", all(target_os = "android", target_arch = "x86_64")));

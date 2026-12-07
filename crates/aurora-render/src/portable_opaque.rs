@@ -223,7 +223,7 @@ impl OfflineOpaque {
                 module: &module,
                 entry_point: Some("vs_opaque"),
                 compilation_options: Default::default(),
-                buffers: &[vertex_layout()],
+                buffers: &[Some(vertex_layout())],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &module,

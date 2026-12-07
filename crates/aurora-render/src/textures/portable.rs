@@ -609,22 +609,24 @@ fn water_environment_slots(slots: &DynamicSlots) -> Vec<u32> {
         }
     }
 
-    #[test]
-    fn water_snapshot_preserves_order_and_refuses_stale_or_invalid_draws() {
-        let draw = |first_index, record| DrawCmd {
-            index_count: 3, first_index, base_vertex: -2, record, bounds: [0.0; 4],
-        };
-        let plan = WaterPlan { frame: 9, draws: vec![draw(6, 2), draw(0, 1), draw(6, 2)] };
-        let direct = plan.direct_draws(9, 9, 3).unwrap();
-        assert_eq!(direct.iter().map(|d| d.indices.clone()).collect::<Vec<_>>(), vec![6..9, 0..3, 6..9]);
-        assert_eq!(direct.iter().map(|d| d.instances.clone()).collect::<Vec<_>>(), vec![2..3, 1..2, 2..3]);
-        assert_eq!(plan.direct_draws(10, 9, 3), Err(Error::InvalidFrame));
-        assert_eq!(plan.direct_draws(9, 8, 3), Err(Error::InvalidDraw));
-        assert_eq!(plan.direct_draws(9, 9, 2), Err(Error::InvalidDraw));
-        let overflow = WaterPlan { frame: 9, draws: vec![draw(u32::MAX, 0)] };
-        assert_eq!(overflow.direct_draws(9, u64::MAX, 3), Err(Error::InvalidDraw));
-    }
     result
+}
+
+#[cfg(test)]
+#[test]
+fn water_snapshot_preserves_order_and_refuses_stale_or_invalid_draws() {
+    let draw = |first_index, record| DrawCmd {
+        index_count: 3, first_index, base_vertex: -2, record, bounds: [0.0; 4],
+    };
+    let plan = WaterPlan { frame: 9, draws: vec![draw(6, 2), draw(0, 1), draw(6, 2)] };
+    let direct = plan.direct_draws(9, 9, 3).unwrap();
+    assert_eq!(direct.iter().map(|d| d.indices.clone()).collect::<Vec<_>>(), vec![6..9, 0..3, 6..9]);
+    assert_eq!(direct.iter().map(|d| d.instances.clone()).collect::<Vec<_>>(), vec![2..3, 1..2, 2..3]);
+    assert_eq!(plan.direct_draws(10, 9, 3), Err(Error::InvalidFrame));
+    assert_eq!(plan.direct_draws(9, 8, 3), Err(Error::InvalidDraw));
+    assert_eq!(plan.direct_draws(9, 9, 2), Err(Error::InvalidDraw));
+    let overflow = WaterPlan { frame: 9, draws: vec![draw(u32::MAX, 0)] };
+    assert_eq!(overflow.direct_draws(9, u64::MAX, 3), Err(Error::InvalidDraw));
 }
 
 /// Ordered water geometry captured with the environment pages of one frame.
