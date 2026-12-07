@@ -2535,30 +2535,31 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
-fn portable_opaque_supported(multisampled: bool, gbuffer: bool) -> bool {
-    !multisampled && !gbuffer
+fn portable_opaque_supported(multisampled: bool, gbuffer: bool, gpu_culled: bool) -> bool {
+    !multisampled && !gbuffer && !gpu_culled
 }
 
 #[cfg(test)]
 mod portable_opaque_tests {
     #[test]
     fn opaque_pass_rejects_incompatible_targets() {
-        assert!(super::portable_opaque_supported(false, false));
-        assert!(!super::portable_opaque_supported(true, false));
-        assert!(!super::portable_opaque_supported(false, true));
-        assert!(!super::portable_opaque_supported(true, true));
+        assert!(super::portable_opaque_supported(false, false, false));
+        assert!(!super::portable_opaque_supported(true, false, false));
+        assert!(!super::portable_opaque_supported(false, true, false));
+        assert!(!super::portable_opaque_supported(false, false, true));
     }
 }
 
-/// The ordered opaque or blend pass's scene resources. This is only one part
+/// The ordered opaque, mask or blend pass's scene resources. This is only one part
 /// of the browser renderer: constructing it must not enable device startup.
 /// The specialized scene shader uses these exact four group layouts.
-/// This single-sided, single-sample pass is not the complete renderer.
+/// These single-sample passes are not the complete renderer.
 #[cfg(target_arch = "wasm32")]
 struct PortableBlendScene {
     materials: crate::textures::portable::Bindings,
     layers: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    pipeline_2s: wgpu::RenderPipeline,
     frame: u64,
 }
 
@@ -2574,6 +2575,7 @@ impl PortableBlendScene {
         environment_slots: &[u32],
         material_locations: &[(u32, u32)],
         opaque: bool,
+        masked: bool,
     ) -> Result<Self, crate::textures::portable::Error> {
         crate::textures::portable::check_scene_groups(device.limits().max_bind_groups)?;
         // The frame group needs at least the global environment cube; the
@@ -2618,7 +2620,7 @@ impl PortableBlendScene {
             label: Some("portable ordered blend scene"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        let make_pipeline = |double_sided| device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("portable ordered blend scene"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -2628,7 +2630,7 @@ impl PortableBlendScene {
                 buffers: &[Some(vertex_layout()), Some(skin_layout())],
             },
             primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
+                cull_mode: if double_sided { None } else { Some(wgpu::Face::Back) },
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -2641,7 +2643,7 @@ impl PortableBlendScene {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some(if opaque { "fs_opaque" } else { "fs_blend" }),
+                entry_point: Some(if masked { "fs_mask" } else if opaque { "fs_opaque" } else { "fs_blend" }),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: HDR_FORMAT,
@@ -2662,7 +2664,8 @@ impl PortableBlendScene {
         Ok(Self {
             materials,
             layers,
-            pipeline,
+            pipeline: make_pipeline(false),
+            pipeline_2s: make_pipeline(true),
             frame: dynamic.frame,
         })
     }
@@ -2688,8 +2691,8 @@ impl PortableBlendScene {
         })
     }
 
-    fn encode(&self, prepared: &PreparedPortableBlend, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) {
-        prepared.encode(pass, &self.pipeline, frame);
+    fn encode(&self, prepared: &PreparedPortableBlend, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup, sided: &[bool], all_double: bool) {
+        prepared.encode(pass, &self.pipeline, &self.pipeline_2s, frame, sided, all_double);
     }
 }
 
@@ -2702,8 +2705,8 @@ struct PreparedPortableBlend {
 
 #[cfg(target_arch = "wasm32")]
 impl PreparedPortableBlend {
-    fn encode(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline, frame: &wgpu::BindGroup) {
-        self.draws.encode(pass, pipeline, &self.scene, frame, &self.records);
+    fn encode(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline, pipeline_2s: &wgpu::RenderPipeline, frame: &wgpu::BindGroup, sided: &[bool], all_double: bool) {
+        self.draws.encode(pass, pipeline, pipeline_2s, &self.scene, frame, &self.records, sided, all_double);
     }
 }
 
@@ -9400,7 +9403,7 @@ impl Backend {
             #[cfg(target_arch = "wasm32")]
             portable_blend: None,
             #[cfg(target_arch = "wasm32")]
-            portable_opaque: None,
+            portable_opaque: [None, None, None, None],
             output: None,
             index: packet.index,
             writes: Default::default(),
@@ -9786,7 +9789,7 @@ impl Backend {
 
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
         #[cfg(target_arch = "wasm32")]
-        let prepare_portable = |frame: Option<&Result<crate::textures::portable::FrameBlend, crate::textures::portable::Error>>, opaque| {
+        let prepare_portable = |frame: Option<&Result<crate::textures::portable::FrameBlend, crate::textures::portable::Error>>, opaque, masked| {
             use crate::textures::portable::Error;
             let dynamic = packet
                 .portable_dynamic
@@ -9816,21 +9819,25 @@ impl Backend {
                 &slots,
                 &blend.material_locations,
                 opaque,
+                masked,
             )?;
             let prepared = pipeline.prepare(&self.device, &self.records_layout, &packet, blend)?;
             Ok::<_, Error>((pipeline, prepared))
         };
         #[cfg(target_arch = "wasm32")]
-        let portable_blend = prepare_portable(packet.portable_blend.as_ref(), false);
+        let portable_blend = prepare_portable(packet.portable_blend.as_ref(), false, false);
         #[cfg(target_arch = "wasm32")]
-        let portable_opaque = prepare_portable(packet.portable_opaque.as_ref(), true);
+        let portable_opaque: Vec<_> = packet.portable_opaque.iter().enumerate()
+            .map(|(index, frame)| prepare_portable(frame.as_ref(), true, index >= 2)).collect();
         #[cfg(target_arch = "wasm32")]
         if let Err(error) = &portable_blend {
             log::warn!("portable ordered blend unavailable for frame {}: {error:?}", packet.index);
         }
         #[cfg(target_arch = "wasm32")]
-        if let Err(error) = &portable_opaque {
-            log::warn!("portable opaque unavailable for frame {}: {error:?}", packet.index);
+        for result in &portable_opaque {
+            if let Err(error) = result {
+                log::warn!("portable opaque or mask unavailable for frame {}: {error:?}", packet.index);
+            }
         }
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
@@ -13025,10 +13032,12 @@ impl Backend {
                 draw_bin(&mut pass, Some(pipe), b, b);
             }
             #[cfg(target_arch = "wasm32")]
-            if portable_opaque_supported(self.targets.depth_msaa.is_some(), scene_gbuf.is_some())
-                && let Ok((pipeline, prepared)) = &portable_opaque
-            {
-                pipeline.encode(prepared, &mut pass, &self.groups.a);
+            if portable_opaque_supported(self.targets.depth_msaa.is_some(), scene_gbuf.is_some(), lists.gpu.is_some()) {
+                for (index, result) in portable_opaque.iter().enumerate() {
+                    if let Ok((pipeline, prepared)) = result {
+                        pipeline.encode(prepared, &mut pass, &self.groups.a, &[], index % 2 == 1);
+                    }
+                }
                 bind_mesh(&mut pass, &self.groups.a);
             }
             pass_mark(&mut pass, MARK_OBJECTS_END);
@@ -13478,14 +13487,14 @@ impl Backend {
                 blended(pass, blend_pipe, rest_from, bn);
                 #[cfg(target_arch = "wasm32")]
                 if let Ok((pipeline, prepared)) = &portable_blend {
-                    // This pipeline is single-sample, single-sided and has no
-                    // rigged depth or glow pass. Never substitute it for those.
+                    // This pipeline is single-sample and has no rigged depth
+                    // or glow pass. Never substitute it for those.
                     if self.targets.depth_msaa.is_none()
                         && n_depth == 0
-                        && !lists.blend_double_sided.contains(&true)
+                        && lists.gpu.is_none()
                         && !lists.blend_glow.contains(&true)
                     {
-                        pipeline.encode(prepared, pass, &self.groups.b);
+                        pipeline.encode(prepared, pass, &self.groups.b, &lists.blend_double_sided, false);
                         bind_mesh(pass, &self.groups.b);
                     }
                 }

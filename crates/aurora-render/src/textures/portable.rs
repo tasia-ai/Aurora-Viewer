@@ -846,6 +846,24 @@ pub(crate) struct FrameBlend {
     pub material_locations: Vec<(u32, u32)>,
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn draw_double_sided(all_double: bool, sided: &[bool], index: usize) -> bool {
+    all_double || sided.get(index).copied().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod sided_draw_tests {
+    #[test]
+    fn sidedness_follows_draw_order_across_material_batches() {
+        let flags = [false, true, true, false];
+        assert_eq!(
+            (0..5).map(|i| super::draw_double_sided(false, &flags, i)).collect::<Vec<_>>(),
+            [false, true, true, false, false]
+        );
+        assert!(super::draw_double_sided(true, &flags, 0));
+    }
+}
+
 /// An executable ordered blend pass. The caller must provide a matching scene
 /// pipeline: groups 0 and 1 are scene resources, group 2 is `Bindings`, and
 /// group 3 binding 6 is the per-draw `vec4<u32>` layer uniform. Preparing
@@ -960,11 +978,13 @@ impl BlendPass {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         pipeline: &wgpu::RenderPipeline,
+        pipeline_2s: &wgpu::RenderPipeline,
         scene: &crate::packet::SceneGpu,
         globals: &wgpu::BindGroup,
         records: &wgpu::BindGroup,
+        sided: &[bool],
+        all_double: bool,
     ) {
-        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, globals, &[]);
         pass.set_bind_group(1, records, &[]);
         pass.set_vertex_buffer(0, scene.vertices.slice(..));
@@ -973,6 +993,7 @@ impl BlendPass {
         for (batch, material) in self.batches.iter().zip(&self.materials) {
             pass.set_bind_group(2, material, &[]);
             for index in batch.draws.clone() {
+                pass.set_pipeline(if draw_double_sided(all_double, sided, index) { pipeline_2s } else { pipeline });
                 pass.set_bind_group(3, &self.layers[index], &[]);
                 self.draws[index].encode(pass);
             }

@@ -120,9 +120,9 @@ pub(crate) struct FramePacket {
     /// gated until its matching scene pipeline is integrated.
     #[cfg(target_arch = "wasm32")]
     pub portable_blend: Option<Result<crate::textures::portable::FrameBlend, crate::textures::portable::Error>>,
-    /// Ordered CPU opaque draws and their exact material pages for this frame.
+    /// CPU opaque, opaque two-sided, mask and mask two-sided, in pass order.
     #[cfg(target_arch = "wasm32")]
-    pub portable_opaque: Option<Result<crate::textures::portable::FrameBlend, crate::textures::portable::Error>>,
+    pub portable_opaque: [Option<Result<crate::textures::portable::FrameBlend, crate::textures::portable::Error>>; 4],
     /// Optional caller-owned output, retained through GPU submission. None
     /// acquires the desktop swapchain (or the existing snapshot target).
     pub output: Option<wgpu::Texture>,

@@ -177,7 +177,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         #[cfg(target_arch = "wasm32")]
         portable_blend: None,
         #[cfg(target_arch = "wasm32")]
-        portable_opaque: None,
+        portable_opaque: [None, None, None, None],
         output: None,
         index: main.index,
         writes: Default::default(),
