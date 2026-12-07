@@ -570,6 +570,135 @@ impl EnvironmentBindings {
     }
 }
 
+/// Draw-specific terrain resources. The mapping uniform and page bindings
+/// must be rebuilt together after any texture-table maintenance.
+pub struct TerrainBindings {
+    pub environment: EnvironmentBindings,
+    pub mapping_layout: wgpu::BindGroupLayout,
+    pub mapping_group: wgpu::BindGroup,
+    /// Append to the adapted environment shader. `terrain_sample` must call
+    /// `terrain_mapped_sample` instead of `env_sample_grad`.
+    pub mapping_shader: String,
+}
+
+impl TerrainBindings {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        device: &wgpu::Device,
+        table: &TextureTable,
+        resources: &TerrainResources,
+        environment_group: u32,
+        mapping_group: u32,
+        textures: u32,
+        samplers: u32,
+    ) -> Result<Self, Error> {
+        use wgpu::util::DeviceExt;
+
+        if mapping_group == environment_group || mapping_group >= device.limits().max_bind_groups {
+            return Err(Error::InvalidPlan);
+        }
+        // Check the whole snapshot before allocating any GPU object.
+        for &slot in &resources.slots {
+            if !table.store.slots.get(slot as usize).is_some_and(Option::is_some) {
+                return Err(Error::UnresolvedSlot(slot));
+            }
+        }
+        let current = environment_pages(&resources.slots, &table.store.loc, textures)?;
+        if current.pages != resources.pages || current.locations.as_slice() != resources.locations {
+            return Err(Error::InvalidPlan);
+        }
+        for &page in &current.pages {
+            if table.store.page(page).is_none() {
+                return Err(Error::MissingPage(page));
+            }
+        }
+        let mapping_shader = terrain_mapping_shader(mapping_group);
+        let environment = EnvironmentBindings::new(device, table, &resources.slots, environment_group, textures, samplers)?;
+        // vec4 alignment is required for uniform arrays; retain the slot as
+        // well as its page and layer to detect an unexpected shader access.
+        let mapping: Vec<[u32; 4]> = resources
+            .slots
+            .iter()
+            .zip(resources.locations.iter())
+            .map(|(&slot, &(page, layer))| [slot, page, layer, 0])
+            .collect();
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("portable terrain mapping"),
+            contents: bytemuck::cast_slice(&mapping),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let mapping_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("portable terrain mapping layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let mapping_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("portable terrain mapping"),
+            layout: &mapping_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        Ok(Self {
+            environment,
+            mapping_layout,
+            mapping_group,
+            mapping_shader,
+        })
+    }
+}
+
+fn terrain_mapping_shader(group: u32) -> String {
+    format!(
+        "struct PortableTerrainMapping {{ entries: array<vec4<u32>, 17>, }};\n\
+         @group({group}) @binding(0) var<uniform> portable_terrain: PortableTerrainMapping;\n\
+         fn terrain_mapped_sample(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {{\n\
+             for (var i = 1u; i < 17u; i++) {{\n\
+                 if (portable_terrain.entries[i].x == slot) {{ return env_sample_grad(slot, uv, dx, dy); }}\n\
+             }}\n\
+             return vec4<f32>(1.0, 0.0, 1.0, 1.0);\n\
+         }}\n"
+    )
+}
+
+/// Adapt only the terrain material helper, leaving native shader text intact.
+pub fn portable_terrain_wgsl(shader: &str) -> Result<String, Error> {
+    let shader = shader.replace("\r\n", "\n");
+    let anchor = "fn terrain_sample(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {\n    return env_sample_grad(slot, uv, dx, dy);";
+    if shader.matches(anchor).count() != 1 {
+        return Err(Error::InvalidPlan);
+    }
+    Ok(shader.replacen(anchor, &anchor.replace("return env_sample_grad(", "return terrain_mapped_sample("), 1))
+}
+
+#[cfg(test)]
+mod terrain_binding_tests {
+    use super::*;
+
+    #[test]
+    fn terrain_shader_uses_uploaded_mapping_and_rejects_missing_anchor() {
+        let native = include_str!("../shaders/env.wgsl");
+        let environment = portable_environment_wgsl(native);
+        let portable = portable_terrain_wgsl(&environment).expect("terrain helper");
+        assert!(portable.contains("return terrain_mapped_sample(slot, uv, dx, dy);"));
+        assert!(native.contains("return sample_tex_grad(slot, uv, dx, dy);"));
+        assert_eq!(portable_terrain_wgsl(""), Err(Error::InvalidPlan));
+        let mapping = terrain_mapping_shader(3);
+        assert!(mapping.contains("@group(3) @binding(0)"));
+        assert!(mapping.contains("array<vec4<u32>, 17>"));
+        assert!(mapping.contains("i = 1u; i < 17u"));
+    }
+}
+
 /// WGSL material sampling functions for a browser scene pipeline. Append this
 /// to the consuming shader and pass each draw's `Plan::layers` in tex order.
 pub const MATERIAL_WGSL: &str = include_str!("../shaders/portable_material.wgsl");
