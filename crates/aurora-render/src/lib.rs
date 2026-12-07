@@ -72,6 +72,8 @@ mod preview_blend;
 mod preview_mesh;
 mod preview_mips;
 mod portable_post;
+#[cfg(any(target_arch = "wasm32", test))]
+mod portable_renderer;
 pub mod probes;
 pub mod projector_shadows;
 mod readback;

@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The wasm-only `aurora-render/src/portable_renderer.rs` separately owns a
+surface, device, queue and portable postprocess resources. Initialization and
+resize validate resource creation asynchronously; a failed surface
+reconfiguration disables its targets. Dropping the owner releases them.
+It is not connected to native startup or a complete scene frame graph.
+
 `portable_post.rs` constructs and asynchronously validates the existing final
 post pipeline with ordinary WebGPU bindings. It is not yet wired to frame
 submission and does not change the portable scene readiness gate.
