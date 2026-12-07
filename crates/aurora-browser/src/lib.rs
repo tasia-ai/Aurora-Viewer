@@ -17,6 +17,37 @@ pub mod demo_lighting;
 #[path = "../../aurora-viewer/src/eep_lighting_shared.rs"]
 pub mod eep_lighting_shared;
 
+// Preserve the native EEP module's existing parent path without duplicating
+// its frame defaults, interpolation, asset decoding or day-track selection.
+mod env {
+    pub(crate) use crate::eep_lighting_shared;
+}
+
+/// Desktop EEP frames and day-cycle sampling, compiled unchanged for the browser.
+#[path = "../../aurora-viewer/src/world/eep.rs"]
+pub mod eep;
+
+#[cfg(test)]
+mod eep_browser_tests {
+    use super::eep::{DayCycle, SkyFrame, WaterFrame};
+
+    #[test]
+    fn desktop_day_tracks_and_frame_blends_are_available_to_browser() {
+        let a = SkyFrame { gamma: 1.0, ..Default::default() };
+        let b = SkyFrame { gamma: 3.0, ..a };
+        let water_a = WaterFrame { fog_density: 2.0, ..Default::default() };
+        let water_b = WaterFrame { fog_density: 6.0, ..water_a };
+        let mut day = DayCycle::fixed(a, water_a);
+        day.sky_tracks[0].push((0.5, b));
+        day.water.push((0.5, water_b));
+        assert!(day.is_valid());
+        assert_eq!(day.track_for_altitude(&[0.0, 100.0, 200.0, 300.0], 500.0), 0);
+        assert_eq!(day.sky_at(0.25, 0).gamma, 2.0);
+        assert_eq!(day.water_at(0.25).fog_density, 4.0);
+        assert_eq!(day.sky_at(0.75, 0).gamma, 2.0);
+    }
+}
+
 /// Placements of the desktop demo's real plaza, with no network access.
 #[path = "../../aurora-viewer/src/demo_plaza_data.rs"]
 pub mod demo_plaza;

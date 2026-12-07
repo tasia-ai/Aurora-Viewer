@@ -565,9 +565,11 @@ dependencies = [
 name = "aurora-browser"
 version = "0.1.0"
 dependencies = [
+ "aurora-llsd",
  "aurora-prim",
  "aurora-render",
  "glam 0.34.3",
+ "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

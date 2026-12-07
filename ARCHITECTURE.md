@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+`aurora-browser::eep` compiles the desktop `world/eep.rs` directly, sharing
+EEP frame defaults, LLSD decoding, day tracks and interpolation without a
+second sky implementation. Environment slot selection and overrides remain
+desktop-only; browser rendering does not yet consume these frames.
+
 The browser offline renderer retains the desktop default `SkyParams` in
 `portable_demo_lighting`; unknown shadow, AO and indirect settings stay
 explicitly unavailable. Fragment samples are distinct from frame-wide sky
