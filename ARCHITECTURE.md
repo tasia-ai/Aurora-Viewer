@@ -12,7 +12,8 @@ at least once per second. All post-admission heartbeats and control frames
 share the broker's 16-frame limit; the client reserves the last broker frame.
 After the 15th client frame it returns the typed reauthentication-required
 error instead of returning a client, even if the operation already succeeded;
-the error does not promise rollback. The broker also expires the connection at
+the complete reply is validated first and malformed replies remain protocol
+errors. The error does not promise rollback. The broker also expires the connection at
 30 seconds. A new ticket and connection are required afterwards; attempts
 and confirmation never migrate. The current wire protocol has no version
 handshake or fallback and remains disconnected from production use.

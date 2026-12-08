@@ -263,15 +263,74 @@ mod tests {
 
     #[tokio::test]
     async fn control_reply_can_precede_an_outstanding_heartbeat_reply() {
-        ordering(false).await;
+        ordering(false, false).await;
     }
 
     #[tokio::test]
     async fn final_automatic_heartbeat_requires_reauthentication() {
-        ordering(true).await;
+        ordering(true, false).await;
     }
 
-    async fn ordering(exhaust: bool) {
+    #[tokio::test]
+    async fn malformed_control_reply_after_final_automatic_heartbeat_is_protocol_failure() {
+        ordering(true, true).await;
+    }
+
+    #[tokio::test]
+    async fn malformed_final_warning_is_protocol_failure() {
+        let mut frame = vec![3];
+        frame.extend_from_slice(&[7; 16]);
+        frame.extend_from_slice(&[1, 0xff]);
+        malformed_final_reply(frame, true).await;
+    }
+
+    #[tokio::test]
+    async fn malformed_final_heartbeat_is_protocol_failure() {
+        malformed_final_reply(vec![2, 0], false).await;
+    }
+
+    async fn malformed_final_reply(reply: Vec<u8>, create: bool) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (_, db, dir) = broker_database::tests::fixture();
+        let socket = dir.join("malformed-final.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            async fn read(stream: &mut UnixStream) -> Vec<u8> {
+                let mut len = [0; 2];
+                stream.read_exact(&mut len).await.unwrap();
+                let mut frame = vec![0; usize::from(u16::from_be_bytes(len))];
+                stream.read_exact(&mut frame).await.unwrap();
+                frame
+            }
+            assert_eq!(read(&mut stream).await[0], 1);
+            stream.write_all(&[0, 1, 1]).await.unwrap();
+            assert_eq!(read(&mut stream).await[0], if create { 3 } else { 2 });
+            stream.write_all(&(reply.len() as u16).to_be_bytes()).await.unwrap();
+            stream.write_all(&reply).await.unwrap();
+            let mut byte = [0; 1];
+            let _ = stream.read(&mut byte).await;
+        });
+        let mut client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
+        let loss = client.loss_signal();
+        client.sent = 14;
+        let result = if create {
+            client.create("http://example.invalid/login").await
+        } else {
+            client.heartbeat().await
+        };
+        let error = result.err().expect("malformed reply");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!error.get_ref().is_some_and(|inner| inner.is::<ReauthenticationRequired>()));
+        timeout(Duration::from_secs(3), loss.wait()).await.unwrap();
+        timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    async fn ordering(exhaust: bool, malformed: bool) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (_, db, dir) = broker_database::tests::fixture();
         let socket = dir.join("ordering.sock");
@@ -299,7 +358,11 @@ mod tests {
             warning.extend_from_slice(&[7; 16]);
             warning.push(1);
             warning.extend_from_slice(b"http://example.invalid/login");
-            send(&mut stream, &warning).await;
+            if malformed {
+                send(&mut stream, &[3]).await;
+            } else {
+                send(&mut stream, &warning).await;
+            }
             send(&mut stream, &[2]).await;
             // Keep the socket open until the client has consumed both replies.
             let mut byte = [0; 1];
@@ -313,7 +376,11 @@ mod tests {
             client.sent = 13;
         }
         let result = client.create("http://example.invalid/login").await;
-        if exhaust {
+        if malformed {
+            let error = result.err().expect("malformed reply");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(!error.get_ref().is_some_and(|inner| inner.is::<ReauthenticationRequired>()));
+        } else if exhaust {
             let error = result.err().expect("reauthentication required");
             assert!(error.get_ref().is_some_and(|inner| inner.is::<ReauthenticationRequired>()));
         } else {
@@ -390,6 +457,7 @@ impl Client {
         }
         let id = reply[1..17].try_into().map_err(|_| rejected())?;
         let warning = std::str::from_utf8(&reply[18..]).map_err(|_| rejected())?.to_owned();
+        self.finish()?;
         self.attempt = Some(Attempt {
             id,
             warning,
@@ -419,6 +487,7 @@ impl Client {
         if self.exchange(&frame, 5).await? != [5] {
             return Err(rejected());
         }
+        self.finish()?;
         self.attempt.as_mut().ok_or_else(rejected)?.confirmed = true;
         Ok(self)
     }
@@ -430,6 +499,7 @@ impl Client {
         if self.exchange(&frame, 4).await? != [4] {
             return Err(rejected());
         }
+        self.finish()?;
         self.attempt = None;
         Ok(self)
     }
@@ -445,6 +515,7 @@ impl Client {
         if self.exchange(&[2], 2).await? != [2] {
             return Err(rejected());
         }
+        self.finish()?;
         Ok(self)
     }
 
@@ -465,18 +536,19 @@ impl Client {
                         if reply == [2] && expected != 2 && outstanding > 0 {
                             outstanding -= 1;
                             if let Some(response) = response.take() {
-                                return self.finish(response);
+                                return Ok(response);
                             }
                         } else if reply.first() == Some(&expected) && response.is_none() {
                             if outstanding == 0 {
-                                return self.finish(reply);
+                                return Ok(reply);
                             }
                             response = Some(reply);
                         } else {
                             return Err(rejected());
                         }
                     }
-                    _ = interval.tick(), if expected != 2 && outstanding == 0 => {
+                    _ = interval.tick(), if expected != 2 && outstanding == 0
+                        && self.sent < super::broker_session::MAX_HEARTBEATS - 1 => {
                         self.send(&[2]).await?;
                         outstanding += 1;
                     }
@@ -498,11 +570,11 @@ impl Client {
         self.writer.send(frame).await
     }
 
-    fn finish(&self, reply: Vec<u8>) -> io::Result<Vec<u8>> {
+    fn finish(&self) -> io::Result<()> {
         if self.sent >= super::broker_session::MAX_HEARTBEATS - 1 {
             Err(reauthentication_required())
         } else {
-            Ok(reply)
+            Ok(())
         }
     }
 }
