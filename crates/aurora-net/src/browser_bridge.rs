@@ -39,9 +39,8 @@ mod broker_frame;
 #[cfg(test)]
 mod outbound_policy;
 
-// Internal, disconnected grant state machine. There is deliberately no broker
-// implementation or network consumer yet.
-#[allow(dead_code)]
+// Disconnected prototype: fake sessions must not become production authority.
+#[cfg(test)]
 mod login_grant;
 
 // Offline policy only; no browser endpoint is enabled.
