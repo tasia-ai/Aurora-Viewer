@@ -246,6 +246,8 @@ try {
     $checkTicket = $db->prepare('SELECT ticket_hash, session_hash FROM bridge_tickets WHERE ticket_hash = ?');
     $checkTicket->execute([$ticketHash]);
     $ticketRow = $checkTicket->fetch();
+    // Release the WAL read snapshot before the worker processes write.
+    $checkTicket->closeCursor();
     ok(is_array($ticketRow) && $ticketRow['ticket_hash'] === $ticketHash
         && $ticketRow['session_hash'] === tasia_account_token_hash($session['token']), 'ticket stores hashes and binds its session');
     ok($ticket['expires_at'] <= time() + TASIA_BRIDGE_TICKET_SECONDS, 'ticket has bounded expiry');
@@ -342,7 +344,9 @@ try {
     ok($stored->fetchColumn() !== false, 'only the token hash is stored');
     $stored->execute([$session['token']]);
     ok($stored->fetchColumn() === false, 'the raw token is not stored');
+    $stored->closeCursor();
 
+    // In particular, this write follows the two other connections' redemption.
     tasia_account_destroy_session($db, $session['token']);
     same(null, tasia_account_session($db, $session['token']), 'a destroyed session is invalid');
     fails(fn () => tasia_account_update_session_data($db, $live, ['profile' => ['revoked' => true]]), 'session_invalid', 'a revoked session cannot update data');

@@ -30,7 +30,9 @@ function tasia_bridge_issue_ticket(PDO $db, array $session): array
             ->execute([$sessionHash, $now]);
         $count = $db->prepare('SELECT COUNT(*) FROM bridge_tickets WHERE session_hash = ?');
         $count->execute([$sessionHash]);
-        if ((int) $count->fetchColumn() >= TASIA_BRIDGE_TICKETS_PER_SESSION) {
+        $outstanding = (int) $count->fetchColumn();
+        $count->closeCursor();
+        if ($outstanding >= TASIA_BRIDGE_TICKETS_PER_SESSION) {
             throw new RuntimeException('bridge_ticket_limit');
         }
         $userId = (string) $live['user']['id'];
@@ -38,6 +40,7 @@ function tasia_bridge_issue_ticket(PDO $db, array $session): array
         $rate = $db->prepare('SELECT next_issue_at FROM bridge_ticket_rates WHERE user_id = ?');
         $rate->execute([$userId]);
         $next = $rate->fetchColumn();
+        $rate->closeCursor();
         if ($next !== false && (int) $next > $nowMs) {
             throw new RuntimeException('bridge_ticket_rate');
         }
@@ -89,6 +92,7 @@ function tasia_bridge_redeem_ticket(PDO $db, mixed $ticket): ?array
         );
         $query->execute([$hash, $now, $now, $now, $now - TASIA_ACCOUNT_IDLE_SECONDS]);
         $row = $query->fetch();
+        $query->closeCursor();
         $db->prepare('DELETE FROM bridge_tickets WHERE ticket_hash = ?')->execute([$hash]);
         $db->exec('COMMIT');
         $begun = false;

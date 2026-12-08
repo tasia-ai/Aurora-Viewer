@@ -8,6 +8,10 @@
   active-connection limits, post-redemption revalidation and the independently
   restricted private Unix-socket broker require work and security review before
   deployment.
+  The isolated PHP run reported a locked write after the subprocess race; the
+  test now closes its single-row read cursor before the workers write, and the
+  ticket helpers close their cursors before later writes and commit. Rerun the
+  PHP suite to confirm; this diagnosis has not been reproduced locally.
 - 🔧 Offline browser integration: synthetic fixture connector and local-only grid
   selection scaffold integrated with the committed account branch; no grid
   transport is enabled. Account security commit bfe3d631b is integrated;
