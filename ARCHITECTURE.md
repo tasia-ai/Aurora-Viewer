@@ -1,5 +1,17 @@
 # Aurora Viewer architecture
 
+The Linux browser broker's `broker_listener` accepts only a preopened Unix
+listener and uses connection-time peer UID checks, bounded database-worker
+session slots and fail-closed shutdown. Provisioning is outside this module:
+a trusted supervisor must exclusively pass a private listener, protect its
+pathname and every parent from replacement or symlinks by the bridge identity,
+and isolate the account database, journals, WAL and backups from that identity.
+The bridge UID must be dedicated and non-root. Peer UID does not prevent
+descriptor passing. These deployment preconditions are not verified here; no
+service manager integration or deployment is provided. A cancelled request
+can still consume a ticket in a stalled database worker, but cannot admit a
+session. Do not start a replacement worker while the old one may be stalled.
+
 `aurora-net::browser_bridge` contains isolated packet framing primitives and an
 in-memory synthetic fixture connector. Fixture authority, peer identity, limits
 and response inspection are exercised offline; this is not a network gateway.

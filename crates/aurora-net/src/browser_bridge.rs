@@ -15,6 +15,9 @@ pub mod broker_transport;
 #[cfg(target_os = "linux")]
 pub mod broker_session;
 
+#[cfg(target_os = "linux")]
+pub mod broker_listener;
+
 #[cfg(any(target_os = "linux", test))]
 pub mod broker_database;
 

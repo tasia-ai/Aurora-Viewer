@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser broker private listener: a preopened Linux Unix listener uses peer UID checks and bounded database worker sessions, with cancellation on shutdown. Supervisor provisioning, database isolation and independent Linux validation remain pending.
 - 🔧 Broker SQLite worker integration: bounded queue and session slots,
   periodic revalidation and fail-closed deadline handling. The standalone
   Debian 13 suite passed 27 tests, with 5 disabled-supervisor tests ignored;
