@@ -9,6 +9,10 @@
   version with no downgrade and authenticated UI.
   Offline Linux broker tests require a dedicated non-root user; authenticated UI
   and deployment are not implemented.
+  The human reports 55 tests passed on Debian using the exact final standalone
+  source with locked dependencies; independent targeted review found no blocker
+  for disconnected groundwork. Authenticated consent, egress, in-flight
+  revocation, protocol version negotiation and deployment isolation remain open.
 - 🔧 Private broker login control (offline integration): add connection-scoped create, cancel and explicit HTTP warning confirmation messages; a bounded liveness worker and control future are polled concurrently, with stalled database checks failing closed. The human reports 39 tests passed on Debian 13 as non-root with the checksum-verified standalone draft-v2 bundle and locked workspace dependency versions; independent review found a deadlock its synthetic liveness observer missed. The human reports the checksum-verified revised v3 bundle passed 40 locked standalone tests on Debian 13 as non-root, including real serialized database liveness; independent re-review accepted the deadlock fix and disconnected groundwork. Direct listener-shutdown and message-ordering tests, authenticated UI consent, in-flight revocation and egress enforcement remain pending. No outbound network authority, public WebSocket or authenticated user-action path is provided.
 - 🔧 Broker session login groundwork (`5f59d6911`): the human reports 36
   standalone source tests passed on Linux as non-root, with transitive

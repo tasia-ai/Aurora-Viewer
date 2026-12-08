@@ -18,6 +18,11 @@ errors. The error does not promise rollback. The broker also expires the connect
 and confirmation never migrate. The current wire protocol has no version
 handshake or fallback and remains disconnected from production use.
 Confirmation is untrusted until authenticated UI exists; there is no grid relay.
+The human reports that the exact final standalone source for `80cffa72d`
+passed 55 tests on Debian with locked dependencies. Independent targeted review
+found no blocker for disconnected groundwork. Authenticated consent, egress,
+in-flight revocation, protocol version negotiation and deployment isolation
+remain pending; this result does not establish production readiness.
 
 The disconnected private broker accepts a bounded, connection-local control
 protocol for one HTTP login warning at a time: create, cancel and confirm use
