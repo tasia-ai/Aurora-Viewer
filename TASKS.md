@@ -1,4 +1,10 @@
 # Aurora Viewer — task tracking
+- 🔧 Broker session login groundwork (`5f59d6911`): the human reports 36
+  standalone source tests passed on Linux as non-root, with transitive
+  dependencies resolved without the workspace lockfile. Independent review
+  found no blocker for disconnected groundwork; attempt exclusive borrowing
+  conflicts with heartbeat handling, and no real control path exists. This is
+  not production-ready or a validated locked-workspace build.
 - 🔧 Private browser broker login groundwork: the connection's redeemed account binding and admission slot move into one private handle used for heartbeat liveness and borrowed login attempts. No browser control channel, UI or grid egress is implemented; Linux validation remains pending.
 - 🔧 Browser broker login authorization: a redeemed account binding owns its
   session slot and transient, bounded, one-shot attempts with random session

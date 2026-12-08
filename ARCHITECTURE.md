@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+For `5f59d6911`, the human reports 36 standalone source tests passed on Linux
+as non-root, resolving transitive dependencies without the workspace lockfile.
+Independent review found no blocker for disconnected groundwork, not production
+readiness. Attempt exclusive borrowing conflicts with heartbeat handling; a real
+control path and its authorization and revocation integration remain absent.
+
 The private account broker transfers a redeemed binding and its admission slot
 into one connection-owned `login_attempt::BoundSession`. The broker heartbeat
 checks that same handle for revocation; login attempts borrow it and cannot
