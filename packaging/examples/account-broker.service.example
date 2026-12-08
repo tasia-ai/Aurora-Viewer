@@ -1,0 +1,33 @@
+# REVIEW EXAMPLE ONLY. Not installed, enabled, or suitable without edits.
+[Unit]
+Description=Experimental private account broker
+Requires=account-broker.socket
+After=account-broker.socket
+
+[Service]
+Type=exec
+User=broker-account
+Group=broker-account
+# UID 0 is intentionally rejected. Replace it with the dedicated bridge UID
+# only after independently verifying all isolation and lifecycle requirements.
+ExecStart=/opt/account-broker/bin/account-broker 0 /var/lib/account-broker/accounts.sqlite3
+Restart=no
+KillMode=control-group
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/account-broker
+LimitCORE=0

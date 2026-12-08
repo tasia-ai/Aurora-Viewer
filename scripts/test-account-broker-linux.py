@@ -50,7 +50,6 @@ def main():
         listener.bind(endpoint)
         listener.listen()
         pid = launch(binary, listener.fileno(), uid, database)
-        listener.close()
         try:
             client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             client.settimeout(3)
@@ -60,6 +59,23 @@ def main():
             client.close()
             os.kill(pid, signal.SIGTERM)
             assert wait(pid) == 0
+            # A manager-held descriptor keeps the endpoint alive after the
+            # broker exits. This is a local supervisor simulation, not systemd.
+            queued = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            queued.settimeout(0.2)
+            queued.connect(endpoint)
+            try:
+                queued.recv(1)
+                raise AssertionError("connection unexpectedly answered before restart")
+            except TimeoutError:
+                pass
+            pid = launch(binary, listener.fileno(), uid, database)
+            queued.settimeout(3)
+            assert queued.recv(1) == b""
+            queued.close()
+            os.kill(pid, signal.SIGTERM)
+            assert wait(pid) == 0
+            listener.close()
         except BaseException:
             try:
                 os.kill(pid, signal.SIGKILL)
@@ -72,7 +88,7 @@ def main():
         a.close()
         b.close()
         assert wait(pid) != 0
-        print("synthetic broker startup, UID rejection, shutdown and descriptor rejection passed")
+        print("synthetic broker startup, UID rejection, shutdown, retained queue and descriptor rejection passed")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 # Aurora Viewer — task tracking
-- 🔧 Browser broker service entrypoint: feature-gated Linux binary accepts one supervisor-provided Unix stream listener and an existing database, validates distinct non-root UIDs and handles shutdown. Socket/database isolation and descriptor passing remain deployment trust-boundary responsibilities; independent security review and Linux integration testing remain outstanding. Not deployed.
+- 🔧 Browser broker service entrypoint: feature-gated Linux binary accepts one supervisor-provided Unix stream listener and an existing database, validates distinct non-root UIDs and handles shutdown. Parent reports standalone synthetic Debian 13 tests passed. Disabled systemd review examples and a retained-listener queue harness document the manager's separate lifecycle; systemd integration, socket/database isolation, descriptor passing and independent security review remain outstanding. Not deployed.
 - 🔧 Browser broker private listener: a preopened Linux Unix listener uses peer UID checks and bounded database worker sessions, with cancellation on shutdown. Supervisor provisioning, database isolation and independent Linux validation remain pending.
 - 🔧 Broker SQLite worker integration: bounded queue and session slots,
   periodic revalidation and fail-closed deadline handling. The standalone

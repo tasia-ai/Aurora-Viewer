@@ -62,14 +62,19 @@ For an offline Linux test as a non-root user, build the binary with
 `cargo build -p aurora-net --features account-broker-service --bin account-broker`
 and run `python3 scripts/test-account-broker-linux.py target/debug/account-broker`.
 The harness uses a synthetic temporary database and Unix sockets only; it tests
-startup, rejection of a different peer UID, shutdown and descriptor rejection.
+startup, rejection of a different peer UID, shutdown, descriptor rejection and
+the retained-listener queue behavior of a synthetic supervisor. The latter is
+not a systemd integration test. The parent reported that the earlier standalone
+bundle passed 7 authority, 25 broker-module and 1 entrypoint tests on Debian 13,
+plus its synthetic process harness; the retained-queue addition is untested.
 
 The only supported activation is a trusted service manager passing one listening
 Unix stream socket as descriptor 3, with `LISTEN_PID` equal to this process and
 `LISTEN_FDS=1`. Missing, extra or wrong-family descriptors fail closed. No IP
-listener is created. SIGTERM or SIGINT closes the listener and cancels sessions;
-a stuck SQLite worker cannot be forcibly stopped, so the supervisor must not
-start a replacement while the old process remains alive.
+listener is created. SIGTERM or SIGINT closes the broker's listener descriptor
+and cancels its sessions, not the manager's copy or its endpoint. A stuck SQLite
+worker cannot be forcibly stopped, so the supervisor must not start a replacement
+while the old process remains alive.
 
 Before any deployment, independently review the code and verify the service
 manager, socket ownership, modes, ACLs and every parent directory; verify the
@@ -80,6 +85,63 @@ can be passed to another process, which is an accepted residual risk inside this
 trust boundary. This entrypoint neither enforces those deployment controls nor
 provides bridge integration or a revocation-proof lease. Do not enable ticket
 issuance or deploy it before independent security review and integration tests.
+
+### Disabled systemd review examples
+
+`packaging/examples/account-broker.{service,socket}.example` are review
+materials, not installed units. They have no install target, contain placeholder
+paths and identities, and the service deliberately supplies bridge UID 0, which
+the binary rejects. No script installs or enables them. Their directives are
+not yet tested against a system manager or the Debian 13 sandbox.
+
+For a future isolated test, a reviewer must provision a static non-root account
+service identity and a distinct dedicated non-root bridge UID and group. The
+bridge group must not grant access to the database. The sample service drops
+capabilities, uses `NoNewPrivileges`, a private network namespace, AF_UNIX-only
+socket creation and a mostly read-only filesystem; these are defense in depth,
+not proof that other workloads cannot reach private data. Check actual effective,
+permitted, inheritable, ambient and bounding capability sets, supplementary
+groups, sandbox support, namespaces, mounts and policy on the target system.
+
+Before any activation, pre-create the socket's parent directory under a trusted
+root-owned location with traversal for only the dedicated bridge identity;
+ensure neither the bridge nor unrelated users can replace any parent or socket.
+The sample's `DirectoryMode` does **not** set the required group on an existing
+directory, and `SocketMode` alone does not establish access control. Independently
+check ownership, every ancestor, access and default ACLs, mount and MAC policies,
+and test both permitted and denied access using the actual identities.
+
+The SQLite database and its directory must be writable by the account identity
+and inaccessible to the bridge, including its journal, WAL, shared memory,
+backups and any alternative paths or mounts. Verify creation permissions as well
+as existing files, inherited/default ACLs and PHP-FPM's account-side access.
+The example's `ReadWritePaths` is a sandbox allowlist, not a permission grant or
+an isolation guarantee. Do not copy real data into tests.
+
+Systemd retains its listening descriptor for `Accept=no`. Stopping or restarting
+only the service leaves the socket unit able to queue and trigger activation;
+`Restart=no` does not stop socket-triggered activation. `FlushPending=yes` asks
+systemd to discard pending connections after service exit, but does not stop new
+connections from arriving or activating it afterwards. To disable admission,
+stop the socket unit first, then stop the service and verify both are inactive,
+the process and all copies of the descriptor have exited, and the endpoint is
+not accessible. `RemoveOnStop=yes` removes the pathname on socket stop; it does
+not close independently held descriptors. Do not start a replacement until the
+old process has actually exited. Treat a timeout or unknown process state as a
+failure requiring operator investigation.
+
+Before deployment, run an independent integration test in a disposable Debian
+13 VM with **synthetic data only**: verify unit parsing and all sandbox
+directives, the intended and denied UIDs, database/WAL/ACL isolation and socket
+parent permissions; queue connections across service exit and confirm
+`FlushPending=yes` rejects those pending at exit; separately verify connections
+arriving afterwards may reactivate the service, and verify socket-first shutdown
+prevents that. Exercise crash, SIGTERM, startup failure, stalled-worker and
+restart paths, checking that no two broker processes run at once. These tests
+must establish actual manager behavior; the synthetic Python harness does not.
+Systemd's [socket](https://www.freedesktop.org/software/systemd/man/latest/systemd.socket.html)
+and [execution](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+manuals describe the directives; check the target system's installed version.
 
 The browser viewer and the Tasia account service can share one machine and one
 IP address: nginx routes the two host names by `server_name`, and one TLS

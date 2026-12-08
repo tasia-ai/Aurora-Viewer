@@ -15,9 +15,10 @@ use tokio::{net::UnixListener, task::JoinSet};
 
 /// Serve a supervisor-provided private listener until shutdown or a fatal error.
 ///
-/// The listener must be uniquely owned: other copies would continue accepting
-/// after shutdown. Shutdown drops the listener, cancels and joins all sessions,
-/// then drops the worker. A stalled database thread cannot be forcibly stopped;
+/// Shutdown drops this process's listener, cancels and joins its sessions, then
+/// drops the worker. Other descriptor holders may keep the endpoint and queue
+/// alive or accept independently; the supervisor controls their lifecycle.
+/// A stalled database thread cannot be forcibly stopped;
 /// it must never be replaced while still running. In-flight database requests
 /// may consume a ticket after cancellation, but cannot create a session.
 pub async fn serve(listener: UnixListener, worker: DatabaseWorker, bridge_uid: u32, shutdown: impl Future<Output = ()>) -> io::Result<()> {

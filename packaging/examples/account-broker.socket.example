@@ -1,0 +1,14 @@
+# REVIEW EXAMPLE ONLY. Not installed, enabled, or suitable without edits.
+[Unit]
+Description=Experimental private account broker socket
+
+[Socket]
+ListenStream=/run/account-broker/socket
+Accept=no
+SocketUser=root
+SocketGroup=broker-bridge
+SocketMode=0660
+DirectoryMode=0750
+Backlog=32
+FlushPending=yes
+RemoveOnStop=yes
