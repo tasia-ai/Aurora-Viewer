@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Offline synthetic login fixture</title>
+  <link rel="stylesheet" href="./probe.css">
+</head>
+<body>
+  <main>
+    <section class="account">
+      <h1>Offline synthetic login fixture</h1>
+      <p class="lead">This checks a fixed, invented response in memory. It is not a grid login and does not create a session.</p>
+      <p>No account, password, grid, network connection or protected assets are used by the fixture.</p>
+      <button id="run-fixture" class="ghost" type="button" disabled>Run offline fixture</button>
+      <p id="fixture-status" role="status">Loading local WebAssembly…</p>
+      <p class="note">A successful result means only that the synthetic fixture passed inspection. It does not show that a viewer or grid connection works.</p>
+    </section>
+  </main>
+  <script type="module" src="./offline-fixture.mjs"></script>
+</body>
+</html>

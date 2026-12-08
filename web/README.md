@@ -1,5 +1,20 @@
 # Browser offline calculator
 
+## Standalone offline fixture
+
+`offline-fixture.html` bypasses the account page and runs one fixed synthetic
+login response through the shared in-memory connector and parser. It accepts no
+grid address or credentials, creates no session, and displays only pass/fail.
+It is a parser fixture, not a grid login or connectivity test. Build the local
+browser Wasm bundle as described below; the page loads only that bundle and its
+local scripts and stylesheet. Some browsers restrict module loading from
+`file:` URLs; use a browser configuration that permits local file modules, or
+an explicitly isolated local-only host if permitted. The fixture itself makes
+no network requests. Its time is injected as zero for this one-shot inspection;
+expiry and rollback are tested independently.
+The generated Wasm and page click handler have been exercised in Node with
+local files; the page has not yet been validated in an actual browser.
+
 The entry page loads the viewer's calculator and starts its actual renderer
 asynchronously against the page canvas. Unsupported adapters and device features
 fail closed. Initialization alone is not a scene frame: scene submission,

@@ -8,7 +8,9 @@
     retaining native region and seed policies. Shared refusal fields and the
     in-memory connector support injected timestamps; a no-input browser ABI
     inspects a fixed synthetic response and returns only success or failure.
-    A standalone offline browser entry and runtime validation remain.
+    `web/offline-fixture.html` supplies a standalone, explicitly labelled
+    no-account page. Generated Wasm and the page's click handler passed a
+    Node runtime check; actual browser validation remains pending.
 - 🔧 Browser grid login scaffold: local-only saved-grid selection and HTTP/HTTPS URI entry, with transient per-URI HTTP acknowledgement. Login and grid password collection remain unavailable until a secure bridge exists; no grid traffic is sent. Human validation remains pending.
 - 🟡 Browser offline plaza presentation restored: the ordinary offline startup presents the plaza alone again instead of failing on the unavailable effect state that the full terrain pass still requires. Both the plaza and the opt-in limited terrain preview submitted advancing frames with nonzero GPU readback in local Chrome on an AMD RDNA 3 adapter; human visual validation remains pending.
 - 🟡 Limited browser terrain routing (human request): the explicitly opted-in offline terrain preview accepts selected sky parameters without claiming unavailable effect state; the ordinary lighting path remains fail-closed. Local Chrome on an AMD RDNA 3 adapter submitted continuous frames with nonzero GPU readback; the captured preview remains visibly incomplete and labels missing effects. Human validation remains pending.

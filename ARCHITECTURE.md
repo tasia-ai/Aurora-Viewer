@@ -16,6 +16,9 @@ The same in-memory fixture connector accepts injected monotonic timestamps;
 the browser's no-input ABI runs one fixed synthetic inspection at time zero
 and returns only success or failure. It does not expose a session, accept
 credentials, connect to a grid or provide a network bridge.
+`web/offline-fixture.html` calls that ABI without the account page and reports
+only the synthetic result. The Wasm and click handler were checked in Node;
+browser runtime validation remains pending.
 
 The explicitly opted-in browser limited terrain preview supplies its selected
 sky separately from the full demo lighting readiness check. It cannot enable
