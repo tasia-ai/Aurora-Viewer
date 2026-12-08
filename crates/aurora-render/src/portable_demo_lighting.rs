@@ -21,6 +21,34 @@ pub struct FragmentLighting {
     pub indirect: glam::Vec3,
 }
 
+/// One producer-owned screen-space frame. Its dimensions and generation must
+/// match the draw target: reusing samples after a resize or another frame
+/// would silently attach lighting to the wrong fragments.
+#[derive(Clone, Debug)]
+pub struct SpatialLightingFrame {
+    pub width: u32,
+    pub height: u32,
+    pub generation: u64,
+    pub samples: Vec<FragmentLighting>,
+}
+
+impl SpatialLightingFrame {
+    pub fn validate(&self, lighting: &DemoLighting, width: u32, height: u32, generation: u64) -> Result<(), &'static str> {
+        lighting.require_effect_state()?;
+        if width == 0 || height == 0 || self.width != width || self.height != height || self.generation != generation {
+            return Err("spatial lighting frame mismatch");
+        }
+        let count = (width as usize).checked_mul(height as usize).ok_or("spatial lighting frame too large")?;
+        if self.samples.len() != count {
+            return Err("incomplete spatial lighting frame");
+        }
+        for sample in &self.samples {
+            lighting.fragment_inputs(Some(*sample))?;
+        }
+        Ok(())
+    }
+}
+
 /// Frame-wide sky and effect state; fragment data must remain spatial.
 #[derive(Clone, Debug)]
 pub struct DemoLighting {
@@ -93,5 +121,26 @@ mod tests {
         };
         assert_eq!(state.fragment_inputs(Some(sample)), Ok(sample));
         assert!(state.fragment_inputs(Some(FragmentLighting { ao: f32::NAN, ..sample })).is_err());
+    }
+
+    #[test]
+    fn spatial_producer_must_match_the_draw_and_supply_every_valid_pixel() {
+        let mut lighting = DemoLighting::desktop_default();
+        lighting.effects = EffectState { shadows: Some(true), ambient_occlusion: Some(true), indirect: Some(true) };
+        let sample = FragmentLighting {
+            shadow: 0.2, shadow_lift: 0.3, sun_glass: 0.4,
+            ao: 0.5, sky_visibility: 0.6, indirect: glam::Vec3::new(0.1, 0.2, 0.3),
+        };
+        let mut frame = SpatialLightingFrame { width: 2, height: 1, generation: 7, samples: vec![sample; 2] };
+        frame.samples[1].shadow = 0.8;
+        assert_eq!(frame.validate(&lighting, 2, 1, 7), Ok(()));
+        assert_eq!(frame.validate(&lighting, 2, 1, 8), Err("spatial lighting frame mismatch"));
+        assert_eq!(frame.validate(&lighting, 1, 2, 7), Err("spatial lighting frame mismatch"));
+        frame.samples.pop();
+        assert_eq!(frame.validate(&lighting, 2, 1, 7), Err("incomplete spatial lighting frame"));
+        frame.samples.push(FragmentLighting { ao: f32::NAN, ..sample });
+        assert_eq!(frame.validate(&lighting, 2, 1, 7), Err("invalid per-fragment lighting"));
+        lighting.effects.indirect = None;
+        assert_eq!(frame.validate(&lighting, 2, 1, 7), Err("effect state unavailable"));
     }
 }
