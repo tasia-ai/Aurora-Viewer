@@ -4,8 +4,8 @@
 in-memory synthetic fixture connector. Fixture authority, peer identity, limits
 and response inspection are exercised offline; this is not a network gateway.
 The browser grid selection scaffold collects no grid password and cannot log in.
-The committed account service and this scaffold do not establish deployment
-readiness; account security work outside this branch is not integrated.
+The account security commit is integrated alongside the scaffold, but security
+review and deployment validation remain incomplete.
 
 The explicitly opted-in browser limited terrain preview supplies its selected
 sky separately from the full demo lighting readiness check. It cannot enable

@@ -61,4 +61,3 @@ field, transport, or submission path. HTTP displays a per-URI risk acknowledgeme
 which is cleared on any edit or selection and is never persisted. It does not
 authorize or perform a connection; a future secure bridge must enforce fresh,
 explicit per-grid HTTP consent before sending anything.
-
