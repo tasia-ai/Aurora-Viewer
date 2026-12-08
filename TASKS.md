@@ -1,5 +1,5 @@
 # Aurora Viewer — task tracking
-- 🔧 Browser WebSocket fixture: test-only IPv4 loopback endpoint with exact Origin, bounded sockets and frames, one-use synthetic authority and listener-owned revocation cleanup; no grid relay or production authentication. A broker-backed authority and deployable endpoint remain separate work.
+- 🔧 Browser WebSocket fixture: test-only IPv4 loopback endpoint with exact Origin, bounded sockets and frames, one-use synthetic authority and listener-owned revocation cleanup. The human reports nine tests passed on Debian 13 as non-root using the checksum-verified standalone bundle for `47d9d8d06`. Real authentication, grid relay and a deployable production endpoint remain separate work.
 - 🔧 Outbound grid authority: integrate the disconnected test-only prototype
   from `867a9f292`; the human reports nine standalone tests passed on Debian 13
   as non-root, including TLS and DNS cancellation. Session authorization,

@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The human reports that the checksum-verified standalone WebSocket fixture
+bundle for `47d9d8d06` passed nine tests on Debian 13 as non-root. This
+test-only fixture does not establish real authentication, a grid relay or
+production readiness.
+
 The browser bridge's `endpoint_fixture` is compiled only for tests. It binds
 an ephemeral IPv4 loopback socket, accepts exactly one configured Origin,
 redeems one synthetic ticket and monitors synthetic revocation in its listener.
