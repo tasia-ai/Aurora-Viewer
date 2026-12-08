@@ -92,7 +92,10 @@ mod tests {
         assert_eq!(decode_quic_record(&[0, 0, 0, 6, 0]), Err(PacketError::Incomplete));
         assert_eq!(decode_quic_record(&[0, 0, 0, 5]), Err(PacketError::TooShort));
         assert_eq!(decode_quic_record(&[0, 1, 0, 0]), Err(PacketError::TooLarge));
-        assert_eq!(decode_quic_record(&[0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]), Err(PacketError::TrailingBytes));
+        assert_eq!(
+            decode_quic_record(&[0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]),
+            Err(PacketError::TrailingBytes)
+        );
         let max = vec![0; DEFAULT_MAX_FRAME_SIZE];
         assert_eq!(decode_quic_record(&quic_record(&max).expect("maximum packet")), Ok(max.as_slice()));
     }
