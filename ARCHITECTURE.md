@@ -1,5 +1,9 @@
 # Aurora Viewer architecture
 
+The feature-gated Linux account broker binary accepts a supervisor-provided
+Unix listener and opens an existing account database. Configuration validation
+does not establish filesystem, descriptor-passing or socket isolation.
+
 The Linux browser broker's `broker_listener` accepts only a preopened Unix
 listener and uses connection-time peer UID checks, bounded database-worker
 session slots and fail-closed shutdown. Provisioning is outside this module:

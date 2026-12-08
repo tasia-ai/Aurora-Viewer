@@ -709,6 +709,7 @@ dependencies = [
  "base64 0.23.1",
  "crossbeam-channel",
  "glam 0.34.3",
+ "libc",
  "log",
  "md5",
  "parking_lot 0.13.0",

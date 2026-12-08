@@ -18,6 +18,13 @@
 > not provide any of the missing broker duties.
 > A separate connection-bound loop has a deny-all default and a bounded SQLite
 > worker adapter and preopened-listener helper, but no bridge integration.
+> `broker_config` only checks explicit non-root, distinct numeric UIDs and an
+> absolute database path. It does not open a database or start a listener, and
+> a valid configuration is not evidence that the database or socket is private.
+> Unix peer credentials identify the original connecting process, not a later
+> recipient of a passed descriptor. Filesystem mode checks alone cannot prove
+> isolation in the presence of ACLs, mounts, privileged processes, or a
+> replaceable path. Do not treat this validator as a deployment gate.
 > It does not establish that an active bridge disconnects on revocation.
 > The human reports that the checksum-verified standalone bundle for listener
 > commit `ae1c6f15e` passed 23 tests without failure on Debian 13 as a non-root
@@ -41,6 +48,38 @@
 > A private PHP helper can recheck a redeemed binding, but it is not wired to
 > the Rust loop or bridge. Its answer is point-in-time, not a revocation-proof
 > lease; do not send the binding to the bridge, browser, logs or diagnostics.
+
+## Experimental account broker entrypoint
+
+The Linux `account-broker` binary is disabled by default: it requires the
+`account-broker-service` build feature and is not installed, enabled or started
+by this repository. It accepts exactly two arguments: the dedicated bridge's
+decimal numeric UID and an absolute path to the existing account SQLite database.
+The account service must itself run under a different, non-root effective UID.
+No database is created. Errors are deliberately generic.
+
+For an offline Linux test as a non-root user, build the binary with
+`cargo build -p aurora-net --features account-broker-service --bin account-broker`
+and run `python3 scripts/test-account-broker-linux.py target/debug/account-broker`.
+The harness uses a synthetic temporary database and Unix sockets only; it tests
+startup, rejection of a different peer UID, shutdown and descriptor rejection.
+
+The only supported activation is a trusted service manager passing one listening
+Unix stream socket as descriptor 3, with `LISTEN_PID` equal to this process and
+`LISTEN_FDS=1`. Missing, extra or wrong-family descriptors fail closed. No IP
+listener is created. SIGTERM or SIGINT closes the listener and cancels sessions;
+a stuck SQLite worker cannot be forcibly stopped, so the supervisor must not
+start a replacement while the old process remains alive.
+
+Before any deployment, independently review the code and verify the service
+manager, socket ownership, modes, ACLs and every parent directory; verify the
+database, its directory, journal, WAL, shared memory and backups are inaccessible
+to the bridge UID. Use a dedicated bridge UID with no unrelated workloads.
+Socket peer checks only identify the connection-time UID: a connected descriptor
+can be passed to another process, which is an accepted residual risk inside this
+trust boundary. This entrypoint neither enforces those deployment controls nor
+provides bridge integration or a revocation-proof lease. Do not enable ticket
+issuance or deploy it before independent security review and integration tests.
 
 The browser viewer and the Tasia account service can share one machine and one
 IP address: nginx routes the two host names by `server_name`, and one TLS

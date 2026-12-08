@@ -19,6 +19,9 @@ pub mod broker_session;
 pub mod broker_listener;
 
 #[cfg(any(target_os = "linux", test))]
+pub mod broker_config;
+
+#[cfg(any(target_os = "linux", test))]
 pub mod broker_database;
 
 // This direct-child-only prototype is unavailable in non-test builds. A
