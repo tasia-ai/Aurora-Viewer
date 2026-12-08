@@ -104,7 +104,7 @@ struct TerrainFrame {
     sunlit: vec4<f32>,
     amblit: vec4<f32>,
     indirect: vec4<f32>,
-    // shadow, shadow lift, sunlight transmission, AO
+    // shadow, shadow lift, sunlight transmission, reserved
     effects: vec4<f32>,
     // sky visibility, classic mode, colored sky ambient, reserved
     modes: vec4<f32>,
@@ -114,8 +114,11 @@ struct TerrainFrame {
     glow: vec4<f32>,
     sky_light: vec4<f32>,
     atmosphere: vec4<f32>,
+    screen: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> terrain_frame: TerrainFrame;
+@group(1) @binding(0) var terrain_ao: texture_2d<f32>;
+@group(1) @binding(1) var terrain_ao_sampler: sampler;
 
 // common.wgsl ll_atmos_core and ll_haze: sunlit is the same spatially
 // constant term calculated when packing the frame; attenuation and glow are
@@ -176,10 +179,13 @@ fn vs_compact_terrain(input: TerrainVertex) -> TerrainOutput {
 fn fs_compact_terrain(input: TerrainOutput) -> @location(0) vec4<f32> {
     let c = clamp(input.composition, 0.0, 3.0);
     let weights = compact_terrain_weights(compact_ramp(c), compact_ramp(c - 2.0), compact_ramp(c - 1.0));
+    // common.wgsl screen_uv and ll_irradiance: viewport dimensions, not
+    // AO texture dimensions (GTAO may run at half resolution).
+    let ao = max(textureSampleLevel(terrain_ao, terrain_ao_sampler, input.clip.xy * terrain_frame.screen.zw, 0.0).r, 0.0);
     let light = CompactTerrainLight(
         terrain_frame.sun_dir.xyz, terrain_frame.sunlit.xyz, terrain_frame.amblit.xyz,
         terrain_frame.indirect.xyz, terrain_frame.effects.x, terrain_frame.effects.y,
-        terrain_frame.effects.z, terrain_frame.effects.w, terrain_frame.modes.x,
+        terrain_frame.effects.z, ao, terrain_frame.modes.x,
         terrain_frame.modes.y != 0.0, terrain_frame.modes.z != 0.0,
     );
     let lit = compact_terrain_sun_ambient(compact_terrain_palette(weights), normalize(input.normal), light);

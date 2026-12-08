@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 Compact terrain GTAO input: the isolated terrain pipeline declares an AO texture and filtering sampler, and samples the red channel using fragment coordinates and inverse viewport size, matching the native screen UV even at half-resolution AO. The frame bridge must supply the actual texture, linear-clamp sampler and viewport; no submission wiring or GPU validation has been performed.
 - 🔧 Portable offline GTAO terrain depth: the uploaded terrain mesh joins plaza depth with the same camera and reverse-Z depth before GTAO; AO production now refuses missing terrain, and enabled missing shadow and indirect producers report their respective failures. This does not connect AO to the terrain shader, tie it to a presented frame, or enable terrain presentation. GPU and unit validation remain pending.
 - 🔧 Browser offline plaza AO producer: same-device native GTAO pipelines and
   depth-derived normals produce a generation-scoped plaza-only texture. Terrain,
