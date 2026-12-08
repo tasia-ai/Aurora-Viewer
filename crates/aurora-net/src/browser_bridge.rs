@@ -35,6 +35,10 @@ mod broker_protocol;
 #[cfg(any(target_os = "linux", test))]
 mod broker_frame;
 
+// Disconnected outbound transport prototype; unavailable in production builds.
+#[cfg(test)]
+mod outbound_policy;
+
 const MIN_PACKET: usize = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,4 +1,10 @@
 # Aurora Viewer — task tracking
+- 🔧 Outbound grid authority: integrate the disconnected test-only prototype
+  from `867a9f292`; the human reports nine standalone tests passed on Debian 13
+  as non-root, including TLS and DNS cancellation. Session authorization,
+  redirect revalidation, egress controls, aggregate limits, address registry
+  review and resolver behavior on runtime shutdown remain open. No production
+  transport is enabled.
 - 🔧 Browser broker service entrypoint: feature-gated Linux binary accepts one supervisor-provided Unix stream listener and an existing database, validates distinct non-root UIDs and handles shutdown. The human reports that the checksum-verified standalone source bundle for `a74afd566` passed 33 Rust tests on Debian 13 as non-root, and its synthetic process harness passed startup, UID rejection, shutdown, retained queue and descriptor rejection. Actual systemd tests, successful cross-UID login, socket/database isolation, descriptor passing and independent security review remain outstanding. Not deployed.
 - 🔧 Browser broker private listener: a preopened Linux Unix listener uses peer UID checks and bounded database worker sessions, with cancellation on shutdown. Supervisor provisioning, database isolation and independent Linux validation remain pending.
 - 🔧 Broker SQLite worker integration: bounded queue and session slots,

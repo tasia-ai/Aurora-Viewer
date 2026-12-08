@@ -1,5 +1,13 @@
 # Aurora Viewer architecture
 
+The test-only `outbound_policy` prototype is disconnected from the broker and
+production builds. It tests destination filtering, pinned outbound HTTP, TLS and
+resolver cancellation. The human reports that the exact source at `867a9f292`
+passed nine standalone tests on Debian 13 as non-root. Session authorization,
+redirect revalidation, aggregate resource limits, egress controls, address
+registry review and runtime-shutdown behavior remain unresolved; this is not
+an authorization or deployment boundary.
+
 The feature-gated Linux account broker binary accepts a supervisor-provided
 Unix listener and opens an existing account database. Configuration validation
 does not establish filesystem, descriptor-passing or socket isolation.
