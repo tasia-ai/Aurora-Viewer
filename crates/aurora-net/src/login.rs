@@ -3,9 +3,10 @@
 
 use crate::xmlrpc;
 use aurora_llsd::{Llsd, Map};
-use glam::Vec3;
-use std::net::Ipv4Addr;
 use uuid::Uuid;
+
+mod response;
+pub use response::{LoginResponse, parse_ll_vector};
 
 pub const SL_MAIN_GRID: &str = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
 pub const SL_BETA_GRID: &str = "https://login.aditi.lindenlab.com/cgi-bin/login.cgi";
@@ -169,34 +170,7 @@ impl Default for LastExec {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct LoginResponse {
-    pub agent_id: Uuid,
-    pub session_id: Uuid,
-    pub secure_session_id: Uuid,
-    pub first_name: String,
-    pub last_name: String,
-    pub sim_ip: Ipv4Addr,
-    pub sim_port: u16,
-    pub circuit_code: u32,
-    pub region_x: u32,
-    pub region_y: u32,
-    pub region_size_x: u32,
-    pub region_size_y: u32,
-    pub seed_capability: String,
-    pub look_at: Vec3,
-    pub message: String,
-    pub agent_appearance_service: String,
-    pub inventory_root: Uuid,
-    pub mfa_hash: Option<String>,
-    pub raw: Llsd,
-}
-
 impl LoginResponse {
-    pub fn region_handle(&self) -> u64 {
-        ((self.region_x as u64) << 32) | self.region_y as u64
-    }
-
     /// Optional QUIC endpoint advertised by a supporting simulator at login.
     pub fn quic_endpoint(&self) -> Option<crate::quic_transport::AdvertisedEndpoint> {
         crate::quic_transport::advertised_endpoint(&self.raw, "sim_quic_host", "sim_quic_port")
@@ -557,49 +531,11 @@ fn build_params(req: &LoginRequest, uri: &str) -> Llsd {
     Llsd::Map(p)
 }
 
-/// Parse "[r0.1, r0.9, r0]" style vectors used by the login response.
-pub fn parse_ll_vector(s: &str) -> Option<Vec3> {
-    let cleaned: String = s.chars().filter(|c| !matches!(c, '[' | ']' | 'r' | ' ')).collect();
-    let mut it = cleaned.split(',').map(|p| p.parse::<f32>().ok());
-    Some(Vec3::new(it.next()??, it.next()??, it.next()??))
-}
-
 fn parse_success(v: Llsd) -> Result<LoginResponse, LoginError> {
-    let uuid = |k: &str| v[k].as_uuid();
-    let agent_id = uuid("agent_id");
-    if agent_id.is_nil() {
-        return Err(LoginError::Malformed("agent_id"));
-    }
-    let sim_ip: Ipv4Addr = v["sim_ip"].as_str().parse().map_err(|_| LoginError::Malformed("sim_ip"))?;
-    let sim_port = u16::try_from(v["sim_port"].as_i32()).map_err(|_| LoginError::Malformed("sim_port"))?;
-    let inventory_root = v["inventory-root"][0]["folder_id"].as_uuid();
-    let size = |k: &str| crate::session::region_side(u32::try_from(v[k].as_i32()).unwrap_or(256));
-    Ok(LoginResponse {
-        agent_id,
-        session_id: uuid("session_id"),
-        secure_session_id: uuid("secure_session_id"),
-        first_name: v["first_name"].as_str().trim_matches('"').to_owned(),
-        last_name: v["last_name"].as_str().trim_matches('"').to_owned(),
-        sim_ip,
-        sim_port,
-        circuit_code: v["circuit_code"].as_u32(),
-        region_x: v["region_x"].as_u32(),
-        region_y: v["region_y"].as_u32(),
-        region_size_x: size("region_size_x"),
-        region_size_y: size("region_size_y"),
-        // The login seed is handed to `CURLOPT_URL` as received
-        // (`LLViewerRegion::setSeedCapability`). A missing scheme is guessed.
-        seed_capability: crate::curl_url::ensure_scheme(v["seed_capability"].as_str()).into_owned(),
-        look_at: parse_ll_vector(v["look_at"].as_str()).unwrap_or(Vec3::X),
-        message: v["message"].as_str().to_owned(),
-        agent_appearance_service: v["agent_appearance_service"].as_str().to_owned(),
-        inventory_root,
-        mfa_hash: match v["mfa_hash"].as_str() {
-            "" => None,
-            s => Some(s.to_owned()),
-        },
-        raw: v,
+    response::parse_success(v, crate::session::region_side, |seed| {
+        crate::curl_url::ensure_scheme(seed).into_owned()
     })
+    .map_err(LoginError::Malformed)
 }
 
 /// Parse a bounded in-memory fixture through the ordinary XML-RPC and login

@@ -8,6 +8,12 @@ mod startup;
 #[path = "../../aurora-viewer/src/cmdline/calc.rs"]
 mod calc;
 
+// Shared interpretation is private: no session, capability or raw response is
+// exported to JavaScript. The fixture connector is not wired into the browser.
+#[allow(dead_code)]
+#[path = "../../aurora-net/src/login/response.rs"]
+mod login_response;
+
 #[path = "../../aurora-viewer/src/demo_lighting_data.rs"]
 pub mod demo_lighting;
 /// Pure inputs shared with the desktop offline demo; no grid session is opened.

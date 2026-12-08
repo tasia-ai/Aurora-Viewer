@@ -8,8 +8,11 @@ The account security commit is integrated alongside the scaffold, but security
 review and deployment validation remain incomplete.
 `aurora-llsd::xmlrpc` owns the shared native XML-RPC codec; `aurora-net`
 re-exports it under its original path and the browser can compile the same
-codec. Login response interpretation and the timed fixture connector still
-belong to `aurora-net` and are not yet exposed in the browser.
+codec. Native and browser compile the same successful login response
+interpretation; the native caller retains its region and seed URL policies.
+The browser keeps that module private and exposes no session or capability.
+Refusals and the timed fixture connector still belong to `aurora-net`; no
+fixture inspection is exposed in the browser.
 
 The explicitly opted-in browser limited terrain preview supplies its selected
 sky separately from the full demo lighting readiness check. It cannot enable
