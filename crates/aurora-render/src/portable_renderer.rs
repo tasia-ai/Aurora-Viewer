@@ -79,6 +79,7 @@ pub struct PortableRenderer<'window> {
     camera_ready: bool,
     ao_projection: Option<glam::Mat4>,
     offline_ao: Option<OfflineAo>,
+    offline_terrain_pipeline: Option<crate::portable_opaque::OfflineTerrain>,
     demo_lighting: Option<crate::portable_demo_lighting::DemoLighting>,
     // The producer retains the initial journal until a consumer is ready.
     #[cfg(target_arch = "wasm32")]
@@ -205,6 +206,7 @@ impl<'window> PortableRenderer<'window> {
             camera_ready: false,
             ao_projection: None,
             offline_ao: None,
+            offline_terrain_pipeline: None,
             demo_lighting: None,
             #[cfg(target_arch = "wasm32")]
             producer,
@@ -597,10 +599,13 @@ impl<'window> PortableRenderer<'window> {
         }
         // Create both resources on the renderer's device, only after the
         // producer submission succeeded. The terrain draw remains guarded.
-        let terrain_pipeline = crate::portable_opaque::OfflineTerrain::create(&self.device).await?;
+        if self.offline_terrain_pipeline.is_none() {
+            self.offline_terrain_pipeline = Some(crate::portable_opaque::OfflineTerrain::create(&self.device).await?);
+        }
+        let terrain_pipeline = self.offline_terrain_pipeline.as_ref().ok_or("offline terrain pipeline unavailable")?;
         let terrain_ao = terrain_pipeline.bind_ao(&self.device, &ao.result).await?;
         self.offline_ao = Some(OfflineAo {
-            _gtao: gtao, targets: ao, _terrain_pipeline: terrain_pipeline, terrain_ao,
+            _gtao: gtao, targets: ao, terrain_ao,
             width: self.config.width, height: self.config.height, quality, generation,
         });
         Ok(())
@@ -625,7 +630,6 @@ impl<'window> PortableRenderer<'window> {
 struct OfflineAo {
     _gtao: crate::gtao::Gtao,
     targets: crate::gtao::Targets,
-    _terrain_pipeline: crate::portable_opaque::OfflineTerrain,
     terrain_ao: wgpu::BindGroup,
     width: u32,
     height: u32,
