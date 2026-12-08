@@ -39,6 +39,10 @@ mod broker_frame;
 #[cfg(test)]
 mod outbound_policy;
 
+// Offline policy only; no browser endpoint is enabled.
+#[cfg(test)]
+mod loopback_policy;
+
 const MIN_PACKET: usize = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
