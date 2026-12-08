@@ -797,6 +797,7 @@ function tasia_account_error(Throwable $e): void
         'registration_disabled' => 403,
         'rate_limited' => 429,
         'bridge_ticket_limit' => 429,
+        'bridge_ticket_rate' => 429,
         'method_not_allowed' => 405,
         'not_found' => 404,
         'account_storage_unavailable' => 503,
@@ -812,7 +813,12 @@ function tasia_account_error(Throwable $e): void
     }
     $status = $map[$code] ?? 500;
     if ($status === 429) {
-        header('Retry-After: ' . TASIA_ACCOUNT_FAILURE_SECONDS);
+        $retry = match ($code) {
+            'bridge_ticket_rate' => 1,
+            'bridge_ticket_limit' => 30,
+            default => TASIA_ACCOUNT_FAILURE_SECONDS,
+        };
+        header('Retry-After: ' . $retry);
     }
     tasia_account_respond($status, ['error' => $code]);
 }

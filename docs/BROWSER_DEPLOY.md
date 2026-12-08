@@ -11,9 +11,11 @@
 > response bodies containing them, or session hashes. The broker, its protocol,
 > concurrency tests and security review do not yet exist.
 >
-> Schema 2 stores `bridge_tickets` with a SHA-256 ticket hash, the backing
+> Schema 3 stores `bridge_tickets` with a SHA-256 ticket hash, the backing
 > session hash and creation/expiry timestamps. Tickets last at most 30 seconds,
-> with at most four outstanding per session. A public POST issuance route uses
+> with at most four outstanding per session and at most one issuance per
+> second per account across sessions. This is not a cross-account rate limit,
+> a connection limit or ongoing session validation. A public POST issuance route uses
 > the account's existing Origin, CSRF and live-session checks; internal PHP
 > redemption consumes the ticket and checks session expiry and idle timeout
 > in the same write transaction. There is no public redemption endpoint.

@@ -20,7 +20,7 @@ credentials, connect to a grid or provide a network bridge.
 only the synthetic result. The Wasm and click handler were checked in Node;
 browser runtime validation remains pending.
 
-The private account database schema 2 adds hashed, session-linked, expiring
+The private account database schema 3 adds hashed, session-linked, expiring
 single-use bridge tickets. Issuance is disabled by default and checks the
 existing session, Origin and CSRF policies; an immediate SQLite transaction
 revalidates the session on both issue and internal redemption. No redemption
@@ -28,6 +28,10 @@ endpoint or broker exists. A future broker must own database access, revalidate
 live sessions after admission and use a permission-restricted private Unix
 socket; the bridge identity must not read the database. No deployment until
 the broker, complete protocol and security review are complete.
+An account-wide one-second issuance interval and a per-session outstanding
+limit are separate controls; expired rows are cleaned for that session only.
+They do not limit distributed attempts across multiple accounts or active
+connections.
 
 The explicitly opted-in browser limited terrain preview supplies its selected
 sky separately from the full demo lighting readiness check. It cannot enable

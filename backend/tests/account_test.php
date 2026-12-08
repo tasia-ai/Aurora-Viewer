@@ -232,7 +232,16 @@ try {
     $_SERVER['HTTP_X_TASIA_CSRF'] = 'synthetic-invalid';
     fails(fn () => tasia_account_require_csrf($live), 'csrf_invalid', 'invalid issuance CSRF is rejected');
     $_SERVER = $savedServer;
+    $clearTicketRate = static function () use ($db, $user): void {
+        $db->prepare('DELETE FROM bridge_ticket_rates WHERE user_id = ?')->execute([$user['id']]);
+    };
     $ticket = tasia_bridge_issue_ticket($db, $live);
+    $db->prepare('UPDATE bridge_ticket_rates SET next_issue_at = ? WHERE user_id = ?')->execute([PHP_INT_MAX, $user['id']]);
+    fails(fn () => tasia_bridge_issue_ticket($db, $live), 'bridge_ticket_rate', 'account issuance rate is bounded');
+    $rateSession = tasia_account_issue_session($db, $user['id']);
+    $rateLive = tasia_account_session($db, $rateSession['token']);
+    fails(fn () => tasia_bridge_issue_ticket($db, $rateLive), 'bridge_ticket_rate', 'another session cannot bypass account issuance rate');
+    tasia_account_destroy_session($db, $rateSession['token']);
     $ticketHash = tasia_account_token_hash($ticket['ticket']);
     $checkTicket = $db->prepare('SELECT ticket_hash, session_hash FROM bridge_tickets WHERE ticket_hash = ?');
     $checkTicket->execute([$ticketHash]);
@@ -243,30 +252,85 @@ try {
     $redeemed = tasia_bridge_redeem_ticket($db, $ticket['ticket']);
     ok(is_array($redeemed) && $redeemed['user_id'] === $user['id'], 'live ticket redeems');
     same(null, tasia_bridge_redeem_ticket($db, $ticket['ticket']), 'ticket cannot be replayed');
+    fails(fn () => tasia_bridge_issue_ticket($db, $live), 'bridge_ticket_rate', 'redeeming does not reset issuance rate');
+    $clearTicketRate();
     $rollbackTicket = tasia_bridge_issue_ticket($db, $live);
     $db->exec("CREATE TRIGGER test_ticket_delete_failure BEFORE DELETE ON bridge_tickets BEGIN SELECT RAISE(ABORT, 'test failure'); END");
     fails(fn () => tasia_bridge_redeem_ticket($db, $rollbackTicket['ticket']), 'account_storage_unavailable', 'failed redemption rolls back');
     $db->exec('DROP TRIGGER test_ticket_delete_failure');
     ok(is_array(tasia_bridge_redeem_ticket($db, $rollbackTicket['ticket'])), 'rolled-back ticket can redeem once');
+    $clearTicketRate();
     $expired = tasia_bridge_issue_ticket($db, $live);
     $db->prepare('UPDATE bridge_tickets SET expires_at = ? WHERE ticket_hash = ?')
         ->execute([time(), tasia_account_token_hash($expired['ticket'])]);
     same(null, tasia_bridge_redeem_ticket($db, $expired['ticket']), 'expired ticket cannot redeem');
     $revocableSession = tasia_account_issue_session($db, $user['id']);
     $revocableLive = tasia_account_session($db, $revocableSession['token']);
+    $clearTicketRate();
     $revocableTicket = tasia_bridge_issue_ticket($db, $revocableLive);
     tasia_account_destroy_session($db, $revocableSession['token']);
     same(null, tasia_bridge_redeem_ticket($db, $revocableTicket['ticket']), 'revoked backing session cannot redeem');
+    $clearTicketRate();
     $otherTicket = tasia_bridge_issue_ticket($db, $live);
     ok(is_array(tasia_bridge_redeem_ticket($db, $otherTicket['ticket'])), 'revoking another session does not revoke this ticket');
     fails(fn () => tasia_bridge_issue_ticket($db, $revocableLive), 'session_invalid', 'revoked session cannot issue');
     $limited = [];
     for ($i = 0; $i < TASIA_BRIDGE_TICKETS_PER_SESSION; $i++) {
+        $clearTicketRate();
         $limited[] = tasia_bridge_issue_ticket($db, $live);
     }
     fails(fn () => tasia_bridge_issue_ticket($db, $live), 'bridge_ticket_limit', 'outstanding tickets are bounded');
     foreach ($limited as $entry) {
         ok(is_array(tasia_bridge_redeem_ticket($db, $entry['ticket'])), 'bounded ticket redeems');
+    }
+    $clearTicketRate();
+    $contendedTicket = tasia_bridge_issue_ticket($db, $live);
+    $second = new PDO('sqlite:' . $dir . '/' . TASIA_ACCOUNT_DB_FILE, null, null, [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    ]);
+    $second->exec('PRAGMA busy_timeout=1');
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        fails(fn () => tasia_bridge_issue_ticket($second, $live), 'account_storage_unavailable', 'contended issuance fails closed');
+        fails(fn () => tasia_bridge_redeem_ticket($second, $contendedTicket['ticket']), 'account_storage_unavailable', 'contended redemption fails closed');
+    } finally {
+        $db->exec('ROLLBACK');
+    }
+    ok(is_array(tasia_bridge_redeem_ticket($db, $contendedTicket['ticket'])), 'contention did not consume ticket');
+    if (function_exists('proc_open')) {
+        $clearTicketRate();
+        $raceTicket = tasia_bridge_issue_ticket($db, $live);
+        $workers = [];
+        for ($i = 0; $i < 2; $i++) {
+            $pipes = [];
+            $process = proc_open([PHP_BINARY, __DIR__ . '/bridge_redemption_worker.php'],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            if (!is_resource($process)) {
+                throw new RuntimeException('cannot start redemption test worker');
+            }
+            fwrite($pipes[0], $raceTicket['ticket'] . "\n");
+            fflush($pipes[0]);
+            $workers[] = [$process, $pipes];
+        }
+        foreach ($workers as [$process, $pipes]) {
+            same("ready\n", fgets($pipes[1]), 'redemption worker ready');
+        }
+        foreach ($workers as [$process, $pipes]) {
+            fwrite($pipes[0], "go\n");
+            fclose($pipes[0]);
+        }
+        $results = [];
+        foreach ($workers as [$process, $pipes]) {
+            $results[] = trim((string) fgets($pipes[1]));
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            same(0, proc_close($process), 'redemption worker exits successfully');
+        }
+        sort($results);
+        same(['lost', 'won'], $results, 'concurrent redemption has exactly one winner');
+    } else {
+        fwrite(STDERR, "SKIP: proc_open unavailable; concurrent redemption not tested.\n");
     }
     same($user['id'], is_array($live) ? $live['user']['id'] : null, 'the session belongs to the account');
     same($session['csrf'], is_array($live) ? $live['csrf'] : null, 'the session keeps its CSRF token');
