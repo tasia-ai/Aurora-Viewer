@@ -10,9 +10,10 @@ use tokio::time::timeout;
 
 pub use super::login_attempt::BoundSession;
 
-const SESSION_LIFETIME: Duration = Duration::from_secs(30);
+pub(super) const SESSION_LIFETIME: Duration = Duration::from_secs(30);
 const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_HEARTBEATS: usize = 16;
+// This counts every post-admission frame, not only heartbeats.
+pub(super) const MAX_HEARTBEATS: usize = 16;
 #[cfg(not(test))]
 const REVALIDATE_INTERVAL: Duration = Duration::from_secs(1);
 #[cfg(test)]

@@ -28,11 +28,29 @@ pub struct Peer {
 pub(super) struct Writer(tokio::net::unix::OwnedWriteHalf);
 
 /// Aborting the reader on every exit prevents a detached socket or task.
-pub(super) struct ReaderTask(tokio::task::JoinHandle<()>);
+pub(super) struct ReaderTask {
+    task: tokio::task::JoinHandle<()>,
+    revoked: tokio::sync::watch::Sender<bool>,
+}
+
+struct ReaderExit(tokio::sync::watch::Sender<bool>);
+
+impl Drop for ReaderExit {
+    fn drop(&mut self) {
+        self.0.send_replace(true);
+    }
+}
+
+impl ReaderTask {
+    pub(super) fn revocation(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.revoked.subscribe()
+    }
+}
 
 impl Drop for ReaderTask {
     fn drop(&mut self) {
-        self.0.abort();
+        self.revoked.send_replace(true);
+        self.task.abort();
     }
 }
 
@@ -53,8 +71,14 @@ impl Writer {
 impl Peer {
     pub(super) fn split(self) -> (Writer, tokio::sync::mpsc::Receiver<io::Result<Vec<u8>>>, ReaderTask) {
         let (mut reader, writer) = self.stream.into_split();
-        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        // A bounded queue tolerates a control reply and its concurrent
+        // heartbeat. Never wait for capacity: EOF or a flooding peer must
+        // revoke the connection even when its owner is idle.
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let (revoked, _) = tokio::sync::watch::channel(false);
+        let exit = ReaderExit(revoked.clone());
         let task = tokio::spawn(async move {
+            let _exit = exit;
             loop {
                 let result = timeout(FRAME_TIMEOUT, async {
                     let mut prefix = [0u8; 2];
@@ -70,12 +94,12 @@ impl Peer {
                 .await
                 .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "frame timeout")));
                 let finished = result.is_err();
-                if tx.send(result).await.is_err() || finished {
+                if tx.try_send(result).is_err() || finished {
                     break;
                 }
             }
         });
-        (Writer(writer), rx, ReaderTask(task))
+        (Writer(writer), rx, ReaderTask { task, revoked })
     }
 
     /// Only a configured, dedicated non-root service UID may use this
@@ -175,6 +199,36 @@ mod tests {
         assert!(matches!(peer.receive().await, Err(e) if e.kind() == io::ErrorKind::TimedOut));
         let mut byte = [0];
         assert_eq!(client.read(&mut byte).await.expect("closed stream"), 0);
+    }
+
+    #[tokio::test]
+    async fn split_reader_signals_partial_frame_eof_and_drop() {
+        let (peer, mut client) = pair();
+        let (writer, mut frames, reader) = peer.split();
+        let mut revoked = reader.revocation();
+        client.write_all(&[0, 3, 1]).await.expect("partial frame");
+        client.shutdown().await.expect("close writer");
+        timeout(Duration::from_secs(3), revoked.changed())
+            .await
+            .expect("notice")
+            .expect("watch");
+        assert!(*revoked.borrow());
+        assert!(frames.recv().await.expect("failure").is_err());
+        drop(writer);
+        drop(reader);
+    }
+
+    #[tokio::test]
+    async fn split_reader_drop_notifies_even_without_a_peer_reply() {
+        let (peer, _client) = pair();
+        let (_writer, _frames, reader) = peer.split();
+        let mut revoked = reader.revocation();
+        drop(reader);
+        timeout(Duration::from_secs(1), revoked.changed())
+            .await
+            .expect("notice")
+            .expect("watch");
+        assert!(*revoked.borrow());
     }
 
     #[tokio::test]

@@ -5,7 +5,11 @@
 //! non-root broker UID must be dedicated: peer credentials identify the socket
 //! peer at connection time, not an executable or a later descriptor recipient.
 
-use std::{io, path::Path, time::Duration};
+use std::{
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
 use tokio::{net::UnixStream, time::timeout};
 
 use super::broker_transport::{Peer, ReaderTask, Writer};
@@ -20,6 +24,8 @@ pub struct Client {
     frames: tokio::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
     _reader: ReaderTask,
     attempt: Option<Attempt>,
+    sent: usize,
+    started: Instant,
 }
 
 #[cfg(test)]
@@ -78,6 +84,151 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(dir2);
     }
+
+    #[tokio::test]
+    async fn idle_broker_loss_notifies_without_an_operation() {
+        let (worker, db, dir) = broker_database::tests::fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let socket = dir.join("idle.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            broker_session::run(Peer::authenticate(stream, uid).unwrap(), Authority(Some(session))).await
+        });
+        let client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
+        let mut revoked = client.revocation();
+        assert!(!*revoked.borrow());
+        server.abort();
+        timeout(Duration::from_secs(3), revoked.changed()).await.unwrap().unwrap();
+        assert!(*revoked.borrow());
+        assert!(client.heartbeat().await.is_err());
+        drop((worker, db));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn broker_loss_during_pending_control_notifies_and_fails() {
+        let (worker, db, dir) = broker_database::tests::fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let socket = dir.join("pending.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            broker_session::run(Peer::authenticate(stream, uid).unwrap(), Authority(Some(session))).await
+        });
+        let client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
+        let mut revoked = client.revocation();
+        let release = broker_database::tests::stall(&worker);
+        let pending = tokio::spawn(client.create("http://example.invalid/login"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        server.abort();
+        timeout(Duration::from_secs(3), revoked.changed()).await.unwrap().unwrap();
+        assert!(*revoked.borrow());
+        assert!(timeout(Duration::from_secs(3), pending).await.unwrap().unwrap().is_err());
+        let _ = release.send(());
+        drop((worker, db));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn cancelling_pending_client_operation_signals_loss() {
+        let (worker, db, dir) = broker_database::tests::fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let socket = dir.join("cancel-pending.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            broker_session::run(Peer::authenticate(stream, uid).unwrap(), Authority(Some(session))).await
+        });
+        let client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
+        let mut revoked = client.revocation();
+        let release = broker_database::tests::stall(&worker);
+        let pending = tokio::spawn(client.create("http://example.invalid/login"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        pending.abort();
+        timeout(Duration::from_secs(3), revoked.changed()).await.unwrap().unwrap();
+        assert!(*revoked.borrow());
+        let _ = release.send(());
+        assert!(timeout(Duration::from_secs(3), server).await.unwrap().unwrap().is_err());
+        drop((worker, db));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn real_broker_control_and_heartbeats_share_a_finite_budget() {
+        let (worker, db, dir) = broker_database::tests::fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let socket = dir.join("budget.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            broker_session::run(Peer::authenticate(stream, uid).unwrap(), Authority(Some(session))).await
+        });
+        let mut client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
+        let mut revoked = client.revocation();
+        for _ in 0..7 {
+            client = client.create("http://example.invalid/login").await.unwrap().cancel().await.unwrap();
+        }
+        client = client.heartbeat().await.unwrap();
+        assert!(client.heartbeat().await.is_err());
+        timeout(Duration::from_secs(3), revoked.changed()).await.unwrap().unwrap();
+        assert!(*revoked.borrow());
+        assert!(timeout(Duration::from_secs(3), server).await.unwrap().unwrap().is_err());
+        drop((worker, db));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn control_reply_can_precede_an_outstanding_heartbeat_reply() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (_, db, dir) = broker_database::tests::fixture();
+        let socket = dir.join("ordering.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            async fn read(stream: &mut UnixStream) -> Vec<u8> {
+                let mut len = [0; 2];
+                stream.read_exact(&mut len).await.unwrap();
+                let mut frame = vec![0; usize::from(u16::from_be_bytes(len))];
+                stream.read_exact(&mut frame).await.unwrap();
+                frame
+            }
+            async fn send(stream: &mut UnixStream, frame: &[u8]) {
+                stream.write_all(&(frame.len() as u16).to_be_bytes()).await.unwrap();
+                stream.write_all(frame).await.unwrap();
+            }
+            assert_eq!(read(&mut stream).await[0], 1);
+            send(&mut stream, &[1]).await;
+            assert_eq!(read(&mut stream).await[0], 3);
+            assert_eq!(read(&mut stream).await, [2]);
+            let mut warning = vec![3];
+            warning.extend_from_slice(&[7; 16]);
+            warning.push(1);
+            warning.extend_from_slice(b"http://example.invalid/login");
+            send(&mut stream, &warning).await;
+            send(&mut stream, &[2]).await;
+            // Keep the socket open until the client has consumed both replies.
+            let mut byte = [0; 1];
+            let _ = stream.read(&mut byte).await;
+        });
+        let client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
+        let client = client.create("http://example.invalid/login").await.unwrap();
+        assert_eq!(client.warning(), Some("http://example.invalid/login"));
+        drop(client);
+        timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 struct Attempt {
@@ -94,6 +245,7 @@ impl Client {
     /// Connect only to a trusted operator-provisioned private socket. A ticket
     /// is redeemed once, on this connection, and is never retained or logged.
     pub async fn connect(path: &Path, broker_uid: u32, ticket: &[u8]) -> io::Result<Self> {
+        let started = Instant::now();
         if broker_uid == 0 || ticket.len() != 43 || !ticket.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-') {
             return Err(rejected());
         }
@@ -110,7 +262,17 @@ impl Client {
             frames,
             _reader: reader,
             attempt: None,
+            sent: 0,
+            started,
         })
+    }
+
+    /// False while the reader is operational; true after EOF, invalid or
+    /// incomplete framing, timeout, overflow, or client drop. This is a loss
+    /// notification, not proof that external work has stopped or rolled back.
+    /// A receiver conveys no socket or session authority.
+    pub fn revocation(&self) -> tokio::sync::watch::Receiver<bool> {
+        self._reader.revocation()
     }
 
     /// Request a warning. The returned text is untrusted broker data, not a
@@ -136,7 +298,11 @@ impl Client {
     }
 
     pub fn warning(&self) -> Option<&str> {
-        self.attempt.as_ref().map(|a| a.warning.as_str())
+        if *self.revocation().borrow() {
+            None
+        } else {
+            self.attempt.as_ref().map(|a| a.warning.as_str())
+        }
     }
 
     /// Sends an assertion only. Until authenticated UI is integrated, a
@@ -167,8 +333,11 @@ impl Client {
         Ok(self)
     }
 
-    /// Call at least once per second while idle. Missing the broker's deadline
-    /// closes the connection; a disconnected client is never reusable.
+    /// Call at least once per second while idle. Every heartbeat and control
+    /// frame consumes the same finite broker budget. We reserve the last frame
+    /// rather than returning an apparently usable client as the broker closes
+    /// it. Reauthentication requires a new ticket and client; an attempt or
+    /// confirmation is never carried to that new connection.
     pub async fn heartbeat(mut self) -> io::Result<Self> {
         if self.exchange(&[2], 2).await? != [2] {
             return Err(rejected());
@@ -177,7 +346,7 @@ impl Client {
     }
 
     async fn exchange(&mut self, frame: &[u8], expected: u8) -> io::Result<Vec<u8>> {
-        self.writer.send(frame).await?;
+        self.send(frame).await?;
         let mut outstanding = 0usize;
         let mut response = None;
         let mut interval = tokio::time::interval(HEARTBEAT);
@@ -187,6 +356,9 @@ impl Client {
                 tokio::select! {
                     reply = self.frames.recv() => {
                         let reply = reply.ok_or_else(rejected)??;
+                        if *self.revocation().borrow() {
+                            return Err(rejected());
+                        }
                         if reply == [2] && expected != 2 && outstanding > 0 {
                             outstanding -= 1;
                             if let Some(response) = response.take() {
@@ -202,7 +374,7 @@ impl Client {
                         }
                     }
                     _ = interval.tick(), if expected != 2 && outstanding == 0 => {
-                        self.writer.send(&[2]).await?;
+                        self.send(&[2]).await?;
                         outstanding += 1;
                     }
                 }
@@ -210,5 +382,16 @@ impl Client {
         })
         .await
         .map_err(|_| rejected())?
+    }
+
+    async fn send(&mut self, frame: &[u8]) -> io::Result<()> {
+        if *self.revocation().borrow()
+            || self.started.elapsed() >= super::broker_session::SESSION_LIFETIME
+            || self.sent >= super::broker_session::MAX_HEARTBEATS - 1
+        {
+            return Err(rejected());
+        }
+        self.sent += 1;
+        self.writer.send(frame).await
     }
 }

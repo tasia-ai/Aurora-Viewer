@@ -1,6 +1,10 @@
 # Aurora Viewer — task tracking
 - 🔧 Private Linux broker control client: connection-owned control with bounded
-  frames, UID checking, single attempt, heartbeat and untrusted confirmations.
+  frames, UID checking, single attempt, heartbeat, idle connection-loss watch,
+  shared finite frame budget and untrusted confirmations. New connections never
+  retain earlier attempts or confirmation. The wire protocol has no version
+  handshake; production integration remains blocked on a mandatory negotiated
+  version with no downgrade and authenticated UI.
   Offline Linux broker tests require a dedicated non-root user; authenticated UI
   and deployment are not implemented.
 - 🔧 Private broker login control (offline integration): add connection-scoped create, cancel and explicit HTTP warning confirmation messages; a bounded liveness worker and control future are polled concurrently, with stalled database checks failing closed. The human reports 39 tests passed on Debian 13 as non-root with the checksum-verified standalone draft-v2 bundle and locked workspace dependency versions; independent review found a deadlock its synthetic liveness observer missed. The human reports the checksum-verified revised v3 bundle passed 40 locked standalone tests on Debian 13 as non-root, including real serialized database liveness; independent re-review accepted the deadlock fix and disconnected groundwork. Direct listener-shutdown and message-ordering tests, authenticated UI consent, in-flight revocation and egress enforcement remain pending. No outbound network authority, public WebSocket or authenticated user-action path is provided.
