@@ -48,4 +48,19 @@ return [
     //     'data_dir' => '/absolute/private/path/weather-data',
     //     'admin_ips' => ['203.0.113.10'],
     // ],
+    // Tasia accounts for the browser viewer (/viewerauth/): the Tasia login
+    // that comes before the viewer's grid login. Needs PHP's pdo_sqlite. The
+    // SQLite database and its WAL files must sit outside the web root; the
+    // service refuses a data_dir under the document root. Never put a
+    // credential in this section: the accounts are the database's own.
+    // 'account' => [
+    //     'data_dir' => '/absolute/private/path/account-data',
+    //     'allow_registration' => true,
+    //     'allowed_origins' => ['https://viewer.tasiaviewer.work'],
+    //     'viewer_url' => 'https://viewer.tasiaviewer.work/',
+    //     'cookie_name' => 'tasia_account',
+    //     'cookie_secure' => true,
+    //     'cookie_samesite' => 'Lax',
+    //     'cookie_path' => '/',
+    // ],
 ];

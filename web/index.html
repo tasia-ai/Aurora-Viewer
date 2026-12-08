@@ -3,22 +3,48 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="tasia-viewerauth" content="/viewerauth/">
   <title>Tasia Viewer browser startup</title>
   <link rel="stylesheet" href="probe.css">
 </head>
 <body>
   <main>
-    <h1>Tasia Viewer browser startup</h1>
-    <p>The viewer renderer starts locally. Scene submission and grid connections are not available yet.</p>
-    <canvas id="viewer-canvas" width="960" height="540"></canvas>
-    <p id="renderer-status" role="status">Loading renderer…</p>
-    <form id="calculator">
-      <label for="expression">Expression</label>
-      <input id="expression" value="2*3+1" maxlength="4096" autocomplete="off">
-      <button type="submit" disabled>Calculate</button>
-    </form>
-    <p id="status" role="status">Loading calculator…</p>
+    <section id="account-gate" class="account" aria-labelledby="account-title">
+      <div class="brand" aria-hidden="true"><span class="mark">T</span><span class="word">TASIA</span></div>
+      <h1 id="account-title">Sign in to Tasia</h1>
+      <p class="lead">Your Tasia account is separate from your grid account. Sign in here first; the grid login comes next.</p>
+      <p id="account-status" role="status">Checking your Tasia account…</p>
+      <p class="actions">
+        <a id="account-signin" class="primary" href="viewerauth/">Sign in or create an account</a>
+        <a class="ghost" data-account-manage href="viewerauth/">Your Tasia account</a>
+      </p>
+      <p class="note">This page is a browser preview. The offline plaza is the only scene until the transport bridge and grid login are connected.</p>
+    </section>
+
+    <section id="viewer-app" class="viewer" hidden>
+      <header class="account-bar">
+        <span class="who" id="account-name"></span>
+        <span class="who-note">Tasia account</span>
+        <span class="sep" aria-hidden="true"></span>
+        <span class="grids" id="account-grids">No saved grids yet.</span>
+        <a class="link" data-account-manage href="viewerauth/">Manage</a>
+        <button id="account-signout" class="ghost small" type="button">Sign out</button>
+        <span id="account-error" class="error" role="alert" hidden></span>
+      </header>
+
+      <h1>Tasia Viewer browser startup</h1>
+      <p>The viewer renderer starts locally. Scene submission and grid connections are not available yet.</p>
+      <canvas id="viewer-canvas" width="960" height="540"></canvas>
+      <p id="renderer-status" role="status">Loading renderer…</p>
+      <form id="calculator">
+        <label for="expression">Expression</label>
+        <input id="expression" value="2*3+1" maxlength="4096" autocomplete="off">
+        <button type="submit" disabled>Calculate</button>
+      </form>
+      <p id="status" role="status">Loading calculator…</p>
+    </section>
   </main>
-  <script type="module" src="viewer.mjs"></script>
+  <script type="module" src="account.mjs"></script>
 </body>
 </html>

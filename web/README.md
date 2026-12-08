@@ -8,6 +8,31 @@ viewer UI and grid connections are not connected. Build `aurora-browser` for
 on the resulting `aurora_browser.wasm` and serve `web` over HTTP. This path
 has not yet been built or run.
 
+## Tasia account gate
+
+The browser flow is: Tasia login, then the user's data, then the viewer's grid
+login, then the world. `index.html` starts with `account.mjs`, which asks the
+account service (`/viewerauth/session.php`) whether this browser is signed in.
+The renderer is only started after a live session, so the offline preview is
+never shown as if it were a grid session.
+
+- The service base defaults to `/viewerauth/` on the page's own origin. Change
+  it with `<meta name="tasia-viewerauth" content="https://api.tasiaviewer.work/viewerauth/">`
+  or a `?viewerauth=` query parameter; the value must be an absolute HTTP(S)
+  URL or an absolute path.
+- "Sign in" opens the account page with `?return=<this page>`. The account page
+  only redirects to a return URL on its own origin or in `allowed_origins`
+  (`backend/private/config.php`); anyone else falls back to `viewer_url`.
+- A cross-origin service needs `allowed_origins`, a cookie on the shared domain
+  (`cookie_domain`), and a `SameSite`/`Secure` choice that the deployment's
+  HTTPS allows. Until then, host the viewer on the account service's origin.
+- The grid login and the transport bridge are not connected. The preview says
+  so, and the account summary only lists the grids saved in the user's data.
+
+`account.test.mjs` checks the pure helpers in `account-lib.mjs` with Node;
+`account.mjs` is the DOM wiring. No credentialed request, grid connection or
+real account is needed to run the test.
+
 The separate `probe.mjs` is an offline platform experiment, not a browser build of Tasia Viewer.
 It draws a marker with Canvas 2D and forwards normalized viewport, pointer and
 keyboard events through a small adapter. It does not load desktop scenes, assets,

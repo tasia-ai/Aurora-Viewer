@@ -95,3 +95,58 @@ This service is a task-specific exception to the repository's shared-weather
 rule, authorised by the repository owner on 2026-11-30. It writes only to our
 own backend files: nothing is sent to a grid, hidden in an asset or seen by
 other viewers.
+
+## Tasia accounts (browser viewer)
+
+`/viewerauth/` is the Tasia account service of the browser viewer. The browser
+flow is: **Tasia login** (this service), then the **user's data** (profile,
+settings, saved grids), then the **viewer's grid login** (handled by the
+bridge), then the world. A Tasia account is separate from the grid account: the
+grid password is entered in the viewer and never reaches Tasia.
+
+Routes (PHP 8.0+, `pdo_sqlite`):
+
+| Route | Method | Purpose |
+|---|---|---|
+| `/viewerauth/` | GET | Account page: sign in, create account, saved grids |
+| `/viewerauth/register.php` | POST | Create a Tasia account and sign in |
+| `/viewerauth/login.php` | POST | Sign in |
+| `/viewerauth/logout.php` | POST | Destroy the session and clear the cookie |
+| `/viewerauth/session.php` | GET | Who is signed in, CSRF token and the user's data |
+| `/viewerauth/profile.php` | POST | Save `display_name`, `profile`, `settings` or `grids` |
+| `/viewerauth/password.php` | POST | Change the password and end every other session |
+
+The handlers are in `backend/public/viewerauth/`, the shared code in
+`backend/private/account/auth.php` (values, accounts, sessions, users data,
+HTTP) and `backend/private/account/store.php` (SQLite schema and connection).
+Point the PHP document root at `backend/public`; `backend/private` stays outside
+the web root.
+
+Security contract:
+
+- passwords are stored only as `password_hash()` output; no submitted password
+  is logged, returned or written anywhere;
+- session tokens are 32 random bytes; only their SHA-256 is stored, and the
+  cookie is `HttpOnly` (`Secure` on HTTPS, `SameSite=Lax` by default);
+- state-changing requests need a same-origin (or `allowed_origins`) `Origin`
+  and the per-session `X-Tasia-CSRF` header;
+- failed logins are rate-limited per account name and client address; an
+  unknown name still costs a password hash so it cannot be told apart by
+  timing;
+- an account name is 3–32 characters of `a-z0-9._-`, starting with a letter or
+  digit; a password is 8–256 characters (length only, no composition puzzle);
+- `profile` and `settings` are opaque JSON objects, `grids` is a list of
+  `{name, uri}` with `http`/`https` URIs. Unknown fields are refused.
+
+The private configuration (`backend/private/config.php`) may add an `account`
+section; see `config.example.php`. The SQLite database, its WAL and its shared
+memory files live in `data_dir`, which must be an absolute path outside the web
+root (the service refuses one under the document root) and defaults to
+`backend/private/account-data`. The service answers `503` when `pdo_sqlite`
+is missing or the data directory is unavailable, instead of falling back to an
+unlocked file.
+
+Tests: `powershell backend/tests/run.ps1` runs the pure PHP tests, including
+`backend/tests/account_test.php` (it creates a throwaway database in the
+temporary directory and removes it). The account test skips with a note when
+`pdo_sqlite` is not installed.
