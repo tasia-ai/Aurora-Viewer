@@ -21,7 +21,7 @@ the control future. The revised loop polls its bounded liveness worker and
 control concurrently. The human reports that the checksum-verified revised v3
 bundle (SHA-256
 `b500d9de2c606b5162ebc78990cd59c0b2290e4a866fa1fc7e765b00b25c1d7e`)
-passed 40 locked standalone tests on Debian 13 as a non-root user; independent
+for `7b4db130e` passed 40 locked standalone tests on Debian 13 as a non-root user; independent
 re-review accepted the disconnected groundwork and the deadlock fix.
 Direct listener-shutdown and message-ordering coverage remains pending, as do
 authenticated UI consent, in-flight revocation and egress enforcement. No

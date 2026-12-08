@@ -5,7 +5,8 @@
   dependencies resolved without the workspace lockfile. Independent review
   found no blocker for disconnected groundwork. At that commit, attempt
   exclusive borrowing conflicted with heartbeat handling; subsequent work allows
-  concurrent liveness checks. No real control path exists.
+  concurrent liveness checks. The later private control protocol remains
+  disconnected from authenticated UI and outbound transport.
 - 🔧 Broker concurrent liveness groundwork (`702fa4241`): the human reports 34
   tests passed on Debian 13 as non-root using a checksum-verified standalone
   bundle and the workspace lockfile. Independent re-review accepted the
