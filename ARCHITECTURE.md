@@ -11,6 +11,9 @@ descriptor passing. These deployment preconditions are not verified here; no
 service manager integration or deployment is provided. A cancelled request
 can still consume a ticket in a stalled database worker, but cannot admit a
 session. Do not start a replacement worker while the old one may be stalled.
+The human reports that the checksum-verified standalone bundle for listener
+commit `ae1c6f15e` passed 23 tests with no failures on Debian 13 as a non-root
+user. This does not validate deployment permissions or replace security review.
 
 `aurora-net::browser_bridge` contains isolated packet framing primitives and an
 in-memory synthetic fixture connector. Fixture authority, peer identity, limits
@@ -35,8 +38,8 @@ browser runtime validation remains pending.
 The private account database schema 3 adds hashed, session-linked, expiring
 single-use bridge tickets. Issuance is disabled by default and checks the
 existing session, Origin and CSRF policies; an immediate SQLite transaction
-revalidates the session on both issue and internal redemption. No redemption
-endpoint or broker exists. A future broker must own database access, revalidate
+revalidates the session on both issue and internal redemption. No public
+redemption endpoint or deployed broker exists. A broker must own database access, revalidate
 live sessions after admission and use a permission-restricted private Unix
 socket; the bridge identity must not read the database. No deployment until
 the broker, complete protocol and security review are complete.
@@ -57,7 +60,7 @@ connections.
 The disconnected Linux broker session loop admits only through an injected
 authority, revalidates before admission and each heartbeat, and closes on
 silence, errors, revocation or its finite lifetime and heartbeat count. It
-has a deny-all authority and a bounded database-worker adapter but no listener;
+has a deny-all authority and a bounded database-worker adapter;
 the real bridge must close its own active connection on broker loss and enforce
 socket and concurrency policy. Authority implementations must not block the runtime or
 detach side effects. Cancellation cannot guarantee a database rollback; a late
@@ -66,8 +69,7 @@ The adapter caps pending work and session handles and revalidates idle sessions.
 It must run in the account security boundary, never in the bridge process. A
 stalled SQLite call can strand its one thread; do not restart it in a loop.
 The standalone Linux integration suite passed with synthetic data; independent
-review and deployment validation remain pending. There is no hard cancellation
-or listener.
+review and deployment validation remain pending. There is no hard cancellation.
 The direct-child worker supervisor prototype is compiled for tests only and is
 disabled in normal builds: descendants can escape, and failed cleanup can hang.
 Containment, bounded failure reporting, cancellation-safe transaction handling

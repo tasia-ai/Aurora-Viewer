@@ -8,16 +8,21 @@
 > directory, WAL or backups. The broker must authenticate the local peer,
 > redeem once in an immediate transaction, and revalidate the backing session
 > throughout any admission lifetime. Never log ticket values, request or
-> response bodies containing them, or session hashes. The broker, its protocol,
-> concurrency tests and security review do not yet exist.
+> response bodies containing them, or session hashes. The components are not
+> a deployed service; deployment validation and independent security review
+> remain outstanding.
 > A disconnected Linux stream helper checks the connection-time kernel peer UID
 > and bounded frames. This does not authenticate an executable or the current
 > writer after descriptor passing; the bridge needs a dedicated non-root UID
 > that no unrelated workload can use. The helper creates no listener and does
 > not provide any of the missing broker duties.
-> A separate connection-bound loop has a deny-all default and an injected
-> authority interface, but no real redemption adapter or bridge integration.
+> A separate connection-bound loop has a deny-all default and a bounded SQLite
+> worker adapter and preopened-listener helper, but no bridge integration.
 > It does not establish that an active bridge disconnects on revocation.
+> The human reports that the checksum-verified standalone bundle for listener
+> commit `ae1c6f15e` passed 23 tests without failure on Debian 13 as a non-root
+> user. Socket provisioning, directory and database permissions, service
+> integration and independent security review remain unvalidated.
 > The direct-child worker supervisor prototype is disabled in normal builds:
 > descendants can escape and cleanup can hang. A replacement needs containment,
 > bounded failure reporting, trusted executable/script permissions and a
