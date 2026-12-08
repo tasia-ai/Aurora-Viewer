@@ -602,6 +602,27 @@ fn parse_success(v: Llsd) -> Result<LoginResponse, LoginError> {
     })
 }
 
+/// Parse a bounded in-memory fixture through the ordinary XML-RPC and login
+/// parsers, but never return session identifiers, capabilities or a usable
+/// login response to the browser bridge.
+pub(crate) fn inspect_synthetic_login(bytes: &[u8], peer: std::net::SocketAddr) -> Result<bool, ()> {
+    let value = xmlrpc::parse_response(bytes).map_err(|_| ())?;
+    match value["login"].to_string_value().as_str() {
+        "true" => {
+            let response = parse_success(value).map_err(|_| ())?;
+            if std::net::SocketAddr::from((response.sim_ip, response.sim_port)) != peer {
+                return Err(());
+            }
+            Ok(true)
+        }
+        "false" => {
+            let _ = refusal(&value);
+            Ok(false)
+        }
+        _ => Err(()),
+    }
+}
+
 /// Perform the login exchange, following "indeterminate" redirects where
 /// `next_server` allows. `http` follows its HTTP redirects with
 /// `redirect_policy`.

@@ -38,6 +38,14 @@ pub enum Error {
     Limit,
     NoFixture,
     Redirect,
+    InvalidLoginResponse,
+}
+
+/// Inspection result only: never a usable session or a viewer login event.
+#[derive(Debug, Eq, PartialEq)]
+pub enum SyntheticLogin {
+    ParsedSuccess,
+    Refused,
 }
 
 /// The pinned peer is a simulated identity, not permission to open a socket.
@@ -88,6 +96,20 @@ impl<C, A: FixtureAuthority<C>> Connector<C, A> {
             self.closed = true;
         }
         result
+    }
+
+    /// Exercise the native XML-RPC/login parser using only a configured
+    /// in-memory fixture. No session or server-provided URL is exposed.
+    pub fn inspect_login(&mut self, peer: SocketAddr, body: &[u8], now: Instant) -> Result<SyntheticLogin, Error> {
+        let response = self.request(peer, Kind::Login, body, now)?;
+        match crate::login::inspect_synthetic_login(response, self.peer) {
+            Ok(true) => Ok(SyntheticLogin::ParsedSuccess),
+            Ok(false) => Ok(SyntheticLogin::Refused),
+            Err(()) => {
+                self.closed = true;
+                Err(Error::InvalidLoginResponse)
+            }
+        }
     }
 
     fn check(&mut self, peer: SocketAddr, kind: Kind, body: &[u8], now: Instant) -> Result<&'static [u8], Error> {
@@ -305,5 +327,64 @@ mod tests {
         }
         let mut c = Connector::new(1, Authority(live), peer, MAXIMUM, now).unwrap();
         assert_eq!(c.request(peer, Kind::Login, &[0; MAX_BODY], now).unwrap().len(), MAX_RESPONSE);
+    }
+
+    #[test]
+    fn synthetic_login_uses_real_xmlrpc_and_login_parsing_without_returning_a_session() {
+        static LOGIN_FIXTURES: &[Fixture] = &[
+            Fixture {
+                kind: Kind::Login,
+                request: b"success",
+                status: 200,
+                response: b"<methodResponse><params><param><value><struct>\
+                    <member><name>login</name><value><string>true</string></value></member>\
+                    <member><name>agent_id</name><value><string>00000000-0000-0000-0000-000000000001</string></value></member>\
+                    <member><name>sim_ip</name><value><string>127.0.0.1</string></value></member>\
+                    <member><name>sim_port</name><value><int>1234</int></value></member>\
+                    <member><name>seed_capability</name><value><string>https://invalid.example/never-fetched</string></value></member>\
+                    </struct></value></param></params></methodResponse>",
+            },
+            Fixture {
+                kind: Kind::Login,
+                request: b"refused",
+                status: 200,
+                response: b"<methodResponse><params><param><value><struct>\
+                    <member><name>login</name><value><string>false</string></value></member>\
+                    <member><name>reason</name><value><string>presence</string></value></member>\
+                    </struct></value></param></params></methodResponse>",
+            },
+            Fixture {
+                kind: Kind::Login,
+                request: b"redirect",
+                status: 200,
+                response: b"<methodResponse><params><param><value><struct>\
+                    <member><name>login</name><value><string>indeterminate</string></value></member>\
+                    <member><name>next_url</name><value><string>https://invalid.example/never-followed</string></value></member>\
+                    </struct></value></param></params></methodResponse>",
+            },
+            Fixture {
+                kind: Kind::Login,
+                request: b"malformed",
+                status: 200,
+                response: b"not xml",
+            },
+        ];
+        let now = Instant::now();
+        let peer = "127.0.0.1:1234".parse().unwrap();
+        let live = Arc::new(AtomicBool::new(true));
+        let make = |peer| Connector::new(1, Authority(Arc::clone(&live)), peer, LOGIN_FIXTURES, now).unwrap();
+        let mut c = make(peer);
+        assert_eq!(c.inspect_login(peer, b"success", now), Ok(SyntheticLogin::ParsedSuccess));
+        assert_eq!(c.inspect_login(peer, b"refused", now), Ok(SyntheticLogin::Refused));
+        assert_eq!(c.inspect_login(peer, b"redirect", now), Err(Error::InvalidLoginResponse));
+        assert_eq!(c.inspect_login(peer, b"success", now), Err(Error::Denied));
+        assert_eq!(make(peer).inspect_login(peer, b"malformed", now), Err(Error::InvalidLoginResponse));
+        let wrong_peer = "127.0.0.1:1235".parse().unwrap();
+        assert_eq!(
+            make(wrong_peer).inspect_login(wrong_peer, b"success", now),
+            Err(Error::InvalidLoginResponse)
+        );
+        live.store(false, Ordering::Relaxed);
+        assert_eq!(make(peer).inspect_login(peer, b"success", now), Err(Error::Denied));
     }
 }
