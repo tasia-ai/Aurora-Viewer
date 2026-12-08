@@ -7,6 +7,23 @@ use crate::portable_post::{self, PortablePost, PortablePostTargets};
 
 const OFFLINE_REVERSE_DEPTH_CLEAR: f32 = 0.0;
 
+// Three native cascade tiles occupy a 2x2 atlas; the fourth tile is unused
+// until a real projector producer exists.
+struct OfflineShadow {
+    _texture: wgpu::Texture,
+    _view: wgpu::TextureView,
+    _matrices: [glam::Mat4; 3],
+    _splits: [f32; 3],
+}
+
+fn shadow_atlas_side(cascade: u32, limit: u32) -> Result<u32, String> {
+    let side = cascade.checked_mul(2).ok_or("shadow atlas size overflow")?;
+    if cascade == 0 || side > limit {
+        return Err("shadow atlas exceeds device limits".into());
+    }
+    Ok(side)
+}
+
 /// Bounded diagnostic categories; driver messages never leave the renderer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagnosticMapError {
@@ -79,6 +96,7 @@ pub struct PortableRenderer<'window> {
     camera_ready: bool,
     ao_projection: Option<glam::Mat4>,
     offline_ao: Option<OfflineAo>,
+    offline_shadow: Option<OfflineShadow>,
     offline_terrain_pipeline: Option<crate::portable_opaque::OfflineTerrain>,
     demo_lighting: Option<crate::portable_demo_lighting::DemoLighting>,
     // The producer retains the initial journal until a consumer is ready.
@@ -206,6 +224,7 @@ impl<'window> PortableRenderer<'window> {
             camera_ready: false,
             ao_projection: None,
             offline_ao: None,
+            offline_shadow: None,
             offline_terrain_pipeline: None,
             demo_lighting: None,
             #[cfg(target_arch = "wasm32")]
@@ -291,6 +310,7 @@ impl<'window> PortableRenderer<'window> {
         &mut self, view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3, sun: glam::Vec3,
     ) -> Result<(), String> {
         self.offline_ao = None;
+        self.offline_shadow = None;
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("camera upload requires the offline opaque renderer".into());
         };
@@ -481,6 +501,7 @@ impl<'window> PortableRenderer<'window> {
     /// retain the old resources; a failed configuration disables all targets.
     pub async fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         self.offline_ao = None;
+        self.offline_shadow = None;
         let targets = self.post.targets(&self.device, width, height, &self.sampler, &self.uniform).await?;
         let mut config = self.config.clone();
         config.width = width;
@@ -520,6 +541,46 @@ impl<'window> PortableRenderer<'window> {
             return Err("shadow transforms require the offline renderer");
         }
         Ok(lighting.shadow_transforms(camera))
+    }
+
+    /// Allocate the native-layout depth atlas on this renderer's device.
+    /// Allocation alone does not render casters or enable shadow sampling.
+    pub async fn allocate_offline_shadow(
+        &mut self,
+        camera: crate::shadow_transforms::ShadowCamera,
+    ) -> Result<(), String> {
+        self.offline_shadow = None;
+        if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
+            return Err("shadow atlas requires the offline renderer".into());
+        }
+        if self.targets.is_none() || (camera.width, camera.height) != (self.config.width, self.config.height) {
+            return Err("shadow camera viewport mismatch".into());
+        }
+        let side = shadow_atlas_side(camera.shadow_size, self.device.limits().max_texture_dimension_2d)?;
+        let (matrices, splits) = crate::shadow_transforms::cascade_matrices(camera);
+        if !matrices.iter().all(|m| m.is_finite()) || !splits.iter().all(|s| s.is_finite()) {
+            return Err("invalid shadow transforms".into());
+        }
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offline shadow atlas"),
+            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if invalid.is_some() || out_of_memory.is_some() {
+            return Err("shadow atlas allocation failed".into());
+        }
+        self.offline_shadow = Some(OfflineShadow { _texture: texture, _view: view, _matrices: matrices, _splits: splits });
+        Ok(())
     }
 
     /// Retain the supplied environment without enabling the incomplete terrain pass.
@@ -1159,6 +1220,13 @@ async fn configure(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shadow_atlas_enforces_full_native_tile_dimensions() {
+        assert_eq!(super::shadow_atlas_side(2048, 4096), Ok(4096));
+        assert!(super::shadow_atlas_side(2048, 4095).is_err());
+        assert!(super::shadow_atlas_side(0, 4096).is_err());
+        assert!(super::shadow_atlas_side(u32::MAX, u32::MAX).is_err());
+    }
     #[test]
     fn terrain_preview_fails_closed_before_surface_acquisition() {
         assert_eq!(
