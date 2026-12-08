@@ -1,4 +1,8 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser broker login authorization: a redeemed account binding owns its
+  session slot and transient, bounded, one-shot attempts; HTTP requires an
+  attempt-specific warning and explicit consent. This is disconnected from
+  outbound transport; request-lifetime revocation and egress controls remain.
 - 🔧 Browser login authorization prerequisite: a test-only grant model checks
   deadlines and bounded canonical URIs. Its unsealed synthetic session trait
   does not establish authority or session-generation and attempt binding.

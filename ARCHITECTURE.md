@@ -1,5 +1,13 @@
 # Aurora Viewer architecture
 
+The disconnected broker's `login_attempt` owns a redeemed database binding and
+its bounded session slot. Its exclusively borrowed attempts have unique
+per-session sequence numbers, deadlines and exact canonical destinations.
+HTTP consent belongs to one warned attempt and is discarded on use or drop;
+each decision checks the database session again. This is not a network permit:
+revocation must remain coupled to the entire future operation, and no outbound
+transport or public listener is enabled by it.
+
 The disconnected browser bridge's test-only `login_grant.rs` models a
 short-lived, consumed-on-use grant and bounded canonical URI checks. Its
 synthetic session trait cannot establish trust or bind confirmation to a real

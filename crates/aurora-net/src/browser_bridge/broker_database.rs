@@ -99,7 +99,14 @@ impl DatabaseWorker {
 }
 
 impl SessionAuthority {
-    async fn redeem_inner(&mut self, ticket: &[u8]) -> Option<Arc<Binding>> {
+    /// Redeem into an exclusively owned account-bound authorization context.
+    /// Dropping it releases its session slot and all pending attempts.
+    #[allow(dead_code)] // Not wired to a transport or listener.
+    pub(super) async fn bind_login(self, ticket: &[u8]) -> Option<super::login_attempt::BoundSession> {
+        super::login_attempt::BoundSession::redeem(self, ticket).await
+    }
+
+    pub(super) async fn redeem_inner(&mut self, ticket: &[u8]) -> Option<Arc<Binding>> {
         let ticket: [u8; 43] = ticket.try_into().ok()?;
         let (reply, result) = oneshot::channel();
         let until = Instant::now().checked_add(REQUEST_LIMIT)?;
@@ -109,7 +116,7 @@ impl SessionAuthority {
             _ => None,
         }
     }
-    async fn live_inner(&mut self, binding: &Arc<Binding>) -> bool {
+    pub(super) async fn live_inner(&mut self, binding: &Arc<Binding>) -> bool {
         let (reply, result) = oneshot::channel();
         let Some(until) = Instant::now().checked_add(REQUEST_LIMIT) else {
             return false;

@@ -43,6 +43,11 @@ mod outbound_policy;
 #[cfg(test)]
 mod login_grant;
 
+// Account-bound authorization only. No transport consumes this capability yet.
+#[cfg(any(target_os = "linux", test))]
+#[allow(dead_code)]
+mod login_attempt;
+
 // Offline policy only; no browser endpoint is enabled.
 #[cfg(test)]
 mod loopback_policy;

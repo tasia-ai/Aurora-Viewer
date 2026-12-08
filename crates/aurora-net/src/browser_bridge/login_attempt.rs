@@ -1,0 +1,199 @@
+//! Account-bound, in-memory login authorization; this is not an egress permit.
+//! The exclusive session owns its database slot and opaque redeemed binding.
+//! An attempt borrows that session, so it cannot outlive or migrate between
+//! connections. Dropping either discards warning and consent. The caller must
+//! still enforce revocation throughout any future network operation.
+
+use super::broker_database::SessionAuthority;
+use aurora_account_authority::Binding;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const MAX_URI: usize = 4096;
+const MAX_LIFETIME: Duration = Duration::from_secs(30);
+
+pub(super) struct BoundSession {
+    authority: SessionAuthority,
+    binding: Arc<Binding>,
+    deadline: Instant,
+    next: u64,
+}
+
+pub(super) struct Attempt<'a> {
+    session: &'a mut BoundSession,
+    uri: reqwest::Url,
+    expires: Instant,
+    id: u64,
+    warned: bool,
+    consent: bool,
+}
+
+fn canonical(input: &str) -> Option<reqwest::Url> {
+    if input.len() > MAX_URI {
+        return None;
+    }
+    let uri = reqwest::Url::parse(input).ok()?;
+    if !matches!(uri.scheme(), "http" | "https")
+        || uri.host_str().is_none()
+        || !uri.username().is_empty()
+        || uri.password().is_some()
+        || uri.fragment().is_some()
+        || uri.port() == Some(0)
+        || uri.as_str().len() > MAX_URI
+    {
+        return None;
+    }
+    Some(uri)
+}
+
+impl BoundSession {
+    pub(super) async fn redeem(mut authority: SessionAuthority, ticket: &[u8]) -> Option<Self> {
+        let deadline = Instant::now().checked_add(MAX_LIFETIME)?;
+        let binding = authority.redeem_inner(ticket).await?;
+        if Instant::now() >= deadline || !authority.live_inner(&binding).await || Instant::now() >= deadline {
+            return None;
+        }
+        Some(Self {
+            authority,
+            binding,
+            deadline,
+            next: 0,
+        })
+    }
+
+    async fn live(&mut self) -> bool {
+        Instant::now() < self.deadline && self.authority.live_inner(&self.binding).await && Instant::now() < self.deadline
+    }
+
+    pub(super) async fn attempt(&mut self, input: &str, lifetime: Duration) -> Option<Attempt<'_>> {
+        if lifetime.is_zero() || lifetime > MAX_LIFETIME {
+            return None;
+        }
+        let uri = canonical(input)?;
+        let expires = Instant::now().checked_add(lifetime)?.min(self.deadline);
+        let id = self.next.checked_add(1)?;
+        self.next = id;
+        if !self.live().await || Instant::now() >= expires {
+            return None;
+        }
+        Some(Attempt {
+            session: self,
+            uri,
+            expires,
+            id,
+            warned: false,
+            consent: false,
+        })
+    }
+}
+
+impl Attempt<'_> {
+    /// Returns the canonical destination that must be displayed in the warning.
+    pub(super) async fn warning(&mut self) -> Option<&str> {
+        if self.uri.scheme() != "http" || Instant::now() >= self.expires || !self.session.live().await || Instant::now() >= self.expires {
+            return None;
+        }
+        self.warned = true;
+        Some(self.uri.as_str())
+    }
+
+    /// The caller invokes this only for an explicit affirmative user action
+    /// responding to this attempt's displayed warning.
+    pub(super) async fn confirm(&mut self, id: u64, displayed_uri: &str) -> bool {
+        self.consent = false;
+        if !self.warned
+            || id != self.id
+            || displayed_uri != self.uri.as_str()
+            || Instant::now() >= self.expires
+            || !self.session.live().await
+            || Instant::now() >= self.expires
+        {
+            return false;
+        }
+        self.warned = false;
+        self.consent = true;
+        true
+    }
+
+    pub(super) fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// One-shot validation only, not permission to open a socket.
+    pub(super) async fn consume(self, input: &str) -> bool {
+        if Instant::now() >= self.expires || canonical(input).as_ref() != Some(&self.uri) || (self.uri.scheme() == "http" && !self.consent)
+        {
+            return false;
+        }
+        self.session.live().await && Instant::now() < self.expires
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::broker_database::tests::fixture;
+    use super::*;
+
+    #[tokio::test]
+    async fn bound_attempts_require_matching_warning_and_explicit_consent() {
+        let (worker, db, dir) = fixture();
+        let mut session = worker.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        let mut a = session
+            .attempt("http://EXAMPLE.invalid:80/login?q=1", Duration::from_secs(2))
+            .await
+            .unwrap();
+        let id = a.id();
+        assert!(!a.confirm(id, "http://example.invalid/login?q=1").await);
+        assert_eq!(a.warning().await, Some("http://example.invalid/login?q=1"));
+        assert!(!a.confirm(id + 1, "http://example.invalid/login?q=1").await);
+        assert!(a.confirm(id, "http://example.invalid/login?q=1").await);
+        assert!(a.consume("http://example.invalid/login?q=1").await);
+        let b = session
+            .attempt("http://example.invalid/login?q=1", Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_ne!(id, b.id());
+        assert!(!b.consume("http://example.invalid/login?q=1").await);
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn exact_uri_expiry_limits_and_revocation_fail_closed() {
+        let (worker, db, dir) = fixture();
+        let mut session = worker.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        assert!(
+            session
+                .attempt("https://user@example.invalid/", Duration::from_secs(1))
+                .await
+                .is_none()
+        );
+        assert!(
+            session
+                .attempt(&format!("https://example.invalid/{}", "a".repeat(MAX_URI)), Duration::from_secs(1))
+                .await
+                .is_none()
+        );
+        assert!(session.attempt("https://example.invalid/", Duration::ZERO).await.is_none());
+        let a = session
+            .attempt("https://example.invalid/a?x=1", Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert!(!a.consume("https://example.invalid/a?x=2").await);
+        let mut a = session.attempt("https://example.invalid/", Duration::from_secs(1)).await.unwrap();
+        a.expires = Instant::now();
+        assert!(!a.consume("https://example.invalid/").await);
+        let a = session.attempt("https://example.invalid/", Duration::from_secs(1)).await.unwrap();
+        db.execute("DELETE FROM sessions", []).unwrap();
+        assert!(!a.consume("https://example.invalid/").await);
+        assert!(session.attempt("https://example.invalid/", Duration::from_secs(1)).await.is_none());
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
