@@ -11,9 +11,10 @@ const OFFLINE_REVERSE_DEPTH_CLEAR: f32 = 0.0;
 // until a real projector producer exists.
 struct OfflineShadow {
     _texture: wgpu::Texture,
-    _view: wgpu::TextureView,
-    _matrices: [glam::Mat4; 3],
+    view: wgpu::TextureView,
+    matrices: [glam::Mat4; 3],
     _splits: [f32; 3],
+    tile_size: u32,
 }
 
 fn shadow_atlas_side(cascade: u32, limit: u32) -> Result<u32, String> {
@@ -22,6 +23,23 @@ fn shadow_atlas_side(cascade: u32, limit: u32) -> Result<u32, String> {
         return Err("shadow atlas exceeds device limits".into());
     }
     Ok(side)
+}
+
+fn validate_shadow_casters(alpha: bool, skinned: bool) -> Result<(), &'static str> {
+    if alpha { return Err("alpha shadow casters are unsupported"); }
+    if skinned { return Err("skinned shadow casters are unsupported"); }
+    Ok(())
+}
+
+fn shadow_tile(cascade: usize, size: u32) -> (u32, u32) {
+    ((cascade as u32 % 2) * size, (cascade as u32 / 2) * size)
+}
+
+fn shadow_mvp_matrices(cascades: &[glam::Mat4; 3], faces: &[PlazaFace]) -> [Vec<[[f32; 4]; 4]>; 3] {
+    cascades.map(|cascade| {
+        faces.iter().map(|face| (cascade * glam::Mat4::from_cols_array_2d(&face.model)).to_cols_array_2d())
+            .chain(std::iter::once(cascade.to_cols_array_2d())).collect()
+    })
 }
 
 /// Bounded diagnostic categories; driver messages never leave the renderer.
@@ -237,6 +255,7 @@ impl<'window> PortableRenderer<'window> {
     /// This retains buffers only; it does not bind or draw them.
     pub async fn upload_plaza_geometry(&mut self, vertices: &[crate::types::Vertex], indices: &[u32]) -> Result<(), String> {
         self.offline_ao = None;
+        self.offline_shadow = None;
         if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
             return Err("plaza upload requires the offline opaque renderer".into());
         }
@@ -273,6 +292,7 @@ impl<'window> PortableRenderer<'window> {
     /// desktop terrain textures and composition bindings are available.
     pub async fn upload_offline_terrain_geometry(&mut self, vertices: &[crate::types::Vertex], indices: &[u32]) -> Result<(), String> {
         self.offline_ao = None;
+        self.offline_shadow = None;
         if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
             return Err("terrain upload requires the offline opaque renderer".into());
         }
@@ -336,6 +356,7 @@ impl<'window> PortableRenderer<'window> {
     /// Upload only the offline demo's bounded opaque face records.
     pub async fn upload_plaza_draws(&mut self, draws: &[PlazaFace]) -> Result<(), String> {
         self.offline_ao = None;
+        self.offline_shadow = None;
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("plaza draws require the offline opaque renderer".into());
         };
@@ -579,7 +600,113 @@ impl<'window> PortableRenderer<'window> {
         if invalid.is_some() || out_of_memory.is_some() {
             return Err("shadow atlas allocation failed".into());
         }
-        self.offline_shadow = Some(OfflineShadow { _texture: texture, _view: view, _matrices: matrices, _splits: splits });
+        self.offline_shadow = Some(OfflineShadow { _texture: texture, view, matrices, _splits: splits, tile_size: camera.shadow_size });
+        Ok(())
+    }
+
+    /// Render only the uploaded static opaque demo geometry into the atlas.
+    /// This does not connect the atlas to lighting or support the full viewer.
+    /// The caller must report unsupported caster categories rather than silently
+    /// treating their absence as a complete shadow map.
+    pub async fn produce_offline_shadow(&self, alpha_casters: bool, skinned_casters: bool) -> Result<(), String> {
+        validate_shadow_casters(alpha_casters, skinned_casters)?;
+        if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
+            return Err("shadow pass requires the offline renderer".into());
+        }
+        let shadow = self.offline_shadow.as_ref().ok_or("shadow atlas is missing")?;
+        let plaza = self.plaza_buffers.as_ref().ok_or("plaza geometry is missing")?;
+        let terrain = self.terrain_buffers.as_ref().ok_or("terrain geometry is missing")?;
+        let draws = self.plaza_draws.as_ref().ok_or("plaza faces are missing")?;
+        validate_faces(&draws.faces, plaza.index_count, self.device.limits().max_storage_buffer_binding_size as u64)?;
+        if draws.faces.len() >= u32::MAX as usize { return Err("too many shadow faces".into()); }
+        let terrain_count = terrain_index_count(terrain.index_count)?;
+        let matrices = shadow_mvp_matrices(&shadow.matrices, &draws.faces);
+        let bytes = matrices[0].len().checked_mul(64).ok_or("shadow matrix buffer overflow")?;
+        if bytes as u64 > u64::from(self.device.limits().max_storage_buffer_binding_size)
+            || bytes as u64 > self.device.limits().max_buffer_size {
+            return Err("shadow matrix buffer exceeds device limits".into());
+        }
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("offline shadow transforms"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0, visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            }],
+        });
+        let pipeline_layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("offline shadow"), bind_group_layouts: &[Some(&layout)], immediate_size: 0,
+        });
+        let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("offline shadow"), source: wgpu::ShaderSource::Wgsl(
+                "@group(0) @binding(0) var<storage, read> transforms: array<mat4x4<f32>>;\n\
+                 @vertex fn vs(@location(0) position: vec3<f32>, @builtin(instance_index) i: u32) -> @builtin(position) vec4<f32> {\n\
+                 return transforms[i] * vec4<f32>(position, 1.0); }".into()),
+        });
+        const ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
+        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("offline shadow"), layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader, entry_point: Some("vs"), compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<crate::types::Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex, attributes: &ATTRIBUTES,
+                })],
+            },
+            fragment: None, primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float, depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default(),
+            }),
+            multisample: Default::default(), multiview_mask: None, cache: None,
+        });
+        let buffers: Vec<_> = matrices.iter().map(|m| {
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("offline shadow transforms"), size: bytes as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+            });
+            self.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(m));
+            buffer
+        }).collect();
+        let groups: Vec<_> = buffers.iter().map(|buffer| self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("offline shadow transforms"), layout: &layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+        })).collect();
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("offline shadow") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offline shadow"), color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &shadow.view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }), ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            for (cascade, group) in groups.iter().enumerate() {
+                let (x, y) = shadow_tile(cascade, shadow.tile_size);
+                pass.set_viewport(x as f32, y as f32, shadow.tile_size as f32, shadow.tile_size as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x, y, shadow.tile_size, shadow.tile_size);
+                pass.set_bind_group(0, group, &[]);
+                pass.set_vertex_buffer(0, plaza.vertex.slice(..));
+                pass.set_index_buffer(plaza.index.slice(..), wgpu::IndexFormat::Uint32);
+                for (i, face) in draws.faces.iter().enumerate() {
+                    pass.draw_indexed(face.first_index..face.first_index + face.index_count, 0, i as u32..i as u32 + 1);
+                }
+                pass.set_vertex_buffer(0, terrain.vertex.slice(..));
+                pass.set_index_buffer(terrain.index.slice(..), wgpu::IndexFormat::Uint32);
+                let i = draws.faces.len() as u32;
+                pass.draw_indexed(0..terrain_count, 0, i..i + 1);
+            }
+        }
+        self.queue.submit(Some(encoder.finish()));
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if invalid.is_some() || out_of_memory.is_some() {
+            return Err("offline shadow pass failed".into());
+        }
         Ok(())
     }
 
@@ -948,6 +1075,26 @@ fn plaza_buffer_sizes(vertices: usize, indices: usize, limit: u64) -> Result<(u6
 #[cfg(test)]
 mod plaza_size_tests {
     use super::*;
+
+    #[test]
+    fn shadow_only_accepts_supported_casters_and_places_native_tiles() {
+        assert!(validate_shadow_casters(false, false).is_ok());
+        assert!(validate_shadow_casters(true, false).is_err());
+        assert!(validate_shadow_casters(false, true).is_err());
+        assert_eq!((shadow_tile(0, 64), shadow_tile(1, 64), shadow_tile(2, 64)), ((0, 0), (64, 0), (0, 64)));
+    }
+
+    #[test]
+    fn shadow_matrices_apply_each_face_model_and_leave_terrain_in_world_space() {
+        let cascades = [glam::Mat4::from_scale(glam::Vec3::splat(2.0)), glam::Mat4::IDENTITY, glam::Mat4::from_translation(glam::Vec3::Y)];
+        let model = glam::Mat4::from_translation(glam::Vec3::X);
+        let face = PlazaFace { first_index: 0, index_count: 3, model: model.to_cols_array_2d(), color: [1.0; 4], fullbright: false };
+        let matrices = shadow_mvp_matrices(&cascades, &[face]);
+        for i in 0..3 {
+            assert_eq!(matrices[i][0], (cascades[i] * model).to_cols_array_2d());
+            assert_eq!(matrices[i][1], cascades[i].to_cols_array_2d());
+        }
+    }
 
     #[test]
     fn sizes_reject_empty_overflow_and_device_limit() {

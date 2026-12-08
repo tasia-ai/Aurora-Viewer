@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The browser offline renderer has an explicitly invoked depth-atlas producer
+for its uploaded static opaque plaza faces and terrain. It applies each face's
+model and the three shared cascade transforms, and rejects declared alpha or
+skinned casters. The atlas is not connected to lighting or full-viewer rendering;
+GPU validation and visual testing remain outstanding.
+
 `aurora-render::shadow_transforms` shares the native directional cascade fitting
 and texel snapping with the offline lighting handoff. Transform availability
 does not imply that the browser has a shadow-map producer or spatial lighting.
