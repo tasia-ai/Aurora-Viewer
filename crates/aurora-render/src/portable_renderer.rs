@@ -523,6 +523,7 @@ impl<'window> PortableRenderer<'window> {
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("offline AO requires the offline renderer".into());
         };
+        require_ao_geometry_support(self.terrain_buffers.is_some())?;
         let projection = self.ao_projection.ok_or("offline AO camera is missing")?;
         validate_ao_projection(projection, quality)?;
         let targets = self.targets.as_ref().ok_or("surface targets unavailable")?;
@@ -599,6 +600,13 @@ fn ao_frame_matches(produced: (u32, u32, u64), requested: (u32, u32, u64)) -> bo
     produced.0 != 0 && produced.1 != 0 && produced == requested
 }
 
+fn require_ao_geometry_support(has_terrain: bool) -> Result<(), String> {
+    if has_terrain {
+        return Err("offline AO terrain depth is not connected".into());
+    }
+    Ok(())
+}
+
 fn validate_ao_projection(projection: glam::Mat4, quality: u8) -> Result<(), String> {
     // GTAO reconstructs view depth from the native reversed perspective matrix.
     if quality > 3 || !projection.is_finite() || projection.x_axis.x == 0.0 || projection.y_axis.y == 0.0
@@ -641,6 +649,15 @@ mod offline_ao_tests {
         assert!(!ao_frame_matches((800, 600, 7), (800, 600, 8)));
         assert!(!ao_frame_matches((800, 600, 7), (600, 800, 7)));
         assert!(!ao_frame_matches((0, 600, 7), (0, 600, 7)));
+    }
+
+    #[test]
+    fn plaza_only_ao_rejects_an_uploaded_terrain() {
+        assert!(require_ao_geometry_support(false).is_ok());
+        assert_eq!(
+            require_ao_geometry_support(true).unwrap_err(),
+            "offline AO terrain depth is not connected"
+        );
     }
 }
 
