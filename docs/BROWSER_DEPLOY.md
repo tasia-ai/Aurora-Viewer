@@ -1,5 +1,23 @@
 # Browser viewer deployment (one server)
 
+> **Bridge admission is not ready for deployment.** Ticket issuance is
+> disabled by default; do not enable `bridge_ticket_issuance`. The future
+> broker must run inside the account service's database security boundary and
+> expose only a narrowly scoped, permission-restricted private Unix socket to
+> the bridge identity. The bridge must have no access to the database, its
+> directory, WAL or backups. The broker must authenticate the local peer,
+> redeem once in an immediate transaction, and revalidate the backing session
+> throughout any admission lifetime. Never log ticket values, request or
+> response bodies containing them, or session hashes. The broker, its protocol,
+> concurrency tests and security review do not yet exist.
+>
+> Schema 2 stores `bridge_tickets` with a SHA-256 ticket hash, the backing
+> session hash and creation/expiry timestamps. Tickets last at most 30 seconds,
+> with at most four outstanding per session. A public POST issuance route uses
+> the account's existing Origin, CSRF and live-session checks; internal PHP
+> redemption consumes the ticket and checks session expiry and idle timeout
+> in the same write transaction. There is no public redemption endpoint.
+
 The browser viewer and the Tasia account service can share one machine and one
 IP address: nginx routes the two host names by `server_name`, and one TLS
 certificate covers both. No second server and no render farm are involved; the

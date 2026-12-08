@@ -78,6 +78,7 @@ if (!@mkdir($dir, 0700, true)) {
 }
 putenv('TASIA_ACCOUNT_DATA_DIR=' . $dir);
 require dirname(__DIR__) . '/private/account/auth.php';
+require dirname(__DIR__) . '/private/account/bridge_ticket.php';
 
 try {
     same(false, tasia_account_registration_enabled([]), 'registration defaults to disabled');
@@ -218,6 +219,55 @@ try {
     ok(strlen($session['csrf']) >= 40, 'a CSRF token is random and long');
     $live = tasia_account_session($db, $session['token']);
     ok(is_array($live), 'a fresh session is valid');
+    $savedServer = $_SERVER;
+    $_SERVER['HTTP_HOST'] = 'localhost';
+    $_SERVER['HTTPS'] = 'off';
+    unset($_SERVER['HTTP_X_FORWARDED_PROTO']);
+    $_SERVER['HTTP_ORIGIN'] = 'http://localhost';
+    $_SERVER['HTTP_X_TASIA_CSRF'] = $live['csrf'];
+    tasia_account_check_origin();
+    tasia_account_require_csrf($live);
+    $_SERVER['HTTP_ORIGIN'] = 'https://untrusted.invalid';
+    fails(fn () => tasia_account_check_origin(), 'origin_not_allowed', 'untrusted issuance origin is rejected');
+    $_SERVER['HTTP_X_TASIA_CSRF'] = 'synthetic-invalid';
+    fails(fn () => tasia_account_require_csrf($live), 'csrf_invalid', 'invalid issuance CSRF is rejected');
+    $_SERVER = $savedServer;
+    $ticket = tasia_bridge_issue_ticket($db, $live);
+    $ticketHash = tasia_account_token_hash($ticket['ticket']);
+    $checkTicket = $db->prepare('SELECT ticket_hash, session_hash FROM bridge_tickets WHERE ticket_hash = ?');
+    $checkTicket->execute([$ticketHash]);
+    $ticketRow = $checkTicket->fetch();
+    ok(is_array($ticketRow) && $ticketRow['ticket_hash'] === $ticketHash
+        && $ticketRow['session_hash'] === tasia_account_token_hash($session['token']), 'ticket stores hashes and binds its session');
+    ok($ticket['expires_at'] <= time() + TASIA_BRIDGE_TICKET_SECONDS, 'ticket has bounded expiry');
+    $redeemed = tasia_bridge_redeem_ticket($db, $ticket['ticket']);
+    ok(is_array($redeemed) && $redeemed['user_id'] === $user['id'], 'live ticket redeems');
+    same(null, tasia_bridge_redeem_ticket($db, $ticket['ticket']), 'ticket cannot be replayed');
+    $rollbackTicket = tasia_bridge_issue_ticket($db, $live);
+    $db->exec("CREATE TRIGGER test_ticket_delete_failure BEFORE DELETE ON bridge_tickets BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+    fails(fn () => tasia_bridge_redeem_ticket($db, $rollbackTicket['ticket']), 'account_storage_unavailable', 'failed redemption rolls back');
+    $db->exec('DROP TRIGGER test_ticket_delete_failure');
+    ok(is_array(tasia_bridge_redeem_ticket($db, $rollbackTicket['ticket'])), 'rolled-back ticket can redeem once');
+    $expired = tasia_bridge_issue_ticket($db, $live);
+    $db->prepare('UPDATE bridge_tickets SET expires_at = ? WHERE ticket_hash = ?')
+        ->execute([time(), tasia_account_token_hash($expired['ticket'])]);
+    same(null, tasia_bridge_redeem_ticket($db, $expired['ticket']), 'expired ticket cannot redeem');
+    $revocableSession = tasia_account_issue_session($db, $user['id']);
+    $revocableLive = tasia_account_session($db, $revocableSession['token']);
+    $revocableTicket = tasia_bridge_issue_ticket($db, $revocableLive);
+    tasia_account_destroy_session($db, $revocableSession['token']);
+    same(null, tasia_bridge_redeem_ticket($db, $revocableTicket['ticket']), 'revoked backing session cannot redeem');
+    $otherTicket = tasia_bridge_issue_ticket($db, $live);
+    ok(is_array(tasia_bridge_redeem_ticket($db, $otherTicket['ticket'])), 'revoking another session does not revoke this ticket');
+    fails(fn () => tasia_bridge_issue_ticket($db, $revocableLive), 'session_invalid', 'revoked session cannot issue');
+    $limited = [];
+    for ($i = 0; $i < TASIA_BRIDGE_TICKETS_PER_SESSION; $i++) {
+        $limited[] = tasia_bridge_issue_ticket($db, $live);
+    }
+    fails(fn () => tasia_bridge_issue_ticket($db, $live), 'bridge_ticket_limit', 'outstanding tickets are bounded');
+    foreach ($limited as $entry) {
+        ok(is_array(tasia_bridge_redeem_ticket($db, $entry['ticket'])), 'bounded ticket redeems');
+    }
     same($user['id'], is_array($live) ? $live['user']['id'] : null, 'the session belongs to the account');
     same($session['csrf'], is_array($live) ? $live['csrf'] : null, 'the session keeps its CSRF token');
     same(null, tasia_account_session($db, 'not-a-real-token-value-here'), 'an unknown token is invalid');

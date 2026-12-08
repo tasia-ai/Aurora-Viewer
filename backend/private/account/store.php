@@ -16,7 +16,7 @@
  */
 declare(strict_types=1);
 
-const TASIA_ACCOUNT_SCHEMA = 1;
+const TASIA_ACCOUNT_SCHEMA = 2;
 const TASIA_ACCOUNT_DB_FILE = 'accounts.sqlite3';
 
 /** Private configuration file, shared with the other backend routes. */
@@ -194,6 +194,15 @@ function tasia_account_migrate(PDO $db): void
                 last_at INTEGER NOT NULL
             )'
         );
+        $db->exec(
+            'CREATE TABLE IF NOT EXISTS bridge_tickets (
+                ticket_hash TEXT PRIMARY KEY,
+                session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            )'
+        );
+        $db->exec('CREATE INDEX IF NOT EXISTS bridge_tickets_session ON bridge_tickets(session_hash)');
         $db->exec('PRAGMA user_version = ' . TASIA_ACCOUNT_SCHEMA);
         $db->exec('COMMIT');
     } catch (Throwable $e) {

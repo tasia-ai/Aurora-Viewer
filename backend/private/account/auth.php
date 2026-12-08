@@ -796,6 +796,7 @@ function tasia_account_error(Throwable $e): void
         'origin_not_allowed' => 403,
         'registration_disabled' => 403,
         'rate_limited' => 429,
+        'bridge_ticket_limit' => 429,
         'method_not_allowed' => 405,
         'not_found' => 404,
         'account_storage_unavailable' => 503,

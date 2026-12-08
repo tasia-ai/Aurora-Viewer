@@ -1,4 +1,10 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser bridge admission infrastructure: schema 2 stores only ticket hashes
+  bound to account sessions, with a 30-second limit and one-use transactional
+  internal redemption. Issuance is disabled by default and uses the existing
+  Origin, CSRF and live-session checks. PHP tests are added but not run here;
+  concurrent redemption and an independently restricted private Unix-socket
+  broker remain unimplemented and require security review before deployment.
 - 🔧 Offline browser integration: synthetic fixture connector and local-only grid
   selection scaffold integrated with the committed account branch; no grid
   transport is enabled. Account security commit bfe3d631b is integrated;
