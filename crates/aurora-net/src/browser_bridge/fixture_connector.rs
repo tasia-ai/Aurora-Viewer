@@ -48,6 +48,7 @@ pub struct Connector<C, A> {
     peer: SocketAddr,
     fixtures: &'static [Fixture],
     start: Instant,
+    last_request: Instant,
     requests: usize,
     closed: bool,
 }
@@ -57,12 +58,23 @@ impl<C, A: FixtureAuthority<C>> Connector<C, A> {
         if !peer.ip().is_loopback() || peer.port() == 0 || fixtures.len() > MAX_REQUESTS {
             return Err(Error::Denied);
         }
+        for (index, fixture) in fixtures.iter().enumerate() {
+            if fixture.request.len() > MAX_BODY
+                || fixture.response.len() > MAX_RESPONSE
+                || fixtures[..index]
+                    .iter()
+                    .any(|other| other.kind == fixture.kind && other.request == fixture.request)
+            {
+                return Err(Error::Limit);
+            }
+        }
         Ok(Self {
             context,
             authority,
             peer,
             fixtures,
             start: now,
+            last_request: now,
             requests: 0,
             closed: false,
         })
@@ -82,9 +94,10 @@ impl<C, A: FixtureAuthority<C>> Connector<C, A> {
         if self.closed || peer != self.peer || !self.authority.permits(&self.context, kind, self.peer) {
             return Err(Error::Denied);
         }
-        if now.checked_duration_since(self.start).is_none_or(|age| age >= LIFETIME) {
+        if now < self.last_request || now.checked_duration_since(self.start).is_none_or(|age| age >= LIFETIME) {
             return Err(Error::Expired);
         }
+        self.last_request = now;
         if self.requests >= MAX_REQUESTS || body.len() > MAX_BODY {
             return Err(Error::Limit);
         }
@@ -192,5 +205,105 @@ mod tests {
             assert!(c.request(peer, Kind::Login, b"synthetic-login", now).is_ok());
         }
         assert_eq!(c.request(peer, Kind::Login, b"synthetic-login", now), Err(Error::Limit));
+    }
+
+    #[test]
+    fn authorities_and_failures_are_isolated_between_connectors() {
+        let now = Instant::now();
+        let peer = "127.0.0.1:1234".parse().unwrap();
+        let first = Arc::new(AtomicBool::new(true));
+        let second = Arc::new(AtomicBool::new(true));
+        let mut a = connector(&first, now);
+        let mut b = connector(&second, now);
+        first.store(false, Ordering::Relaxed);
+        assert_eq!(a.request(peer, Kind::Login, b"synthetic-login", now), Err(Error::Denied));
+        assert_eq!(
+            b.request(peer, Kind::Login, b"synthetic-login", now),
+            Ok(b"synthetic-session".as_slice())
+        );
+        assert_eq!(b.request(peer, Kind::Capability, b"redirect", now), Err(Error::Redirect));
+        assert_eq!(b.request(peer, Kind::Login, b"synthetic-login", now), Err(Error::Denied));
+        let mut wrong_context = Connector::new(2, Authority(second), peer, FIXTURES, now).unwrap();
+        assert_eq!(
+            wrong_context.request(peer, Kind::Login, b"synthetic-login", now),
+            Err(Error::Denied)
+        );
+    }
+
+    #[test]
+    fn time_rollback_and_expiry_close_the_session_permanently() {
+        let now = Instant::now();
+        let peer = "127.0.0.1:1234".parse().unwrap();
+        let live = Arc::new(AtomicBool::new(true));
+        let mut c = connector(&live, now);
+        assert!(
+            c.request(peer, Kind::Login, b"synthetic-login", now + Duration::from_secs(2))
+                .is_ok()
+        );
+        assert_eq!(
+            c.request(peer, Kind::Login, b"synthetic-login", now + Duration::from_secs(1)),
+            Err(Error::Expired)
+        );
+        assert_eq!(
+            c.request(peer, Kind::Login, b"synthetic-login", now + Duration::from_secs(3)),
+            Err(Error::Denied)
+        );
+        let mut c = connector(&live, now);
+        assert!(
+            c.request(peer, Kind::Login, b"synthetic-login", now + LIFETIME - Duration::from_nanos(1))
+                .is_ok()
+        );
+        assert_eq!(
+            c.request(peer, Kind::Login, b"synthetic-login", now + LIFETIME),
+            Err(Error::Expired)
+        );
+        assert_eq!(c.request(peer, Kind::Login, b"synthetic-login", now), Err(Error::Denied));
+    }
+
+    #[test]
+    fn fixture_configuration_rejects_ambiguous_or_oversized_entries() {
+        static DUPLICATE: &[Fixture] = &[
+            Fixture {
+                kind: Kind::Login,
+                request: b"same",
+                status: 200,
+                response: b"first",
+            },
+            Fixture {
+                kind: Kind::Login,
+                request: b"same",
+                status: 302,
+                response: b"second",
+            },
+        ];
+        static LARGE_REQUEST: &[Fixture] = &[Fixture {
+            kind: Kind::Login,
+            request: &[0; MAX_BODY + 1],
+            status: 200,
+            response: b"",
+        }];
+        static LARGE_RESPONSE: &[Fixture] = &[Fixture {
+            kind: Kind::Login,
+            request: b"",
+            status: 200,
+            response: &[0; MAX_RESPONSE + 1],
+        }];
+        static MAXIMUM: &[Fixture] = &[Fixture {
+            kind: Kind::Login,
+            request: &[0; MAX_BODY],
+            status: 200,
+            response: &[0; MAX_RESPONSE],
+        }];
+        let now = Instant::now();
+        let peer = "127.0.0.1:1234".parse().unwrap();
+        let live = Arc::new(AtomicBool::new(true));
+        for fixtures in [DUPLICATE, LARGE_REQUEST, LARGE_RESPONSE] {
+            assert!(matches!(
+                Connector::new(1, Authority(Arc::clone(&live)), peer, fixtures, now),
+                Err(Error::Limit)
+            ));
+        }
+        let mut c = Connector::new(1, Authority(live), peer, MAXIMUM, now).unwrap();
+        assert_eq!(c.request(peer, Kind::Login, &[0; MAX_BODY], now).unwrap().len(), MAX_RESPONSE);
     }
 }
