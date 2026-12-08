@@ -18,9 +18,12 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use tokio::sync::{Semaphore, watch};
 
 const MAX_URI: usize = 4096;
 const MAX_LIFETIME: Duration = Duration::from_secs(30);
+// Includes the active database check and all requests waiting behind it.
+const MAX_LIVE_REQUESTS: usize = 4;
 
 pub struct BoundSession {
     authority: SessionAuthority,
@@ -29,7 +32,9 @@ pub struct BoundSession {
     correlation: uuid::Uuid,
     attempt_active: AtomicBool,
     closed: AtomicBool,
-    live_active: AtomicBool,
+    live_admission: Semaphore,
+    live_gate: Semaphore,
+    close_signal: watch::Sender<bool>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
@@ -67,7 +72,6 @@ impl Drop for LiveCheck<'_> {
         if !self.completed {
             self.session.close();
         }
-        self.session.live_active.store(false, Ordering::Release);
     }
 }
 
@@ -103,6 +107,7 @@ impl BoundSession {
         if Instant::now() >= deadline || !authority.live_inner(&binding).await || Instant::now() >= deadline {
             return None;
         }
+        let (close_signal, _) = watch::channel(false);
         Some(Self {
             authority,
             binding,
@@ -110,34 +115,48 @@ impl BoundSession {
             correlation: uuid::Uuid::new_v4(),
             attempt_active: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            live_active: AtomicBool::new(false),
+            live_admission: Semaphore::new(MAX_LIVE_REQUESTS),
+            live_gate: Semaphore::new(1),
+            close_signal,
         })
     }
 
     pub(super) async fn live(&self) -> bool {
-        if self
-            .live_active
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            self.close();
+        let Ok(_admission) = self.live_admission.try_acquire() else {
             return false;
-        }
+        };
+        let gate = tokio::time::timeout_at(self.deadline.into(), self.live_gate.acquire()).await;
+        let Ok(Ok(_gate)) = gate else {
+            if Instant::now() >= self.deadline {
+                self.close();
+            }
+            return false;
+        };
+        let mut closed = self.close_signal.subscribe();
         let mut check = LiveCheck {
             session: self,
             completed: false,
         };
-        let live = !self.closed.load(Ordering::Acquire)
-            && Instant::now() < self.deadline
-            && self.authority.live_inner(&self.binding).await
-            && Instant::now() < self.deadline
-            && !self.closed.load(Ordering::Acquire);
+        let live = if self.closed.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+            false
+        } else {
+            tokio::select! {
+                biased;
+                _ = closed.changed() => false,
+                result = self.authority.live_inner(&self.binding) => result
+                    && Instant::now() < self.deadline
+                    && !self.closed.load(Ordering::Acquire),
+            }
+        };
         check.completed = live;
         live
     }
 
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        self.close_signal.send_replace(true);
+        self.live_gate.close();
+        self.live_admission.close();
         self.authority.close();
     }
 
@@ -466,18 +485,100 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_liveness_checks_fail_closed_without_queueing_more_work() {
+    async fn heartbeat_and_warning_checks_serialize_and_both_succeed() {
+        let (worker, db, dir) = fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let uri = "http://example.invalid/login";
+        let mut attempt = session.attempt(uri, Duration::from_secs(5)).await.unwrap();
+        let id = attempt.id();
+        let release = super::super::broker_database::tests::stall(&worker);
+        let mut heartbeat = Box::pin(session.live());
+        let mut warning = Box::pin(attempt.warning());
+        std::future::poll_fn(|cx| {
+            assert!(heartbeat.as_mut().poll(cx).is_pending());
+            assert!(warning.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert_eq!(session.live_admission.available_permits(), MAX_LIVE_REQUESTS - 2);
+        release.send(()).unwrap();
+        assert!(heartbeat.await);
+        assert_eq!(warning.await, Some(uri));
+        assert!(attempt.confirm(id, uri).await);
+        assert!(attempt.consume(uri).await);
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn closing_wakes_active_and_queued_checks_and_bounds_admission() {
         let (worker, db, dir) = fixture();
         let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         let release = super::super::broker_database::tests::stall(&worker);
-        let first = session.live();
-        let second = async {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            assert!(!session.live().await);
-            release.send(()).unwrap();
-        };
-        let (live, ()) = tokio::join!(first, second);
-        assert!(!live);
+        let mut checks: Vec<_> = (0..MAX_LIVE_REQUESTS).map(|_| Box::pin(session.live())).collect();
+        std::future::poll_fn(|cx| {
+            for check in &mut checks {
+                assert!(check.as_mut().poll(cx).is_pending());
+            }
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert_eq!(session.live_admission.available_permits(), 0);
+        assert!(!session.live().await);
+        session.close();
+        for check in checks {
+            assert!(!tokio::time::timeout(Duration::from_secs(1), check).await.unwrap());
+        }
+        release.send(()).unwrap();
+        assert!(!session.live().await);
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn revocation_during_overlapping_checks_closes_waiters() {
+        let (worker, db, dir) = fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let release = super::super::broker_database::tests::stall(&worker);
+        let mut first = Box::pin(session.live());
+        let mut second = Box::pin(session.live());
+        std::future::poll_fn(|cx| {
+            assert!(first.as_mut().poll(cx).is_pending());
+            assert!(second.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        db.execute("DELETE FROM sessions", []).unwrap();
+        release.send(()).unwrap();
+        assert!(!first.await);
+        assert!(!second.await);
+        assert!(!session.live().await);
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn cancelling_active_check_wakes_queued_check() {
+        let (worker, db, dir) = fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let release = super::super::broker_database::tests::stall(&worker);
+        let mut active = Box::pin(session.live());
+        let mut queued = Box::pin(session.live());
+        std::future::poll_fn(|cx| {
+            assert!(active.as_mut().poll(cx).is_pending());
+            assert!(queued.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(active);
+        assert!(!tokio::time::timeout(Duration::from_secs(1), queued).await.unwrap());
+        release.send(()).unwrap();
         assert!(!session.live().await);
         drop(session);
         drop(worker);

@@ -5,8 +5,10 @@ attempt slot. An attempt borrows its session immutably, allowing the owning
 connection to check liveness while a warning awaits a decision; dropping an
 attempt or a cancelled creation releases the slot. Confirmation and consumption
 still recheck liveness and expiry. Connection exit closes the session and
-releases its database permit even if a handle is retained; overlapping
-liveness checks fail closed instead of queueing further work. A successful
+releases its database permit even if a handle is retained; at most four
+liveness requests per session are admitted and serialize their database checks.
+Closing or cancelling an active check wakes queued checks and fails closed.
+A successful
 check is only a point-in-time observation: close or revocation can race it,
 so it is not transport authorization. There is no connected browser service.
 
