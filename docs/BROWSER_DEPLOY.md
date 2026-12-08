@@ -30,6 +30,11 @@
 > commit `ae1c6f15e` passed 23 tests without failure on Debian 13 as a non-root
 > user. Socket provisioning, directory and database permissions, service
 > integration and independent security review remain unvalidated.
+> The human also reports that the checksum-verified standalone source bundle
+> for `a74afd566` passed 33 Rust tests on Debian 13 as non-root, and its
+> synthetic process harness passed startup, UID rejection, shutdown, retained
+> queue and descriptor rejection. Actual systemd tests and successful
+> cross-UID login remain pending.
 > The direct-child worker supervisor prototype is disabled in normal builds:
 > descendants can escape and cleanup can hang. A replacement needs containment,
 > bounded failure reporting, trusted executable/script permissions and a
@@ -64,9 +69,10 @@ and run `python3 scripts/test-account-broker-linux.py target/debug/account-broke
 The harness uses a synthetic temporary database and Unix sockets only; it tests
 startup, rejection of a different peer UID, shutdown, descriptor rejection and
 the retained-listener queue behavior of a synthetic supervisor. The latter is
-not a systemd integration test. The parent reported that the earlier standalone
-bundle passed 7 authority, 25 broker-module and 1 entrypoint tests on Debian 13,
-plus its synthetic process harness; the retained-queue addition is untested.
+not a systemd integration test. The human reports that the checksum-verified
+`a74afd566` standalone bundle passed 33 Rust tests and the synthetic process
+harness on Debian 13 as non-root, including the retained-queue case. A
+successful cross-UID login and actual systemd integration remain untested.
 
 The only supported activation is a trusted service manager passing one listening
 Unix stream socket as descriptor 3, with `LISTEN_PID` equal to this process and
