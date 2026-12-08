@@ -7,10 +7,14 @@
   and cancellation of a stuck SQLite call remain open.
 - 🔧 Disconnected Rust SQLite ticket authority: immediate transactional
   redemption and opaque binding revalidation. Broker integration, cancellation
-  races, Linux validation and independent security review remain open.
+  races, deployment validation and independent security review remain open.
   Windows filtered authority tests pass, including WAL revocation and lock
-  contention. The earlier broader run failed in unrelated renderer tests;
-  actual PHP migration and cross-process interoperability remain untested.
+  contention. The earlier broader run failed in unrelated renderer tests.
+  A non-root Debian 13 run of the checksum-verified standalone bundle passed
+  seven authority tests and the offline PHP/Rust interoperability test. The
+  latter covers a synthetic existing-account schema upgrade, PHP issuance,
+  Rust redemption and replay, PHP replay and session revocation followed by
+  Rust revalidation; it does not exercise HTTP, a broker or deployment.
   Busy waits and accepted-result deadlines do not interrupt a stuck SQLite call.
 - 🔧 Browser bridge admission infrastructure: schema 3 stores only ticket hashes
   bound to account sessions, with a 30-second limit and one-use transactional
