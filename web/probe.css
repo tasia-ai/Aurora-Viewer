@@ -120,6 +120,15 @@ a { color: var(--violet-light); }
 button.ghost.small { padding: 6px 10px; font-size: 12.5px; }
 .viewer h1 { font-size: 19px; margin: 4px 0 6px; }
 .viewer p { color: var(--muted); }
+.grid-login { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin: 16px 0; }
+.grid-login h2 { font-size: 16px; margin: 0; }
+.grid-login > label { display: block; margin-top: 10px; }
+.grid-login select, .grid-login input[type="url"] {
+  display: block; box-sizing: border-box; width: min(100%, 36rem); margin-top: 4px;
+  padding: 8px; background: var(--field); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--field-radius); font: inherit;
+}
+.grid-login button { padding: 8px 12px; }
 #calculator { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 12px; }
 #calculator label { font-size: 12.5px; color: var(--muted); width: 100%; }
 #calculator input {

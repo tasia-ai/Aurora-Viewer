@@ -12,6 +12,7 @@ import {
   errorText,
   gridNames,
 } from "./account-lib.mjs";
+import { installGridLogin } from "./grid-login.mjs";
 
 const meta = document.querySelector('meta[name="tasia-viewerauth"]');
 let base = "";
@@ -53,6 +54,8 @@ function showSignedIn(current) {
   }
   if (started) return;
   started = true;
+  const gridLogin = document.getElementById("grid-login");
+  if (gridLogin) installGridLogin(gridLogin, current.grids);
   // The renderer is the offline plaza preview: no grid, no assets, no login
   // beyond this page. A grid session arrives with the transport bridge later.
   import("./viewer.mjs").catch((error) => {

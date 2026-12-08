@@ -53,3 +53,12 @@ connectivity should be inferred from this experiment.
 
 See [VIEWER_PORT.md](VIEWER_PORT.md) for the source-level integration audit
 and the checks required before calling a browser build a working viewer.
+# Grid login scaffold
+
+After Tasia account sign-in, the browser shows a local-only grid selector and
+HTTP/HTTPS URI field. Grid login is unavailable: the form has no grid password
+field, transport, or submission path. HTTP displays a per-URI risk acknowledgement
+which is cleared on any edit or selection and is never persisted. It does not
+authorize or perform a connection; a future secure bridge must enforce fresh,
+explicit per-grid HTTP consent before sending anything.
+

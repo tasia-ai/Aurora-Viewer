@@ -35,6 +35,21 @@
 
       <h1>Tasia Viewer browser startup</h1>
       <p>The viewer renderer starts locally. Scene submission and grid connections are not available yet.</p>
+      <form id="grid-login" class="grid-login" autocomplete="off">
+        <h2>Grid login — unavailable</h2>
+        <p>Grid login requires a secure bridge that is not available yet. No grid connection or login is attempted, and no grid password is collected.</p>
+        <label for="grid-saved">Saved grid</label>
+        <select id="grid-saved"><option value="">Choose a saved grid or enter a URI</option></select>
+        <label for="grid-uri">Grid login URI</label>
+        <input id="grid-uri" type="url" placeholder="https://grid.example/" aria-describedby="grid-uri-status">
+        <p id="grid-uri-status" role="status"></p>
+        <div id="grid-http-warning" hidden>
+          <p>HTTP is unencrypted: anyone on the network could see or change data. A future connection must ask for your explicit consent for this exact grid URI.</p>
+          <label><input id="grid-http-consent" type="checkbox"> I acknowledge the HTTP risk for this grid URI</label>
+        </div>
+        <p>Changing the URI clears this acknowledgement. It is not saved and does not enable login.</p>
+        <button type="submit" disabled>Grid login unavailable</button>
+      </form>
       <canvas id="viewer-canvas" width="960" height="540"></canvas>
       <p id="renderer-status" role="status">Loading renderer…</p>
       <form id="calculator">
