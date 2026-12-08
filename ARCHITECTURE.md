@@ -32,6 +32,12 @@ An account-wide one-second issuance interval and a per-session outstanding
 limit are separate controls; expired rows are cleaned for that session only.
 They do not limit distributed attempts across multiple accounts or active
 connections.
+The disconnected Linux broker session loop admits only through an injected
+authority, revalidates before admission and each heartbeat, and closes on
+silence, errors, revocation or its finite lifetime and heartbeat count. It
+has a deny-all authority but no database adapter or listener; the real bridge
+must close its own active connection on broker loss and enforce socket and
+concurrency policy. Authority implementations must not block the runtime.
 The Linux-only `browser_bridge::broker_transport` is a disconnected stream
 building block: it checks an already accepted Unix stream against one dedicated
 non-root UID using the kernel's connection-time peer identity and bounds each

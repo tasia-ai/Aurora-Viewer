@@ -1,0 +1,188 @@
+//! Disconnected broker session loop: no listener, database or production authority.
+//!
+//! A checked connection-time UID is not an executable or current-writer
+//! identity. The caller must enforce a dedicated UID, socket permissions and
+//! connection limits; no real backend is provided here.
+
+use super::{broker_protocol, broker_transport::Peer};
+use std::{future::Future, io, time::Duration};
+use tokio::time::timeout;
+
+const SESSION_LIFETIME: Duration = Duration::from_secs(30);
+const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_HEARTBEATS: usize = 16;
+
+/// Implementations must atomically redeem once, avoid blocking the runtime,
+/// and fail closed on all errors.
+/// A session handle stays inside this connection and is never sent or logged.
+pub trait Authority: Send {
+    type Session: Send + Sync;
+
+    fn redeem<'a>(&'a mut self, ticket: &'a [u8]) -> impl Future<Output = Option<Self::Session>> + Send + 'a;
+    fn live<'a>(&'a mut self, session: &'a Self::Session) -> impl Future<Output = bool> + Send + 'a;
+}
+
+/// Safe default; this implementation never admits a session.
+pub struct DenyAll;
+
+impl Authority for DenyAll {
+    type Session = ();
+
+    async fn redeem(&mut self, _ticket: &[u8]) -> Option<()> {
+        None
+    }
+
+    async fn live(&mut self, _session: &()) -> bool {
+        false
+    }
+}
+
+/// Runs a single authenticated local stream. The only wire replies are [1]
+/// after redemption plus live validation, and [2] after each validated
+/// heartbeat. All errors, malformed input, silence and expiry close it.
+pub async fn run<A: Authority>(peer: Peer, mut authority: A) -> io::Result<()> {
+    timeout(SESSION_LIFETIME, run_inner(peer, &mut authority))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "session timeout"))?
+}
+
+async fn run_inner<A: Authority>(peer: Peer, authority: &mut A) -> io::Result<()> {
+    let (peer, frame) = peer.receive().await?;
+    let ticket = broker_protocol::redeem(&frame).ok_or_else(rejected)?;
+    let session = timeout(AUTHORITY_TIMEOUT, authority.redeem(ticket))
+        .await
+        .map_err(|_| rejected())?
+        .ok_or_else(rejected)?;
+    drop(frame);
+    if !timeout(AUTHORITY_TIMEOUT, authority.live(&session)).await.unwrap_or(false) {
+        return Err(rejected());
+    }
+    let mut peer = peer.send(&[1]).await?;
+    for _ in 0..MAX_HEARTBEATS {
+        let (next, frame) = peer.receive().await?;
+        if !broker_protocol::heartbeat(&frame) || !timeout(AUTHORITY_TIMEOUT, authority.live(&session)).await.unwrap_or(false) {
+            return Err(rejected());
+        }
+        peer = next.send(&[2]).await?;
+    }
+    Err(io::Error::new(io::ErrorKind::TimedOut, "session limit"))
+}
+
+fn rejected() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "admission rejected")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixStream,
+    };
+
+    struct Synthetic(Arc<AtomicBool>);
+
+    struct Stalled;
+    impl Authority for Stalled {
+        type Session = ();
+
+        async fn redeem(&mut self, _: &[u8]) -> Option<()> {
+            std::future::pending().await
+        }
+
+        async fn live(&mut self, _: &()) -> bool {
+            false
+        }
+    }
+
+    impl Authority for Synthetic {
+        type Session = ();
+
+        async fn redeem(&mut self, ticket: &[u8]) -> Option<()> {
+            (ticket == [b'x'; 43]).then_some(())
+        }
+
+        async fn live(&mut self, _: &()) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    fn pair() -> (Peer, UnixStream) {
+        let (server, client) = UnixStream::pair().expect("local pair");
+        let uid = server.peer_cred().expect("identity").uid();
+        assert_ne!(uid, 0, "run broker session tests as a non-root test user");
+        (Peer::authenticate(server, uid).expect("peer"), client)
+    }
+
+    async fn request(client: &mut UnixStream, data: &[u8]) {
+        client.write_all(&(data.len() as u16).to_be_bytes()).await.expect("length");
+        client.write_all(data).await.expect("synthetic message");
+    }
+
+    #[tokio::test]
+    async fn deny_all_closes_without_admission() {
+        let (peer, mut client) = pair();
+        let client_work = async {
+            let mut frame = vec![1];
+            frame.extend_from_slice(&[b'x'; 43]);
+            request(&mut client, &frame).await;
+            let mut byte = [0];
+            assert_eq!(client.read(&mut byte).await.expect("closed"), 0);
+        };
+        let (server, ()) = tokio::join!(run(peer, DenyAll), client_work);
+        assert!(server.is_err());
+    }
+
+    #[tokio::test]
+    async fn revocation_closes_bound_connection_without_heartbeat_ack() {
+        let live = Arc::new(AtomicBool::new(true));
+        let (peer, mut client) = pair();
+        let client_work = async {
+            let mut frame = vec![1];
+            frame.extend_from_slice(&[b'x'; 43]);
+            request(&mut client, &frame).await;
+            let mut reply = [0; 3];
+            client.read_exact(&mut reply).await.expect("admission");
+            assert_eq!(reply, [0, 1, 1]);
+            request(&mut client, &[2]).await;
+            client.read_exact(&mut reply).await.expect("heartbeat");
+            assert_eq!(reply, [0, 1, 2]);
+            live.store(false, Ordering::SeqCst);
+            request(&mut client, &[2]).await;
+            let mut byte = [0];
+            assert_eq!(client.read(&mut byte).await.expect("closed"), 0);
+        };
+        let (server, ()) = tokio::join!(run(peer, Synthetic(Arc::clone(&live))), client_work);
+        assert!(server.is_err());
+    }
+
+    #[tokio::test]
+    async fn malformed_first_request_closes_without_authorization() {
+        let (peer, mut client) = pair();
+        let client_work = async {
+            request(&mut client, &[2]).await;
+            let mut byte = [0];
+            assert_eq!(client.read(&mut byte).await.expect("closed"), 0);
+        };
+        let (server, ()) = tokio::join!(run(peer, Synthetic(Arc::new(AtomicBool::new(true)))), client_work);
+        assert!(server.is_err());
+    }
+
+    #[tokio::test]
+    async fn stalled_authority_is_timed_out_and_connection_is_closed() {
+        let (peer, mut client) = pair();
+        let client_work = async {
+            let mut frame = vec![1];
+            frame.extend_from_slice(&[b'x'; 43]);
+            request(&mut client, &frame).await;
+            let mut byte = [0];
+            assert_eq!(client.read(&mut byte).await.expect("closed"), 0);
+        };
+        let (server, ()) = tokio::join!(run(peer, Stalled), client_work);
+        assert!(server.is_err());
+    }
+}

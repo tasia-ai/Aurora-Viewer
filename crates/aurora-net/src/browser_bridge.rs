@@ -12,6 +12,12 @@ use crate::quic_transport::DEFAULT_MAX_FRAME_SIZE;
 #[cfg(target_os = "linux")]
 pub mod broker_transport;
 
+#[cfg(target_os = "linux")]
+pub mod broker_session;
+
+#[cfg(any(target_os = "linux", test))]
+mod broker_protocol;
+
 #[cfg(any(target_os = "linux", test))]
 mod broker_frame;
 

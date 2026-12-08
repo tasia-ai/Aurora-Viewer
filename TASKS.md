@@ -15,6 +15,11 @@
   require a non-root test user and cannot run on the Windows agent.
   A future broker must verify socket-directory ownership and permissions and
   enforce concurrent-connection limits before accepting streams.
+  A disconnected, deny-by-default session loop now requires an injected
+  atomic redemption authority and rechecks it on every heartbeat, with
+  bounded frames, silence, authority time and session lifetime. Its synthetic
+  Linux tests are not run here; no production authority or active bridge is
+  connected, so revocation propagation is not yet demonstrated.
   The isolated PHP run reported a locked write after the subprocess race; the
   test now closes its single-row read cursor before the workers write, and the
   ticket helpers close their cursors before later writes and commit. Rerun the

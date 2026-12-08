@@ -15,6 +15,9 @@
 > writer after descriptor passing; the bridge needs a dedicated non-root UID
 > that no unrelated workload can use. The helper
 > it creates no listener and does not provide any of the missing broker duties.
+> A separate connection-bound loop has a deny-all default and an injected
+> authority interface, but no real redemption adapter or bridge integration.
+> It does not establish that an active bridge disconnects on revocation.
 >
 > Schema 3 stores `bridge_tickets` with a SHA-256 ticket hash, the backing
 > session hash and creation/expiry timestamps. Tickets last at most 30 seconds,
