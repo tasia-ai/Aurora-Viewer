@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The browser offline renderer allocates one desktop-sized reflection capture
+cube, irradiance capture, per-face views, depth attachments and filtered
+targets when device limits and validation permit. They live with the renderer;
+allocation alone never exposes probe lighting. Face rendering and filtering
+remain unimplemented. Offline camera helpers reuse the desktop cube orientation.
+
 The offline compact terrain slice can bind the produced shadow atlas and its
 native cascade matrices and splits on the renderer's device. Its explicit
 draw helper requires matching AO and shadow frame generations and viewport

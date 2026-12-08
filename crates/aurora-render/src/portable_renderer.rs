@@ -118,6 +118,7 @@ pub struct PortableRenderer<'window> {
     offline_shadow: Option<OfflineShadow>,
     offline_terrain_pipeline: Option<crate::portable_opaque::OfflineTerrain>,
     demo_lighting: Option<crate::portable_demo_lighting::DemoLighting>,
+    offline_probe: Option<crate::portable_demo_lighting::ProbeTargets>,
     // The producer retains the initial journal until a consumer is ready.
     #[cfg(target_arch = "wasm32")]
     producer: Option<crate::frame_producer::PortableProducer>,
@@ -127,6 +128,11 @@ pub struct PortableRenderer<'window> {
 
 #[allow(dead_code)]
 impl<'window> PortableRenderer<'window> {
+    /// Storage availability does not imply captured or filtered lighting.
+    pub fn offline_probe_storage_available(&self) -> bool {
+        self.offline_probe.is_some()
+    }
+
     /// Initialize only the portable resources, not the guarded scene renderer.
     #[cfg(target_arch = "wasm32")]
     pub async fn start<W>(window: std::sync::Arc<W>, width: u32, height: u32) -> Result<PortableRenderer<'static>, String>
@@ -221,6 +227,12 @@ impl<'window> PortableRenderer<'window> {
             StartupMode::Full => SceneKind::Full(SceneResources::create(&device).await.map_err(|_| "startup:scene")?),
             StartupMode::OfflineOpaque => SceneKind::OfflineOpaque(crate::portable_opaque::OfflineOpaque::create(&device).await.map_err(|_| "startup:offline-opaque")?),
         };
+        // Storage is optional and does not make probe lighting available.
+        let offline_probe = if matches!(mode, StartupMode::OfflineOpaque) {
+            crate::portable_demo_lighting::ProbeTargets::allocate(&device).await.ok()
+        } else {
+            None
+        };
         #[cfg(target_arch = "wasm32")]
         let producer = match mode {
             StartupMode::Full => Some(create_scene_producer(&device).await?),
@@ -246,6 +258,7 @@ impl<'window> PortableRenderer<'window> {
             offline_shadow: None,
             offline_terrain_pipeline: None,
             demo_lighting: None,
+            offline_probe,
             #[cfg(target_arch = "wasm32")]
             producer,
             targets: Some(targets),
