@@ -232,6 +232,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn overflowing_idle_frame_queue_signals_loss_and_closes_on_drop() {
+        let (peer, mut client) = pair();
+        let (writer, _frames, reader) = peer.split();
+        let mut revoked = reader.revocation();
+        for _ in 0..17 {
+            client.write_all(&[0, 1, 9]).await.expect("bounded frame");
+        }
+        timeout(Duration::from_secs(3), revoked.changed())
+            .await
+            .expect("overflow notice")
+            .expect("watch");
+        assert!(*revoked.borrow());
+        drop(reader);
+        drop(writer);
+        let mut byte = [0];
+        assert_eq!(
+            timeout(Duration::from_secs(3), client.read(&mut byte))
+                .await
+                .expect("closed")
+                .expect("read"),
+            0
+        );
+    }
+
+    #[tokio::test]
     async fn cancelled_read_closes_the_stream() {
         let (peer, mut client) = pair();
         client.write_all(&[0]).await.expect("partial prefix");

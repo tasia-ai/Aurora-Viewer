@@ -5,10 +5,14 @@ connection, verifies its dedicated non-root peer UID and bounds framed I/O.
 Its consuming operations close authority on cancellation or error, retain one
 connection-local attempt and service heartbeats during pending control. A
 connection-loss watch signals reader exit even while idle; it is not proof
-that independent work has stopped or rolled back. Idle callers must heartbeat
+that independent work has stopped or rolled back, nor an egress lease. Its
+loss future checks the current state before waiting and treats a closed sender
+as loss, including for a late subscriber. Idle callers must heartbeat
 at least once per second. All post-admission heartbeats and control frames
-share the broker's 16-frame limit; the client reserves the last frame and
-retires on the next send after 15. The broker also expires the connection at
+share the broker's 16-frame limit; the client reserves the last broker frame.
+After the 15th client frame it returns the typed reauthentication-required
+error instead of returning a client, even if the operation already succeeded;
+the error does not promise rollback. The broker also expires the connection at
 30 seconds. A new ticket and connection are required afterwards; attempts
 and confirmation never migrate. The current wire protocol has no version
 handshake or fallback and remains disconnected from production use.

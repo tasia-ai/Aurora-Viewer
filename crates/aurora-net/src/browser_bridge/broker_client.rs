@@ -28,6 +28,40 @@ pub struct Client {
     started: Instant,
 }
 
+/// Observation only: this is not an egress lease and does not stop or roll
+/// back any independent work. The sender closing is also treated as loss.
+pub struct LossSignal(tokio::sync::watch::Receiver<bool>);
+
+impl LossSignal {
+    /// Wait for present or future loss, including a closed notification source.
+    pub async fn wait(mut self) {
+        loop {
+            if *self.0.borrow() {
+                return;
+            }
+            if self.0.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// A new ticket and connection are required. No confirmation is carried over.
+#[derive(Debug)]
+pub struct ReauthenticationRequired;
+
+impl std::fmt::Display for ReauthenticationRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("broker reauthentication required")
+    }
+}
+
+impl std::error::Error for ReauthenticationRequired {}
+
+fn reauthentication_required() -> io::Error {
+    io::Error::other(ReauthenticationRequired)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +137,9 @@ mod tests {
         server.abort();
         timeout(Duration::from_secs(3), revoked.changed()).await.unwrap().unwrap();
         assert!(*revoked.borrow());
+        timeout(Duration::from_millis(100), client.loss_signal().wait())
+            .await
+            .expect("late subscriber sees loss");
         assert!(client.heartbeat().await.is_err());
         drop((worker, db));
         let _ = std::fs::remove_dir_all(dir);
@@ -177,8 +214,8 @@ mod tests {
         for _ in 0..7 {
             client = client.create("http://example.invalid/login").await.unwrap().cancel().await.unwrap();
         }
-        client = client.heartbeat().await.unwrap();
-        assert!(client.heartbeat().await.is_err());
+        let error = client.heartbeat().await.err().expect("reauthentication required");
+        assert!(error.get_ref().is_some_and(|inner| inner.is::<ReauthenticationRequired>()));
         timeout(Duration::from_secs(3), revoked.changed()).await.unwrap().unwrap();
         assert!(*revoked.borrow());
         assert!(timeout(Duration::from_secs(3), server).await.unwrap().unwrap().is_err());
@@ -187,7 +224,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closed_loss_source_is_loss_for_late_waiter() {
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        drop(sender);
+        timeout(Duration::from_millis(100), LossSignal(receiver).wait())
+            .await
+            .expect("closed source means loss");
+    }
+
+    #[tokio::test]
+    async fn final_control_reply_requires_reauthentication() {
+        let (worker, db, dir) = broker_database::tests::fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let socket = dir.join("last-control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            broker_session::run(Peer::authenticate(stream, uid).unwrap(), Authority(Some(session))).await
+        });
+        let mut client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
+        let loss = client.loss_signal();
+        for _ in 0..7 {
+            client = client.create("http://example.invalid/login").await.unwrap().cancel().await.unwrap();
+        }
+        let error = client
+            .create("http://example.invalid/login")
+            .await
+            .err()
+            .expect("reauthentication required");
+        assert!(error.get_ref().is_some_and(|inner| inner.is::<ReauthenticationRequired>()));
+        timeout(Duration::from_secs(3), loss.wait()).await.unwrap();
+        assert!(timeout(Duration::from_secs(3), server).await.unwrap().unwrap().is_err());
+        drop((worker, db));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn control_reply_can_precede_an_outstanding_heartbeat_reply() {
+        ordering(false).await;
+    }
+
+    #[tokio::test]
+    async fn final_automatic_heartbeat_requires_reauthentication() {
+        ordering(true).await;
+    }
+
+    async fn ordering(exhaust: bool) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (_, db, dir) = broker_database::tests::fixture();
         let socket = dir.join("ordering.sock");
@@ -221,10 +305,23 @@ mod tests {
             let mut byte = [0; 1];
             let _ = stream.read(&mut byte).await;
         });
-        let client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
-        let client = client.create("http://example.invalid/login").await.unwrap();
-        assert_eq!(client.warning(), Some("http://example.invalid/login"));
-        drop(client);
+        let mut client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
+        let loss = client.loss_signal();
+        if exhaust {
+            // Thirteen previous post-admission frames leave one normal
+            // control plus the reserved final client allowance.
+            client.sent = 13;
+        }
+        let result = client.create("http://example.invalid/login").await;
+        if exhaust {
+            let error = result.err().expect("reauthentication required");
+            assert!(error.get_ref().is_some_and(|inner| inner.is::<ReauthenticationRequired>()));
+        } else {
+            let client = result.unwrap();
+            assert_eq!(client.warning(), Some("http://example.invalid/login"));
+            drop(client);
+        }
+        timeout(Duration::from_secs(3), loss.wait()).await.unwrap();
         timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
@@ -271,7 +368,11 @@ impl Client {
     /// incomplete framing, timeout, overflow, or client drop. This is a loss
     /// notification, not proof that external work has stopped or rolled back.
     /// A receiver conveys no socket or session authority.
-    pub fn revocation(&self) -> tokio::sync::watch::Receiver<bool> {
+    pub fn loss_signal(&self) -> LossSignal {
+        LossSignal(self._reader.revocation())
+    }
+
+    fn revocation(&self) -> tokio::sync::watch::Receiver<bool> {
         self._reader.revocation()
     }
 
@@ -336,7 +437,9 @@ impl Client {
     /// Call at least once per second while idle. Every heartbeat and control
     /// frame consumes the same finite broker budget. We reserve the last frame
     /// rather than returning an apparently usable client as the broker closes
-    /// it. Reauthentication requires a new ticket and client; an attempt or
+    /// it. Consuming the final client allowance returns an `io::Error` whose
+    /// inner error is `ReauthenticationRequired`, even if the operation itself
+    /// succeeded. A new ticket and client are required; an attempt or
     /// confirmation is never carried to that new connection.
     pub async fn heartbeat(mut self) -> io::Result<Self> {
         if self.exchange(&[2], 2).await? != [2] {
@@ -362,11 +465,11 @@ impl Client {
                         if reply == [2] && expected != 2 && outstanding > 0 {
                             outstanding -= 1;
                             if let Some(response) = response.take() {
-                                return Ok(response);
+                                return self.finish(response);
                             }
                         } else if reply.first() == Some(&expected) && response.is_none() {
                             if outstanding == 0 {
-                                return Ok(reply);
+                                return self.finish(reply);
                             }
                             response = Some(reply);
                         } else {
@@ -385,13 +488,21 @@ impl Client {
     }
 
     async fn send(&mut self, frame: &[u8]) -> io::Result<()> {
-        if *self.revocation().borrow()
-            || self.started.elapsed() >= super::broker_session::SESSION_LIFETIME
-            || self.sent >= super::broker_session::MAX_HEARTBEATS - 1
-        {
+        if *self.revocation().borrow() || self.started.elapsed() >= super::broker_session::SESSION_LIFETIME {
             return Err(rejected());
+        }
+        if self.sent >= super::broker_session::MAX_HEARTBEATS - 1 {
+            return Err(reauthentication_required());
         }
         self.sent += 1;
         self.writer.send(frame).await
+    }
+
+    fn finish(&self, reply: Vec<u8>) -> io::Result<Vec<u8>> {
+        if self.sent >= super::broker_session::MAX_HEARTBEATS - 1 {
+            Err(reauthentication_required())
+        } else {
+            Ok(reply)
+        }
     }
 }

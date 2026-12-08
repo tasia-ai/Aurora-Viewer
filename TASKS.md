@@ -1,7 +1,8 @@
 # Aurora Viewer — task tracking
 - 🔧 Private Linux broker control client: connection-owned control with bounded
   frames, UID checking, single attempt, heartbeat, idle connection-loss watch,
-  shared finite frame budget and untrusted confirmations. New connections never
+  shared finite frame budget, late-safe loss observation, typed reauthentication
+  on the final allowance and untrusted confirmations. New connections never
   retain earlier attempts or confirmation. The wire protocol has no version
   handshake; production integration remains blocked on a mandatory negotiated
   version with no downgrade and authenticated UI.
