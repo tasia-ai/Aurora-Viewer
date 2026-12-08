@@ -273,7 +273,12 @@ pub struct TerrainPlan {
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
-fn captured_terrain_plan(frame: u64, draws: &[DrawCmd], captured: &[LitTerrainResources], terrain_offset: usize) -> Result<TerrainPlan, Error> {
+fn captured_terrain_plan(
+    frame: u64,
+    draws: &[DrawCmd],
+    captured: &[LitTerrainResources],
+    terrain_offset: usize,
+) -> Result<TerrainPlan, Error> {
     let end = terrain_offset.checked_add(draws.len()).ok_or(Error::InvalidPlan)?;
     let entries = captured.get(terrain_offset..end).ok_or(Error::InvalidPlan)?;
     let mut batches: Vec<TerrainBatch> = Vec::new();
@@ -281,10 +286,25 @@ fn captured_terrain_plan(frame: u64, draws: &[DrawCmd], captured: &[LitTerrainRe
         if entry.frame != frame {
             return Err(Error::InvalidFrame);
         }
-        let slots: [u32; 17] = entry.slots.get(..17).ok_or(Error::InvalidPlan)?.try_into().map_err(|_| Error::InvalidPlan)?;
-        let locations: [(u32, u32); 17] = entry.pages.locations.get(..17).ok_or(Error::InvalidPlan)?.try_into().map_err(|_| Error::InvalidPlan)?;
+        let slots: [u32; 17] = entry
+            .slots
+            .get(..17)
+            .ok_or(Error::InvalidPlan)?
+            .try_into()
+            .map_err(|_| Error::InvalidPlan)?;
+        let locations: [(u32, u32); 17] = entry
+            .pages
+            .locations
+            .get(..17)
+            .ok_or(Error::InvalidPlan)?
+            .try_into()
+            .map_err(|_| Error::InvalidPlan)?;
         // Terrain pages precede all lighting pages in the captured list.
-        let page_count = locations.iter().map(|(page, _)| *page as usize + 1).max().ok_or(Error::InvalidPlan)?;
+        let page_count = locations
+            .iter()
+            .map(|(page, _)| *page as usize + 1)
+            .max()
+            .ok_or(Error::InvalidPlan)?;
         let pages = entry.pages.pages.get(..page_count).ok_or(Error::InvalidPlan)?.to_vec();
         let resources = TerrainResources { slots, locations, pages };
         if let Some(last) = batches.last_mut() {
@@ -293,10 +313,18 @@ fn captured_terrain_plan(frame: u64, draws: &[DrawCmd], captured: &[LitTerrainRe
                 continue;
             }
         }
-        batches.push(TerrainBatch { draws: index..index + 1, resources });
+        batches.push(TerrainBatch {
+            draws: index..index + 1,
+            resources,
+        });
     }
     terrain_direct_draws(draws, &batches)?;
-    Ok(TerrainPlan { frame, draws: draws.to_vec(), batches, terrain_offset })
+    Ok(TerrainPlan {
+        frame,
+        draws: draws.to_vec(),
+        batches,
+        terrain_offset,
+    })
 }
 
 /// Validate the complete ordered submission before starting a render pass.
@@ -333,7 +361,15 @@ pub struct TerrainSubmission {
 impl TerrainSubmission {
     /// Bindings and pipelines must be built in plan order from the same
     /// snapshot; keep that snapshot's scene alive for the entire pass.
-    pub fn new(device: &wgpu::Device, frame: u64, draws: &[DrawCmd], plan: &[TerrainBatch], resources: Vec<(TerrainBindings, wgpu::RenderPipeline)>, textures: u32, samplers: u32) -> Result<Self, Error> {
+    pub fn new(
+        device: &wgpu::Device,
+        frame: u64,
+        draws: &[DrawCmd],
+        plan: &[TerrainBatch],
+        resources: Vec<(TerrainBindings, wgpu::RenderPipeline)>,
+        textures: u32,
+        samplers: u32,
+    ) -> Result<Self, Error> {
         if resources.iter().any(|(bindings, _)| bindings.frame != frame) {
             return Err(Error::InvalidFrame);
         }
@@ -600,7 +636,11 @@ mod dynamic_slot_tests {
 #[cfg(any(test, target_arch = "wasm32"))]
 fn water_environment_slots(slots: &DynamicSlots) -> Vec<u32> {
     let mut result = vec![0];
-    for slot in slots.water.iter().chain(&slots.sky).copied()
+    for slot in slots
+        .water
+        .iter()
+        .chain(&slots.sky)
+        .copied()
         .chain(slots.projectors.iter().flatten().copied())
         .chain(slots.snow.iter().copied())
     {
@@ -616,16 +656,29 @@ fn water_environment_slots(slots: &DynamicSlots) -> Vec<u32> {
 #[test]
 fn water_snapshot_preserves_order_and_refuses_stale_or_invalid_draws() {
     let draw = |first_index, record| DrawCmd {
-        index_count: 3, first_index, base_vertex: -2, record, bounds: [0.0; 4],
+        index_count: 3,
+        first_index,
+        base_vertex: -2,
+        record,
+        bounds: [0.0; 4],
     };
-    let plan = WaterPlan { frame: 9, draws: vec![draw(6, 2), draw(0, 1), draw(6, 2)] };
+    let plan = WaterPlan {
+        frame: 9,
+        draws: vec![draw(6, 2), draw(0, 1), draw(6, 2)],
+    };
     let direct = plan.direct_draws(9, 9, 3).unwrap();
     assert_eq!(direct.iter().map(|d| d.indices.clone()).collect::<Vec<_>>(), vec![6..9, 0..3, 6..9]);
-    assert_eq!(direct.iter().map(|d| d.instances.clone()).collect::<Vec<_>>(), vec![2..3, 1..2, 2..3]);
+    assert_eq!(
+        direct.iter().map(|d| d.instances.clone()).collect::<Vec<_>>(),
+        vec![2..3, 1..2, 2..3]
+    );
     assert_eq!(plan.direct_draws(10, 9, 3), Err(Error::InvalidFrame));
     assert_eq!(plan.direct_draws(9, 8, 3), Err(Error::InvalidDraw));
     assert_eq!(plan.direct_draws(9, 9, 2), Err(Error::InvalidDraw));
-    let overflow = WaterPlan { frame: 9, draws: vec![draw(u32::MAX, 0)] };
+    let overflow = WaterPlan {
+        frame: 9,
+        draws: vec![draw(u32::MAX, 0)],
+    };
     assert_eq!(overflow.direct_draws(9, u64::MAX, 3), Err(Error::InvalidDraw));
 }
 
@@ -641,13 +694,16 @@ impl WaterPlan {
         if self.frame != frame {
             return Err(Error::InvalidFrame);
         }
-        self.draws.iter().map(|draw| {
-            let direct = direct_draw(draw).ok_or(Error::InvalidDraw)?;
-            if u64::from(direct.indices.end) > index_count || draw.record as usize >= record_count {
-                return Err(Error::InvalidDraw);
-            }
-            Ok(direct)
-        }).collect()
+        self.draws
+            .iter()
+            .map(|draw| {
+                let direct = direct_draw(draw).ok_or(Error::InvalidDraw)?;
+                if u64::from(direct.indices.end) > index_count || draw.record as usize >= record_count {
+                    return Err(Error::InvalidDraw);
+                }
+                Ok(direct)
+            })
+            .collect()
     }
 }
 
@@ -927,6 +983,7 @@ pub struct TerrainBindings {
     mapping_group_index: u32,
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 const TERRAIN_MAPPING_ENTRIES: usize = 17;
 #[cfg(any(test, target_arch = "wasm32"))]
 const TERRAIN_MAPPING_BYTES: usize = TERRAIN_MAPPING_ENTRIES * std::mem::size_of::<[u32; 4]>();
@@ -998,15 +1055,27 @@ impl TerrainBindings {
         let mapping = terrain_mapping(&resources.slots, &resources.locations)?;
         let mapping_shader = terrain_mapping_shader(mapping_group);
         let materials = Bindings::with_environment(
-            device, textures, samplers, &captured.slots, &snapshot.locations, &snapshot.pages, Some(frame),
+            device,
+            textures,
+            samplers,
+            &captured.slots,
+            &snapshot.locations,
+            &snapshot.pages,
+            Some(frame),
         )?;
         let page = *resources.pages.first().ok_or(Error::InvalidPlan)?;
-        let view = snapshot.pages.iter().find(|(id, _)| *id == page)
-            .map(|(_, view)| view).ok_or(Error::MissingPage(page))?;
-        let mut entries: Vec<_> = (0..4).map(|binding| wgpu::BindGroupEntry {
-            binding,
-            resource: wgpu::BindingResource::TextureView(view),
-        }).collect();
+        let view = snapshot
+            .pages
+            .iter()
+            .find(|(id, _)| *id == page)
+            .map(|(_, view)| view)
+            .ok_or(Error::MissingPage(page))?;
+        let mut entries: Vec<_> = (0..4)
+            .map(|binding| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            })
+            .collect();
         entries.push(wgpu::BindGroupEntry {
             binding: 4,
             resource: wgpu::BindingResource::Sampler(&snapshot.sampler),
@@ -1115,7 +1184,12 @@ mod terrain_binding_tests {
 
     #[test]
     fn sky_capture_checks_every_dynamic_slot_page_budget_and_frame() {
-        let sky = SkySlots { sun: 1, moon: 2, rainbow: 3, halo: 4 };
+        let sky = SkySlots {
+            sun: 1,
+            moon: 2,
+            rainbow: 3,
+            halo: 4,
+        };
         let locations: Vec<_> = (0..5).map(|i| i << LAYER_BITS).collect();
         let capture = sky_resources(7, 7, sky, &locations, |_| true, |_| true, 9, 1, 10).unwrap();
         assert_eq!(capture.slots, [0, 1, 2, 3, 4]);
@@ -1124,14 +1198,28 @@ mod terrain_binding_tests {
         assert!(capture.validate(7, 8, 1, 10).is_err());
         assert!(capture.validate(7, 9, 0, 10).is_err());
         assert!(capture.validate(7, 9, 1, 9).is_err());
-        assert_eq!(sky_resources(7, 8, sky, &locations, |_| true, |_| true, 9, 1, 10), Err(Error::InvalidFrame));
-        assert_eq!(sky_resources(7, 7, sky, &locations, |s| s != 4, |_| true, 9, 1, 10), Err(Error::UnresolvedSlot(4)));
-        assert_eq!(sky_resources(7, 7, sky, &locations, |_| true, |p| p != 3, 9, 1, 10), Err(Error::MissingPage(3)));
+        assert_eq!(
+            sky_resources(7, 8, sky, &locations, |_| true, |_| true, 9, 1, 10),
+            Err(Error::InvalidFrame)
+        );
+        assert_eq!(
+            sky_resources(7, 7, sky, &locations, |s| s != 4, |_| true, 9, 1, 10),
+            Err(Error::UnresolvedSlot(4))
+        );
+        assert_eq!(
+            sky_resources(7, 7, sky, &locations, |_| true, |p| p != 3, 9, 1, 10),
+            Err(Error::MissingPage(3))
+        );
     }
 
     #[test]
     fn sky_capture_reuses_the_white_fallback_for_absent_effects() {
-        let sky = SkySlots { sun: 1, moon: 0, rainbow: 0, halo: 0 };
+        let sky = SkySlots {
+            sun: 1,
+            moon: 0,
+            rainbow: 0,
+            halo: 0,
+        };
         let locations = [3 << LAYER_BITS | 2, 5 << LAYER_BITS | 7];
         let capture = sky_resources(9, 9, sky, &locations, |_| true, |_| true, 6, 1, 7).unwrap();
         assert_eq!(capture.slots, [0, 1, 0, 0, 0]);
@@ -1144,7 +1232,10 @@ mod terrain_binding_tests {
         let capture = SkyResources {
             frame: 7,
             slots: [0, 1, 2, 3, 4],
-            pages: EnvironmentPages { pages: vec![0], locations: (0..5).map(|i| (0, i)).collect() },
+            pages: EnvironmentPages {
+                pages: vec![0],
+                locations: (0..5).map(|i| (0, i)).collect(),
+            },
         };
         let source = capture.scene_wgsl(&[(4, 4)]).unwrap();
         let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
@@ -1160,7 +1251,12 @@ mod terrain_binding_tests {
         .validate(&module)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         let native = include_str!("../shaders/env.wgsl");
-        for field in ["frame.tex_slots.y", "frame.tex_slots.z", "frame.sky_optics_tex.x", "frame.sky_optics_tex.y"] {
+        for field in [
+            "frame.tex_slots.y",
+            "frame.tex_slots.z",
+            "frame.sky_optics_tex.x",
+            "frame.sky_optics_tex.y",
+        ] {
             assert!(native.contains(field));
         }
     }
@@ -1182,8 +1278,20 @@ mod terrain_binding_tests {
     fn lit_terrain_capture_includes_dynamic_slots_and_checks_limits_and_frame() {
         let terrain = [1; 17];
         let locations: Vec<_> = (0..24).map(|i| i << LAYER_BITS).collect();
-        let capture = lit_terrain_resources(9, 9, &terrain, &[Some(2), None, Some(3)], &[4, 5], &locations,
-            |_| true, |_| true, 10, 1, 11).unwrap();
+        let capture = lit_terrain_resources(
+            9,
+            9,
+            &terrain,
+            &[Some(2), None, Some(3)],
+            &[4, 5],
+            &locations,
+            |_| true,
+            |_| true,
+            10,
+            1,
+            11,
+        )
+        .unwrap();
         assert_eq!(&capture.slots[17..], &[0, 2, 3, 4, 5]);
         assert_eq!(capture.pages.pages, vec![1, 0, 2, 3, 4, 5]);
         assert_eq!(capture.validate(10, 10, 1, 11), Err(Error::InvalidFrame));
@@ -1191,14 +1299,22 @@ mod terrain_binding_tests {
         assert!(capture.validate(9, 10, 0, 11).is_err());
         assert!(capture.validate(9, 10, 1, 10).is_err());
         assert_eq!(capture.validate(9, 10, 1, 11), Ok(()));
-        assert_eq!(lit_terrain_resources(9, 10, &terrain, &[], &[], &locations,
-            |_| true, |_| true, 10, 1, 11), Err(Error::InvalidFrame));
-        assert_eq!(lit_terrain_resources(9, 9, &terrain, &[Some(2)], &[], &locations,
-            |slot| slot != 2, |_| true, 10, 1, 11), Err(Error::UnresolvedSlot(2)));
-        assert_eq!(lit_terrain_resources(9, 9, &terrain, &[], &[4], &locations,
-            |_| true, |page| page != 4, 10, 1, 11), Err(Error::MissingPage(4)));
-        assert_eq!(lit_terrain_resources(9, 9, &terrain[..16], &[], &[], &locations,
-            |_| true, |_| true, 10, 1, 11), Err(Error::InvalidPlan));
+        assert_eq!(
+            lit_terrain_resources(9, 10, &terrain, &[], &[], &locations, |_| true, |_| true, 10, 1, 11),
+            Err(Error::InvalidFrame)
+        );
+        assert_eq!(
+            lit_terrain_resources(9, 9, &terrain, &[Some(2)], &[], &locations, |slot| slot != 2, |_| true, 10, 1, 11),
+            Err(Error::UnresolvedSlot(2))
+        );
+        assert_eq!(
+            lit_terrain_resources(9, 9, &terrain, &[], &[4], &locations, |_| true, |page| page != 4, 10, 1, 11),
+            Err(Error::MissingPage(4))
+        );
+        assert_eq!(
+            lit_terrain_resources(9, 9, &terrain[..16], &[], &[], &locations, |_| true, |_| true, 10, 1, 11),
+            Err(Error::InvalidPlan)
+        );
     }
 
     #[test]
@@ -1878,10 +1994,13 @@ impl TextureTable {
         )?;
         // Build from the same authoritative capture as the lists, including
         // masked PBR terrain. Never consult a later live texture table.
-        let classic = slots.terrain[..lists.terrain.len()].iter()
+        let classic = slots.terrain[..lists.terrain.len()]
+            .iter()
             .map(|terrain| classic_terrain_slots(terrain))
             .collect::<Result<Vec<_>, _>>()?;
-        let lit_terrain = classic.into_iter().chain(slots.terrain[lists.terrain.len()..].iter().cloned())
+        let lit_terrain = classic
+            .into_iter()
+            .chain(slots.terrain[lists.terrain.len()..].iter().cloned())
             .map(|terrain| {
                 lit_terrain_resources(
                     frame,
@@ -1900,7 +2019,12 @@ impl TextureTable {
             .collect::<Result<Vec<_>, _>>()?;
         let terrain_classic = captured_terrain_plan(frame, &lists.terrain, &lit_terrain, 0)?;
         let terrain_pbr = captured_terrain_plan(frame, &lists.terrain_pbr, &lit_terrain, lists.terrain.len())?;
-        let terrain_mask = captured_terrain_plan(frame, &lists.terrain_mask, &lit_terrain, lists.terrain.len() + lists.terrain_pbr.len())?;
+        let terrain_mask = captured_terrain_plan(
+            frame,
+            &lists.terrain_mask,
+            &lit_terrain,
+            lists.terrain.len() + lists.terrain_pbr.len(),
+        )?;
         let mut all = slots.for_draw(0..slots.particles.len(), true)?;
         all.extend(slots.terrain.iter().flatten().copied());
         all.extend(slots.sky.iter().copied());
@@ -1928,7 +2052,10 @@ impl TextureTable {
             terrain_classic,
             terrain_pbr,
             terrain_mask,
-            water: WaterPlan { frame, draws: lists.water.clone() },
+            water: WaterPlan {
+                frame,
+                draws: lists.water.clone(),
+            },
         })
     }
 
@@ -2011,20 +2138,37 @@ impl Bindings {
             return Err(Error::InvalidFrame);
         }
         let limits = device.limits();
-        sky.validate(frame, textures.min(limits.max_sampled_textures_per_shader_stage),
-            samplers.min(limits.max_samplers_per_shader_stage), limits.max_bindings_per_bind_group)?;
+        sky.validate(
+            frame,
+            textures.min(limits.max_sampled_textures_per_shader_stage),
+            samplers.min(limits.max_samplers_per_shader_stage),
+            limits.max_bindings_per_bind_group,
+        )?;
         if environment_pages(&sky.slots, &snapshot.locations, u32::MAX)? != sky.pages {
             return Err(Error::InvalidPlan);
         }
-        let materials = Self::with_environment(device, textures, samplers, &sky.slots,
-            &snapshot.locations, &snapshot.pages, Some(frame))?;
+        let materials = Self::with_environment(
+            device,
+            textures,
+            samplers,
+            &sky.slots,
+            &snapshot.locations,
+            &snapshot.pages,
+            Some(frame),
+        )?;
         let white_page = *sky.pages.pages.first().ok_or(Error::InvalidPlan)?;
-        let white = snapshot.pages.iter().find(|(page, _)| *page == white_page)
-            .map(|(_, view)| view).ok_or(Error::MissingPage(white_page))?;
-        let mut entries: Vec<_> = (0..4).map(|binding| wgpu::BindGroupEntry {
-            binding,
-            resource: wgpu::BindingResource::TextureView(white),
-        }).collect();
+        let white = snapshot
+            .pages
+            .iter()
+            .find(|(page, _)| *page == white_page)
+            .map(|(_, view)| view)
+            .ok_or(Error::MissingPage(white_page))?;
+        let mut entries: Vec<_> = (0..4)
+            .map(|binding| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(white),
+            })
+            .collect();
         entries.push(wgpu::BindGroupEntry {
             binding: 4,
             resource: wgpu::BindingResource::Sampler(&snapshot.sampler),
@@ -2054,22 +2198,40 @@ impl Bindings {
             return Err(Error::InvalidFrame);
         }
         let slots = water_environment_slots(&snapshot.slots);
-        let materials = Self::with_environment(device, textures, samplers, &slots,
-            &snapshot.locations, &snapshot.pages, Some(frame))?;
+        let materials = Self::with_environment(
+            device,
+            textures,
+            samplers,
+            &slots,
+            &snapshot.locations,
+            &snapshot.pages,
+            Some(frame),
+        )?;
         let white_page = snapshot.locations.first().ok_or(Error::UnresolvedSlot(0))? >> LAYER_BITS;
-        let white = snapshot.pages.iter().find(|(page, _)| *page == white_page)
-            .map(|(_, view)| view).ok_or(Error::MissingPage(white_page))?;
-        let mut entries: Vec<_> = (0..4).map(|binding| wgpu::BindGroupEntry {
-            binding, resource: wgpu::BindingResource::TextureView(white),
-        }).collect();
+        let white = snapshot
+            .pages
+            .iter()
+            .find(|(page, _)| *page == white_page)
+            .map(|(_, view)| view)
+            .ok_or(Error::MissingPage(white_page))?;
+        let mut entries: Vec<_> = (0..4)
+            .map(|binding| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(white),
+            })
+            .collect();
         entries.push(wgpu::BindGroupEntry {
-            binding: 4, resource: wgpu::BindingResource::Sampler(&snapshot.sampler),
+            binding: 4,
+            resource: wgpu::BindingResource::Sampler(&snapshot.sampler),
         });
         entries.extend(materials.environment.iter().enumerate().map(|(index, view)| wgpu::BindGroupEntry {
-            binding: 5 + index as u32, resource: wgpu::BindingResource::TextureView(view),
+            binding: 5 + index as u32,
+            resource: wgpu::BindingResource::TextureView(view),
         }));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("portable water pages"), layout: &materials.layout, entries: &entries,
+            label: Some("portable water pages"),
+            layout: &materials.layout,
+            entries: &entries,
         });
         Ok((materials, group))
     }
@@ -2273,7 +2435,10 @@ mod tests {
         let captured = || LitTerrainResources {
             frame: 7,
             slots: vec![0; 18],
-            pages: EnvironmentPages { pages: vec![3], locations: vec![(0, 0); 18] },
+            pages: EnvironmentPages {
+                pages: vec![3],
+                locations: vec![(0, 0); 18],
+            },
         };
         let mut draws = vec![draw(1), draw(2)];
         let mut entries = vec![captured(), captured()];

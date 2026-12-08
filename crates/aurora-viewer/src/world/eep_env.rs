@@ -35,8 +35,6 @@ use uuid::Uuid;
 pub const TRANSITION_DEFAULT: f32 = 5.0;
 /// LLEnvironment::TRANSITION_FAST (s): answers received while teleporting.
 pub const TRANSITION_FAST: f32 = 1.0;
-/// LLEnvironment::TRANSITION_ALTITUDE (s): sky track switches.
-pub const TRANSITION_ALTITUDE: f32 = 5.0;
 
 /// Where a fixed sky or water of the local environment comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
