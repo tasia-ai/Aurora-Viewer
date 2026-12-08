@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🟡 Browser offline plaza presentation restored: the ordinary offline startup presents the plaza alone again instead of failing on the unavailable effect state that the full terrain pass still requires. Both the plaza and the opt-in limited terrain preview submitted advancing frames with nonzero GPU readback in local Chrome on an AMD RDNA 3 adapter; human visual validation remains pending.
 - 🟡 Limited browser terrain routing (human request): the explicitly opted-in offline terrain preview accepts selected sky parameters without claiming unavailable effect state; the ordinary lighting path remains fail-closed. Local Chrome on an AMD RDNA 3 adapter submitted continuous frames with nonzero GPU readback; the captured preview remains visibly incomplete and labels missing effects. Human validation remains pending.
 - 🔧 Browser limited terrain preview: explicit `?limited-terrain=1` opt-in draws
   the uploaded offline mesh with its camera; AO, shadows, probes, sky, water,

@@ -245,15 +245,10 @@ impl ApplicationHandler for App {
                             status(&format!("Renderer unavailable: {error}"));
                             return;
                         }
-                    }
-                    let lighting_result = if limited_terrain {
-                        renderer.set_limited_terrain_lighting(lighting)
-                    } else {
-                        renderer.set_demo_lighting(lighting)
-                    };
-                    if let Err(error) = lighting_result {
-                        status(&format!("Renderer unavailable: demo lighting {error}"));
-                        return;
+                        if let Err(error) = renderer.set_limited_terrain_lighting(lighting) {
+                            status(&format!("Renderer unavailable: demo lighting {error}"));
+                            return;
+                        }
                     }
                     // The plaza's blank material is not a substitute for the
                     // terrain composition and its actual layer textures.
@@ -262,7 +257,7 @@ impl ApplicationHandler for App {
                         if limited_terrain {
                             "limited preview: geometry uploaded; no textures, AO, shadows or probes"
                         } else {
-                            "geometry uploaded; missing:terrain-pipeline-ramp-and-eep-lighting"
+                            "geometry uploaded; not drawn: composition ramp and per-fragment EEP lighting are not connected"
                         },
                     );
                     if let Err(error) = upload_camera(&mut renderer, width, height).await {
@@ -317,8 +312,10 @@ impl ApplicationHandler for App {
                     }
                     status(if diagnostic_failed {
                         "Limited offline preview submitted; GPU diagnostic failed. AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid."
-                    } else {
+                    } else if limited_terrain {
                         "Limited offline preview: AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid."
+                    } else {
+                        "Offline plaza preview: terrain, AO, shadows, probes, sky, water, textures and haze are absent. No grid."
                     });
                     let pending = runtime.borrow().pending_size;
                     if let Some((width, height)) = pending {
