@@ -15,6 +15,7 @@ struct OfflineShadow {
     matrices: [glam::Mat4; 3],
     _splits: [f32; 3],
     tile_size: u32,
+    produced_frame: Option<(u32, u32, u64)>,
 }
 
 fn shadow_atlas_side(cascade: u32, limit: u32) -> Result<u32, String> {
@@ -600,7 +601,7 @@ impl<'window> PortableRenderer<'window> {
         if invalid.is_some() || out_of_memory.is_some() {
             return Err("shadow atlas allocation failed".into());
         }
-        self.offline_shadow = Some(OfflineShadow { _texture: texture, view, matrices, _splits: splits, tile_size: camera.shadow_size });
+        self.offline_shadow = Some(OfflineShadow { _texture: texture, view, matrices, _splits: splits, tile_size: camera.shadow_size, produced_frame: None });
         Ok(())
     }
 
@@ -608,7 +609,10 @@ impl<'window> PortableRenderer<'window> {
     /// This does not connect the atlas to lighting or support the full viewer.
     /// The caller must report unsupported caster categories rather than silently
     /// treating their absence as a complete shadow map.
-    pub async fn produce_offline_shadow(&self, alpha_casters: bool, skinned_casters: bool) -> Result<(), String> {
+    pub async fn produce_offline_shadow(&mut self, alpha_casters: bool, skinned_casters: bool, generation: u64) -> Result<(), String> {
+        if let Some(shadow) = &mut self.offline_shadow {
+            shadow.produced_frame = None;
+        }
         validate_shadow_casters(alpha_casters, skinned_casters)?;
         if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
             return Err("shadow pass requires the offline renderer".into());
@@ -707,7 +711,19 @@ impl<'window> PortableRenderer<'window> {
         if invalid.is_some() || out_of_memory.is_some() {
             return Err("offline shadow pass failed".into());
         }
+        if let Some(shadow) = &mut self.offline_shadow {
+            shadow.produced_frame = Some((self.config.width, self.config.height, generation));
+        }
         Ok(())
+    }
+
+    /// An allocated or failed atlas is not a shadow result for any frame.
+    pub(crate) fn offline_shadow_view(
+        &self, width: u32, height: u32, generation: u64,
+    ) -> Result<&wgpu::TextureView, &'static str> {
+        let shadow = self.offline_shadow.as_ref().ok_or("offline shadow atlas is missing")?;
+        validate_shadow_frame(shadow.produced_frame, (width, height, generation))?;
+        Ok(&shadow.view)
     }
 
     /// Retain the supplied environment without enabling the incomplete terrain pass.
@@ -842,6 +858,14 @@ fn ao_frame_matches(produced: (u32, u32, u64), requested: (u32, u32, u64)) -> bo
     produced.0 != 0 && produced.1 != 0 && produced == requested
 }
 
+fn validate_shadow_frame(produced: Option<(u32, u32, u64)>, requested: (u32, u32, u64)) -> Result<(), &'static str> {
+    let produced = produced.ok_or("offline shadow frame is missing")?;
+    if !ao_frame_matches(produced, requested) {
+        return Err("offline shadow generation or size mismatch");
+    }
+    Ok(())
+}
+
 fn validate_ao_frame(produced: Option<(u32, u32, u64)>, requested: (u32, u32, u64)) -> Result<(), &'static str> {
     let produced = produced.ok_or("offline terrain AO is missing")?;
     if !ao_frame_matches(produced, requested) {
@@ -869,6 +893,16 @@ fn validate_ao_projection(projection: glam::Mat4, quality: u8) -> Result<(), Str
 #[cfg(test)]
 mod offline_ao_tests {
     use super::*;
+
+    #[test]
+    fn shadow_atlas_requires_a_successful_matching_frame() {
+        let frame = (640, 480, 12);
+        assert_eq!(validate_shadow_frame(None, frame), Err("offline shadow frame is missing"));
+        assert!(validate_shadow_frame(Some(frame), frame).is_ok());
+        assert!(validate_shadow_frame(Some(frame), (640, 480, 13)).is_err());
+        assert!(validate_shadow_frame(Some(frame), (480, 640, 12)).is_err());
+        assert!(validate_shadow_frame(Some((0, 480, 12)), (0, 480, 12)).is_err());
+    }
 
     #[test]
     fn terrain_ao_requires_the_submitted_generation_and_size() {
