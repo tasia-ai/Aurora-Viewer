@@ -14,9 +14,19 @@ const TERRAIN_SOURCE: &str = include_str!("shaders/portable_terrain.wgsl");
 pub(crate) struct OfflineTerrain {
     layout: wgpu::BindGroupLayout,
     ao_layout: wgpu::BindGroupLayout,
+    shadow_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
+}
+
+/// Matches TerrainShadows in portable_terrain.wgsl; supplied by the future frame bridge.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct TerrainShadows {
+    cascade_vp: [[[f32; 4]; 4]; 3],
+    splits: [f32; 4],
+    flags: [u32; 4],
 }
 
 /// Values must come from the shared EEP/atmosphere calculations, not the
@@ -175,9 +185,40 @@ impl OfflineTerrain {
                 },
             ],
         });
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("offline terrain shadows"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<TerrainShadows>() as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("offline terrain"),
-            bind_group_layouts: &[Some(&layout), Some(&ao_layout)],
+            bind_group_layouts: &[Some(&layout), Some(&ao_layout), Some(&shadow_layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -214,7 +255,7 @@ impl OfflineTerrain {
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(format!("offline terrain initialization failed: {error}"));
         }
-        Ok(Self { layout, ao_layout, pipeline, frame_buffer, frame_bind_group })
+        Ok(Self { layout, ao_layout, shadow_layout, pipeline, frame_buffer, frame_bind_group })
     }
 
     /// Bind the producer's actual result; never substitute a neutral AO texture.
@@ -653,7 +694,21 @@ mod tests {
         assert_eq!(members.iter().map(|m| m.offset).collect::<Vec<_>>(), [0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272]);
         let mut bindings: Vec<_> = module.global_variables.iter().filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding))).collect();
         bindings.sort_unstable();
-        assert_eq!(bindings, [(0, 0), (1, 0), (1, 1)]);
+        assert_eq!(bindings, [(0, 0), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2)]);
+        let shadows = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("TerrainShadows")).expect("shadow uniform").1;
+        let naga::TypeInner::Struct { span, members } = &shadows.inner else { panic!("shadow uniform is not a struct") };
+        assert_eq!(*span as usize, std::mem::size_of::<TerrainShadows>());
+        assert_eq!(members.iter().map(|m| m.offset).collect::<Vec<_>>(), [0, 192, 208]);
+        for expression in [
+            "let texel = 2.0 / f32(textureDimensions(",
+            "let spacing = clamp(half_uv * (2.0 / 3.0), 0.5 * texel, 2.0 * texel);",
+            "var receiver_bias = 2.0 * texel * radius * 2.0 * depth_per_metre;",
+            "let band = (end - start) * 0.15;",
+            "let fade = clamp((splits.z - view_depth) / (splits.z * 0.1), 0.0, 1.0);",
+        ] {
+            let common = include_str!("shaders/common.wgsl");
+            assert!(common.contains(expression) && TERRAIN_SOURCE.contains(expression), "{expression}");
+        }
         assert!(TERRAIN_SOURCE.contains("input.clip.xy * terrain_frame.screen.zw"));
         assert!(TERRAIN_SOURCE.contains("textureSampleLevel(terrain_ao, terrain_ao_sampler"));
         assert!(TERRAIN_SOURCE.contains("terrain_frame.effects.z, ao, terrain_frame.modes.x"));

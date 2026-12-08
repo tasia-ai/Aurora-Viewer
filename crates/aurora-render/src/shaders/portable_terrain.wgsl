@@ -120,6 +120,83 @@ struct TerrainFrame {
 @group(1) @binding(0) var terrain_ao: texture_2d<f32>;
 @group(1) @binding(1) var terrain_ao_sampler: sampler;
 
+// common.wgsl cascade_shadow / shadow_factor, for the main terrain view.
+// The producer supplies the same matrices, splits and diagnostic flags.
+struct TerrainShadows {
+    cascade_vp: array<mat4x4<f32>, 3>,
+    splits: vec4<f32>,
+    // enabled, light_mode.z, reserved, reserved
+    flags: vec4<u32>,
+}
+@group(2) @binding(0) var<uniform> terrain_shadows: TerrainShadows;
+@group(2) @binding(1) var terrain_shadow_map: texture_depth_2d;
+@group(2) @binding(2) var terrain_shadow_sampler: sampler_comparison;
+
+fn compact_cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
+    let bias_n = n * (0.02 + 0.04 * f32(cascade));
+    let m = terrain_shadows.cascade_vp[cascade];
+    let lp = m * vec4<f32>(world_pos + bias_n, 1.0);
+    let ndc = lp.xyz / lp.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
+        return -1.0;
+    }
+    let texel = 2.0 / f32(textureDimensions(terrain_shadow_map).x);
+    let radius = 1.0 / max(length(vec3<f32>(m[0].x, m[1].x, m[2].x)), 1e-6);
+    let half_uv = 0.03 * 0.5 / radius;
+    let spacing = clamp(half_uv * (2.0 / 3.0), 0.5 * texel, 2.0 * texel);
+    let span = 3.0 * spacing;
+    var taps = clamp(u32(ceil(span / texel - 1e-3)) + 1u, 4u, 7u);
+    if ((terrain_shadows.flags.y & 0x100u) != 0u) {
+        taps = 4u;
+    }
+    let step = span / f32(taps - 1u);
+    let center = 0.5 * f32(taps - 1u);
+    let tile = vec2<f32>(f32(cascade % 2u), f32(cascade / 2u));
+    let atlas = vec2<f32>(textureDimensions(terrain_shadow_map));
+    let tile_scale = vec2<f32>(0.5, atlas.x / (2.0 * atlas.y));
+    let depth_per_metre = length(vec3<f32>(m[0].z, m[1].z, m[2].z));
+    var receiver_bias = 2.0 * texel * radius * 2.0 * depth_per_metre;
+    if ((terrain_shadows.flags.y & 0x2000u) != 0u) {
+        receiver_bias = 0.0005;
+    }
+    var sum = 0.0;
+    for (var y = 0u; y < taps; y++) {
+        for (var x = 0u; x < taps; x++) {
+            let o = (vec2<f32>(f32(x), f32(y)) - center) * step;
+            let t = clamp(uv + o, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
+            sum += textureSampleCompareLevel(terrain_shadow_map, terrain_shadow_sampler, (t + tile) * tile_scale, ndc.z - receiver_bias);
+        }
+    }
+    return sum / f32(taps * taps);
+}
+
+fn compact_terrain_shadow(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (terrain_shadows.flags.x == 0u) { return 1.0; }
+    let splits = terrain_shadows.splits;
+    // Native terrain passes distance(world_pos, camera) even in legacy mode.
+    let view_depth = distance(world_pos, terrain_frame.camera_pos.xyz);
+    var cascade = 0u;
+    if (view_depth > splits.x) { cascade = 1u; }
+    if (view_depth > splits.y) { cascade = 2u; }
+    if (view_depth > splits.z) { return 1.0; }
+    var s = compact_cascade_shadow(world_pos, n, cascade);
+    if (cascade < 2u) {
+        let start = select(0.0, splits.x, cascade == 1u);
+        let end = select(splits.x, splits.y, cascade == 1u);
+        let band = (end - start) * 0.15;
+        let t = clamp((view_depth - (end - band)) / max(band, 1e-4), 0.0, 1.0);
+        if (t > 0.0) {
+            let next = compact_cascade_shadow(world_pos, n, cascade + 1u);
+            if (s < 0.0) { s = next; }
+            else if (next >= 0.0) { s = mix(s, next, t); }
+        }
+    }
+    if (s < 0.0) { return 1.0; }
+    let fade = clamp((splits.z - view_depth) / (splits.z * 0.1), 0.0, 1.0);
+    return mix(1.0, s, fade);
+}
+
 // common.wgsl ll_atmos_core and ll_haze: sunlit is the same spatially
 // constant term calculated when packing the frame; attenuation and glow are
 // evaluated for each fragment, not interpolated from terrain vertices.
@@ -182,12 +259,16 @@ fn fs_compact_terrain(input: TerrainOutput) -> @location(0) vec4<f32> {
     // common.wgsl screen_uv and ll_irradiance: viewport dimensions, not
     // AO texture dimensions (GTAO may run at half resolution).
     let ao = max(textureSampleLevel(terrain_ao, terrain_ao_sampler, input.clip.xy * terrain_frame.screen.zw, 0.0).r, 0.0);
+    let normal = normalize(input.normal);
+    let raw_shadow = compact_terrain_shadow(input.world_pos, vec3<f32>(0.0, 0.0, 1.0));
+    // env.wgsl lifts the atlas shadow before non-classic terrain shading.
+    let shadow = select(raw_shadow + (1.0 - raw_shadow) * terrain_frame.effects.y, raw_shadow, terrain_frame.modes.y != 0.0);
     let light = CompactTerrainLight(
         terrain_frame.sun_dir.xyz, terrain_frame.sunlit.xyz, terrain_frame.amblit.xyz,
-        terrain_frame.indirect.xyz, terrain_frame.effects.x, terrain_frame.effects.y,
+        terrain_frame.indirect.xyz, shadow, terrain_frame.effects.y,
         terrain_frame.effects.z, ao, terrain_frame.modes.x,
         terrain_frame.modes.y != 0.0, terrain_frame.modes.z != 0.0,
     );
-    let lit = compact_terrain_sun_ambient(compact_terrain_palette(weights), normalize(input.normal), light);
+    let lit = compact_terrain_sun_ambient(compact_terrain_palette(weights), normal, light);
     return vec4<f32>(compact_terrain_haze(lit, input.world_pos - terrain_frame.camera_pos.xyz), 1.0);
 }
