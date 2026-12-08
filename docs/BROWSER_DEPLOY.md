@@ -10,6 +10,8 @@
 > throughout any admission lifetime. Never log ticket values, request or
 > response bodies containing them, or session hashes. The broker, its protocol,
 > concurrency tests and security review do not yet exist.
+> A disconnected Linux stream helper checks kernel peer UID and bounded frames;
+> it creates no listener and does not provide any of the missing broker duties.
 >
 > Schema 3 stores `bridge_tickets` with a SHA-256 ticket hash, the backing
 > session hash and creation/expiry timestamps. Tickets last at most 30 seconds,

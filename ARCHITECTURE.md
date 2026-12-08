@@ -32,6 +32,12 @@ An account-wide one-second issuance interval and a per-session outstanding
 limit are separate controls; expired rows are cleaned for that session only.
 They do not limit distributed attempts across multiple accounts or active
 connections.
+The Linux-only `browser_bridge::broker_transport` is a disconnected stream
+building block: it authenticates an already accepted Unix stream against one
+non-root UID using kernel peer identity and bounds each frame and its deadline.
+It neither creates a listener nor establishes socket-directory permissions,
+limits concurrent connections, redeems tickets or revalidates sessions. Those
+are mandatory responsibilities of a future broker; this is not deployable.
 
 The explicitly opted-in browser limited terrain preview supplies its selected
 sky separately from the full demo lighting readiness check. It cannot enable

@@ -8,6 +8,11 @@
   active-connection limits, post-redemption revalidation and the independently
   restricted private Unix-socket broker require work and security review before
   deployment.
+  A Linux-only stream foundation now checks a configured non-root peer UID and
+  bounds frame length and elapsed read/write time; it does not bind or accept
+  sockets. Linux socket-pair tests are added but cannot run on the Windows agent.
+  A future broker must verify socket-directory ownership and permissions and
+  enforce concurrent-connection limits before accepting streams.
   The isolated PHP run reported a locked write after the subprocess race; the
   test now closes its single-row read cursor before the workers write, and the
   ticket helpers close their cursors before later writes and commit. Rerun the
