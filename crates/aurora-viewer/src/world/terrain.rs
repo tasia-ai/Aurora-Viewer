@@ -469,7 +469,7 @@ mod tests {
         let n = 200;
         for j in 0..n {
             for i in 0..n {
-                sum += noise::turbulence2(i as f32 * 0.37 + 1000.0, j as f32 * 0.41 + 2000.0, 2.0) as f64;
+                sum += aurora_prim::noise::turbulence2(i as f32 * 0.37 + 1000.0, j as f32 * 0.41 + 2000.0, 2.0) as f64;
             }
         }
         let mean = sum / (n * n) as f64;
