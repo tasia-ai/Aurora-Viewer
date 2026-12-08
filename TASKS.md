@@ -1,4 +1,10 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser login authorization prerequisite: a disconnected internal, one-use
+  session-bound grant checks expiry, canonical URI and per-attempt HTTP
+  confirmation; the default authority denies. Synthetic tests only. Broker
+  authentication, request transport, in-flight revocation, deployment
+  configuration and egress controls remain unimplemented; no outbound service
+  is enabled.
 - 🔧 Browser WebSocket fixture: test-only IPv4 loopback endpoint with exact Origin, bounded sockets and frames, one-use synthetic authority and listener-owned revocation cleanup. The human reports nine tests passed on Debian 13 as non-root using the checksum-verified standalone bundle for `47d9d8d06`. Real authentication, grid relay and a deployable production endpoint remain separate work.
 - 🔧 Outbound grid authority: integrate the disconnected test-only prototype
   from `867a9f292`; the human reports nine standalone tests passed on Debian 13

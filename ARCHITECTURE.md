@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The disconnected browser bridge's `login_grant.rs` models a single-use,
+short-lived login authorization bound to one trusted in-memory broker session
+and one canonical URI. HTTP additionally consumes a per-attempt confirmation.
+There is no production authority or network consumer; the grant alone does not
+authorize outbound networking. Integration must enforce revocation during an
+in-flight request as well as pinned address policy and an egress firewall.
+
 The human reports that the checksum-verified standalone WebSocket fixture
 bundle for `47d9d8d06` passed nine tests on Debian 13 as non-root. This
 test-only fixture does not establish real authentication, a grid relay or

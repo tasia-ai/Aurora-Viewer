@@ -39,6 +39,11 @@ mod broker_frame;
 #[cfg(test)]
 mod outbound_policy;
 
+// Internal, disconnected grant state machine. There is deliberately no broker
+// implementation or network consumer yet.
+#[allow(dead_code)]
+mod login_grant;
+
 // Offline policy only; no browser endpoint is enabled.
 #[cfg(test)]
 mod loopback_policy;
