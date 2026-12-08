@@ -154,6 +154,7 @@ struct App {
     canvas: Option<web_sys::HtmlCanvasElement>,
     window: Option<Arc<Window>>,
     runtime: Rc<RefCell<Runtime>>,
+    limited_terrain: bool,
 }
 
 impl ApplicationHandler for App {
@@ -172,6 +173,7 @@ impl ApplicationHandler for App {
         self.window = Some(window.clone());
         status("Starting the viewer renderer…");
         let runtime = self.runtime.clone();
+        let limited_terrain = self.limited_terrain;
         wasm_bindgen_futures::spawn_local(async move {
             let result = aurora_render::PortableRenderer::start_offline_opaque(window.clone(), width, height).await;
             if runtime.borrow().stopped {
@@ -241,11 +243,22 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: demo lighting {error}"));
                         return;
                     }
+                    if limited_terrain {
+                        status("Limited offline preview: AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid.");
+                        if let Err(error) = renderer.enable_limited_offline_terrain().await {
+                            status(&format!("Renderer unavailable: {error}"));
+                            return;
+                        }
+                    }
                     // The plaza's blank material is not a substitute for the
                     // terrain composition and its actual layer textures.
                     diagnostic(
                         "data-offline-terrain",
-                        "geometry uploaded; missing:terrain-pipeline-ramp-and-eep-lighting",
+                        if limited_terrain {
+                            "limited preview: geometry uploaded; no textures, AO, shadows or probes"
+                        } else {
+                            "geometry uploaded; missing:terrain-pipeline-ramp-and-eep-lighting"
+                        },
                     );
                     if let Err(error) = upload_camera(&mut renderer, width, height).await {
                         status(&format!("Renderer unavailable: {error}"));
@@ -298,9 +311,9 @@ impl ApplicationHandler for App {
                         state.renderer = Some(renderer);
                     }
                     status(if diagnostic_failed {
-                        "Limited offline plaza preview submitted; GPU diagnostic failed. Terrain mesh uploaded but terrain material, textures and draws are missing; no sky, water, glow, reflections or grid."
+                        "Limited offline preview submitted; GPU diagnostic failed. AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid."
                     } else {
-                        "Limited offline plaza preview: terrain mesh uploaded but terrain material, textures and draws are missing; no sky, water, glow, reflections or grid."
+                        "Limited offline preview: AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid."
                     });
                     let pending = runtime.borrow().pending_size;
                     if let Some((width, height)) = pending {
@@ -401,6 +414,16 @@ pub fn stop_renderer() {
 
 #[wasm_bindgen]
 pub fn start_renderer() -> Result<(), JsValue> {
+    start_renderer_impl(false)
+}
+
+/// Separate explicit opt-in; the ordinary startup remains fail-closed.
+#[wasm_bindgen]
+pub fn start_limited_terrain_preview() -> Result<(), JsValue> {
+    start_renderer_impl(true)
+}
+
+fn start_renderer_impl(limited_terrain: bool) -> Result<(), JsValue> {
     if RUNTIME.with_borrow(|slot| slot.is_some()) {
         return Err(JsValue::from_str("Renderer already started"));
     }
@@ -418,6 +441,7 @@ pub fn start_renderer() -> Result<(), JsValue> {
         canvas: Some(canvas),
         window: None,
         runtime,
+        limited_terrain,
     });
     Ok(())
 }

@@ -7,7 +7,11 @@ try {
   const bindings = await import("./aurora_browser.js");
   const wasm = await bindings.default();
   try {
-    bindings.start_renderer();
+    if (/(?:^\?|&)limited-terrain=1(?:&|$)/.test(window.location.search)) {
+      bindings.start_limited_terrain_preview();
+    } else {
+      bindings.start_renderer();
+    }
   } catch (error) {
     document.querySelector("#renderer-status").textContent = `Renderer unavailable: ${error.message}`;
   }

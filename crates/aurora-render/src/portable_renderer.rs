@@ -117,6 +117,7 @@ pub struct PortableRenderer<'window> {
     offline_ao: Option<OfflineAo>,
     offline_shadow: Option<OfflineShadow>,
     offline_terrain_pipeline: Option<crate::portable_opaque::OfflineTerrain>,
+    limited_terrain: Option<crate::portable_opaque::LimitedOfflineTerrain>,
     demo_lighting: Option<crate::portable_demo_lighting::DemoLighting>,
     offline_probe: Option<crate::portable_demo_lighting::ProbeTargets>,
     // The producer retains the initial journal until a consumer is ready.
@@ -257,6 +258,7 @@ impl<'window> PortableRenderer<'window> {
             offline_ao: None,
             offline_shadow: None,
             offline_terrain_pipeline: None,
+            limited_terrain: None,
             demo_lighting: None,
             offline_probe,
             #[cfg(target_arch = "wasm32")]
@@ -351,8 +353,22 @@ impl<'window> PortableRenderer<'window> {
         self.camera_ready = false;
         self.ao_projection = None;
         scene.upload_camera(&self.device, &self.queue, view, projection, eye, sun).await?;
+        if let Some(terrain) = &self.limited_terrain {
+            let lighting = self.demo_lighting.as_ref().ok_or("limited terrain lighting is missing")?;
+            terrain.upload_frame(&self.queue, projection * view, sun, &lighting.sky)?;
+        }
         self.camera_ready = true;
         self.ao_projection = Some(projection);
+        Ok(())
+    }
+
+    /// Opt in only for the offline renderer; camera upload is required afterwards.
+    pub async fn enable_limited_offline_terrain(&mut self) -> Result<(), String> {
+        if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
+            return Err("limited terrain requires the offline renderer".into());
+        }
+        self.camera_ready = false;
+        self.limited_terrain = Some(crate::portable_opaque::LimitedOfflineTerrain::create(&self.device).await?);
         Ok(())
     }
 
@@ -411,7 +427,9 @@ impl<'window> PortableRenderer<'window> {
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("offline plaza presentation is not available in full viewer mode".into());
         };
-        offline_terrain_ready(self.terrain_buffers.is_some())?;
+        limited_preview_ready(self.limited_terrain.is_some(), self.terrain_buffers.is_some())?;
+        let terrain = self.terrain_buffers.as_ref().ok_or("offline terrain geometry is missing")?;
+        let terrain_count = terrain_index_count(terrain.index_count)?;
         let targets = self.targets.as_ref().ok_or("surface targets unavailable")?;
         let geometry = self.plaza_buffers.as_ref().ok_or("plaza geometry is missing")?;
         let material = self.plaza_material.as_ref().ok_or("plaza material is missing")?;
@@ -443,6 +461,9 @@ impl<'window> PortableRenderer<'window> {
                 }),
                 ..Default::default()
             });
+            if let Some(limited) = &self.limited_terrain {
+                limited.draw(&mut pass, &terrain.vertex, &terrain.index, terrain_count);
+            }
             pass.set_pipeline(&scene.pipeline);
             pass.set_bind_group(0, &scene.frame_bind_group, &[]);
             pass.set_bind_group(1, &draws.bind_group, &[]);
@@ -794,6 +815,9 @@ impl<'window> PortableRenderer<'window> {
         }
         lighting.require_spatial_resources()?;
         self.demo_lighting = Some(lighting);
+        if self.limited_terrain.is_some() {
+            self.camera_ready = false;
+        }
         Ok(())
     }
 
@@ -1014,6 +1038,27 @@ mod offline_ao_tests {
 
 // Do not present an incomplete scene as though the uploaded terrain were drawn.
 // The compact helpers still lack the actual ramp and per-fragment EEP inputs.
+fn limited_preview_ready(opted_in: bool, has_geometry: bool) -> Result<(), String> {
+    if !opted_in {
+        return offline_terrain_ready(has_geometry);
+    }
+    if !has_geometry {
+        return Err("offline terrain geometry is missing".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod limited_preview_tests {
+    #[test]
+    fn preview_requires_both_opt_in_and_uploaded_geometry() {
+        assert!(super::limited_preview_ready(false, false).is_err());
+        assert!(super::limited_preview_ready(false, true).is_err());
+        assert!(super::limited_preview_ready(true, false).is_err());
+        assert!(super::limited_preview_ready(true, true).is_ok());
+    }
+}
+
 fn offline_terrain_ready(has_geometry: bool) -> Result<(), String> {
     if !has_geometry {
         return Err("offline terrain geometry is missing".into());

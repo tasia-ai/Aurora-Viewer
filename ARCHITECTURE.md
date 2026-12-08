@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The browser's `?limited-terrain=1` opt-in submits the uploaded offline terrain
+mesh with the current demo camera and sky to the isolated limited terrain pass.
+The ordinary full-viewer gate remains closed; the preview explicitly reports
+that AO, shadows, probes, sky, water, terrain textures and haze are absent.
+
 The standalone `portable_opaque::LimitedOfflineTerrain` constructor is an
 unconnected offline-preview building block. It uses uploaded terrain vertices
 and their composition with the shared desktop ramp, palette and sky sunlight /

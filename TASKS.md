@@ -1,4 +1,7 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser limited terrain preview: explicit `?limited-terrain=1` opt-in draws
+  the uploaded offline mesh with its camera; AO, shadows, probes, sky, water,
+  terrain textures and haze remain absent. Full-viewer readiness is unchanged.
 - 🔧 Limited offline browser terrain: a separate shader and pipeline constructor
   use the shared terrain composition, palette and sky ambient/sun terms without
   shadows, AO, probes, textures or haze. It is not connected to frame submission;
