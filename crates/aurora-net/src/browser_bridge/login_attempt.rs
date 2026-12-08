@@ -12,7 +12,10 @@
 use super::broker_database::SessionAuthority;
 use aurora_account_authority::Binding;
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -24,6 +27,8 @@ pub struct BoundSession {
     binding: Arc<Binding>,
     deadline: Instant,
     correlation: uuid::Uuid,
+    attempt_active: AtomicBool,
+    closed: AtomicBool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
@@ -33,11 +38,35 @@ pub(super) struct Correlation {
 }
 
 pub(super) struct Attempt<'a> {
-    session: &'a mut BoundSession,
+    session: &'a BoundSession,
+    _slot: AttemptSlot<'a>,
     uri: reqwest::Url,
     expires: Instant,
     id: Correlation,
     state: ConsentState,
+}
+
+// One pending attempt per connection, including while its creation is awaiting
+// the database. Dropping a cancelled future or attempt releases the slot.
+struct AttemptSlot<'a>(&'a AtomicBool);
+
+impl Drop for AttemptSlot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct LiveCheck<'a> {
+    closed: &'a AtomicBool,
+    completed: bool,
+}
+
+impl Drop for LiveCheck<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.closed.store(true, Ordering::Release);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,18 +106,34 @@ impl BoundSession {
             binding,
             deadline,
             correlation: uuid::Uuid::new_v4(),
+            attempt_active: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         })
     }
 
     pub(super) async fn live(&self) -> bool {
-        Instant::now() < self.deadline && self.authority.live_inner(&self.binding).await && Instant::now() < self.deadline
+        let mut check = LiveCheck {
+            closed: &self.closed,
+            completed: false,
+        };
+        let live = !self.closed.load(Ordering::Acquire)
+            && Instant::now() < self.deadline
+            && self.authority.live_inner(&self.binding).await
+            && Instant::now() < self.deadline
+            && !self.closed.load(Ordering::Acquire);
+        check.completed = live;
+        live
     }
 
-    pub(super) async fn attempt(&mut self, input: &str, lifetime: Duration) -> Option<Attempt<'_>> {
+    pub(super) async fn attempt(&self, input: &str, lifetime: Duration) -> Option<Attempt<'_>> {
         if lifetime.is_zero() || lifetime > MAX_LIFETIME {
             return None;
         }
         let uri = canonical(input)?;
+        self.attempt_active
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
+        let slot = AttemptSlot(&self.attempt_active);
         let expires = Instant::now().checked_add(lifetime)?.min(self.deadline);
         let id = Correlation {
             session: self.correlation,
@@ -99,6 +144,7 @@ impl BoundSession {
         }
         Some(Attempt {
             session: self,
+            _slot: slot,
             uri,
             expires,
             id,
@@ -164,7 +210,7 @@ mod tests {
     async fn redeemed_connection_owns_slot_and_attempts_without_redeeming_again() {
         let (worker, db, dir) = fixture();
         let mut authority = worker.session().unwrap();
-        let mut connection = authority.redeem_bound(&[b'a'; 43]).await.unwrap();
+        let connection = authority.redeem_bound(&[b'a'; 43]).await.unwrap();
         // The transferred authority no longer owns a slot and cannot redeem.
         assert!(authority.redeem_bound(&[b'a'; 43]).await.is_none());
         let mut retry = worker.session().unwrap();
@@ -175,8 +221,8 @@ mod tests {
         {
             let mut attempt = connection.attempt(uri, Duration::from_secs(2)).await.unwrap();
             assert!(attempt.warning().await.is_some());
-            // An attempt borrows the connection, so Rust prevents the
-            // connection from being dropped or the attempt moved beyond it.
+            // A shared borrow permits heartbeat checks, but cannot outlive
+            // the connection or transfer to a different connection.
         }
         let mut next = connection.attempt(uri, Duration::from_secs(2)).await.unwrap();
         let id = next.id();
@@ -198,7 +244,7 @@ mod tests {
     #[tokio::test]
     async fn bound_attempts_require_matching_warning_and_explicit_consent() {
         let (worker, db, dir) = fixture();
-        let mut session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         let mut a = session
             .attempt("http://EXAMPLE.invalid:80/login?q=1", Duration::from_secs(2))
             .await
@@ -243,8 +289,8 @@ mod tests {
     async fn cross_session_and_stale_confirmations_do_not_transfer() {
         let (worker1, db1, dir1) = fixture();
         let (worker2, db2, dir2) = fixture();
-        let mut s1 = worker1.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
-        let mut s2 = worker2.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let s1 = worker1.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let s2 = worker2.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         let uri = "http://example.invalid/login";
         let mut a = s1.attempt(uri, Duration::from_secs(2)).await.unwrap();
         let old = a.id();
@@ -286,7 +332,7 @@ mod tests {
     #[tokio::test]
     async fn cancelled_confirmation_consumes_the_warning() {
         let (worker, db, dir) = fixture();
-        let mut session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         let uri = "http://example.invalid/login";
         let mut attempt = session.attempt(uri, Duration::from_secs(5)).await.unwrap();
         let id = attempt.id();
@@ -310,7 +356,7 @@ mod tests {
     #[tokio::test]
     async fn rejected_https_attempt_is_terminal() {
         let (worker, db, dir) = fixture();
-        let mut session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         let uri = "https://example.invalid/login";
         let mut attempt = session.attempt(uri, Duration::from_secs(2)).await.unwrap();
         assert!(attempt.warning().await.is_none());
@@ -330,7 +376,7 @@ mod tests {
     #[tokio::test]
     async fn exact_uri_expiry_limits_and_revocation_fail_closed() {
         let (worker, db, dir) = fixture();
-        let mut session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         assert!(
             session
                 .attempt("https://user@example.invalid/", Duration::from_secs(1))
@@ -356,6 +402,84 @@ mod tests {
         db.execute("DELETE FROM sessions", []).unwrap();
         assert!(!a.consume("https://example.invalid/").await);
         assert!(session.attempt("https://example.invalid/", Duration::from_secs(1)).await.is_none());
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn pending_warning_allows_liveness_checks_and_revocation_fails_closed() {
+        let (worker, db, dir) = fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let uri = "http://example.invalid/login";
+        let mut attempt = session.attempt(uri, Duration::from_secs(5)).await.unwrap();
+        let id = attempt.id();
+        assert_eq!(attempt.warning().await, Some(uri));
+        assert!(session.live().await);
+        assert!(session.attempt(uri, Duration::from_secs(1)).await.is_none());
+        db.execute("DELETE FROM sessions", []).unwrap();
+        assert!(!session.live().await);
+        assert!(!attempt.confirm(id, uri).await);
+        assert!(!attempt.consume(uri).await);
+        assert!(session.attempt(uri, Duration::from_secs(1)).await.is_none());
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn cancelled_liveness_check_permanently_closes_pending_warning() {
+        let (worker, db, dir) = fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let uri = "http://example.invalid/login";
+        let mut attempt = session.attempt(uri, Duration::from_secs(5)).await.unwrap();
+        let id = attempt.id();
+        assert_eq!(attempt.warning().await, Some(uri));
+        let release = super::super::broker_database::tests::stall(&worker);
+        assert!(tokio::time::timeout(Duration::from_millis(30), session.live()).await.is_err());
+        release.send(()).unwrap();
+        assert!(!session.live().await);
+        assert!(!attempt.confirm(id, uri).await);
+        assert!(!attempt.consume(uri).await);
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn connection_cancellation_drops_pending_warning_and_releases_slot() {
+        use tokio::{io::AsyncReadExt, net::UnixStream};
+
+        let (worker, db, dir) = fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let uri = "http://example.invalid/login";
+        let (mut connection, remote) = UnixStream::pair().unwrap();
+        let (ready, waiting) = tokio::sync::oneshot::channel();
+        let pending = async {
+            let mut attempt = session.attempt(uri, Duration::from_secs(5)).await.unwrap();
+            let id = attempt.id();
+            assert_eq!(attempt.warning().await, Some(uri));
+            ready.send(id).unwrap();
+            let mut byte = [0];
+            // No UI action arrives; EOF cancels the owning attempt.
+            assert_eq!(connection.read(&mut byte).await.unwrap(), 0);
+        };
+        let cancel = async {
+            let id = waiting.await.unwrap();
+            assert!(session.live().await);
+            assert!(session.attempt(uri, Duration::from_secs(1)).await.is_none());
+            drop(remote);
+            id
+        };
+        let ((), stale) = tokio::join!(pending, cancel);
+        let mut next = session.attempt(uri, Duration::from_secs(1)).await.unwrap();
+        assert!(next.warning().await.is_some());
+        assert!(!next.confirm(stale, uri).await);
+        assert!(!next.consume(uri).await);
         drop(session);
         drop(worker);
         drop(db);
