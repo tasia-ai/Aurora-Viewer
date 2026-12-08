@@ -25,7 +25,59 @@ pub struct Peer {
     stream: UnixStream,
 }
 
+pub(super) struct Writer(tokio::net::unix::OwnedWriteHalf);
+
+/// Aborting the reader on every exit prevents a detached socket or task.
+pub(super) struct ReaderTask(tokio::task::JoinHandle<()>);
+
+impl Drop for ReaderTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Writer {
+    pub(super) async fn send(&mut self, data: &[u8]) -> io::Result<()> {
+        if !super::broker_frame::allowed(data.len()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid frame length"));
+        }
+        timeout(FRAME_TIMEOUT, async {
+            self.0.write_all(&(data.len() as u16).to_be_bytes()).await?;
+            self.0.write_all(data).await
+        })
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "frame timeout"))?
+    }
+}
+
 impl Peer {
+    pub(super) fn split(self) -> (Writer, tokio::sync::mpsc::Receiver<io::Result<Vec<u8>>>, ReaderTask) {
+        let (mut reader, writer) = self.stream.into_split();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let task = tokio::spawn(async move {
+            loop {
+                let result = timeout(FRAME_TIMEOUT, async {
+                    let mut prefix = [0u8; 2];
+                    reader.read_exact(&mut prefix).await?;
+                    let len = usize::from(u16::from_be_bytes(prefix));
+                    if !super::broker_frame::allowed(len) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid frame length"));
+                    }
+                    let mut data = vec![0; len];
+                    reader.read_exact(&mut data).await?;
+                    Ok(data)
+                })
+                .await
+                .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "frame timeout")));
+                let finished = result.is_err();
+                if tx.send(result).await.is_err() || finished {
+                    break;
+                }
+            }
+        });
+        (Writer(writer), rx, ReaderTask(task))
+    }
+
     /// Only a configured, dedicated non-root service UID may use this
     /// transport. Failure closes the stream; no filesystem permissions or
     /// executable identity are implied.

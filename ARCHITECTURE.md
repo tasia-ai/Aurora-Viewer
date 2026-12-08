@@ -1,5 +1,32 @@
 # Aurora Viewer architecture
 
+The disconnected private broker accepts a bounded, connection-local control
+protocol for one HTTP login warning at a time: create, cancel and confirm use
+a random attempt identifier, and confirmation repeats the exact canonical
+warning destination. The read task has a single-frame queue and is aborted
+on connection exit; heartbeats and periodic revalidation continue while a
+control operation awaits the account database, subject to the shared bounded
+database checks: a stalled check fails closed rather than guaranteeing a reply.
+Malformed frames, expiry,
+revocation and disconnect close the connection and discard its attempt.
+These messages are assertions from the private peer, not proof of an
+authenticated user action or authority to contact a destination. No public
+WebSocket, outbound grid connector or production egress is enabled by them.
+For the earlier draft, the human reports that the checksum-verified standalone draft-v2 bundle
+(SHA-256 `d522a56cd487d78787aea3e4adf53cecd13235e248af4be65c9bb06d50db7b3f`)
+passed 39 tests on Debian 13 as a non-root user with the locked workspace
+dependency versions. That draft's scheduling test used a synthetic liveness
+observer and missed a deadlock between the real serialized liveness check and
+the control future. The revised loop polls its bounded liveness worker and
+control concurrently. The human reports that the checksum-verified revised v3
+bundle (SHA-256
+`b500d9de2c606b5162ebc78990cd59c0b2290e4a866fa1fc7e765b00b25c1d7e`)
+passed 40 locked standalone tests on Debian 13 as a non-root user; independent
+re-review accepted the disconnected groundwork and the deadlock fix.
+Direct listener-shutdown and message-ordering coverage remains pending, as do
+authenticated UI consent, in-flight revocation and egress enforcement. No
+test establishes production availability or authenticated UI consent.
+
 The disconnected browser broker's bound login session retains exactly one
 attempt slot. An attempt borrows its session immutably, allowing the owning
 connection to check liveness while a warning awaits a decision; dropping an
@@ -20,8 +47,8 @@ For `5f59d6911`, the human reports 36 standalone source tests passed on Linux
 as non-root, resolving transitive dependencies without the workspace lockfile.
 Independent review found no blocker for disconnected groundwork, not production
 readiness. At that commit, attempt exclusive borrowing conflicted with heartbeat
-handling; the subsequent groundwork above allows concurrent liveness checks. A
-real control path and its authorization and revocation integration remain absent.
+handling; the subsequent groundwork above allows concurrent liveness checks.
+At that commit, a control path and its authorization integration were absent.
 
 The private account broker transfers a redeemed binding and its admission slot
 into one connection-owned `login_attempt::BoundSession`. The broker heartbeat

@@ -8,9 +8,15 @@ use super::{broker_protocol, broker_transport::Peer};
 use std::{future::Future, io, time::Duration};
 use tokio::time::timeout;
 
+pub use super::login_attempt::BoundSession;
+
 const SESSION_LIFETIME: Duration = Duration::from_secs(30);
 const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_HEARTBEATS: usize = 16;
+#[cfg(not(test))]
+const REVALIDATE_INTERVAL: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const REVALIDATE_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Implementations must atomically redeem once, avoid blocking the runtime,
 /// and fail closed on all errors.
@@ -32,6 +38,10 @@ pub trait Authority: Send {
 /// Closing the owning connection invalidates even retained references.
 pub trait SessionHandle {
     fn close(&self);
+
+    fn bound(&self) -> Option<&BoundSession> {
+        None
+    }
 }
 
 impl SessionHandle for () {
@@ -41,6 +51,10 @@ impl SessionHandle for () {
 impl SessionHandle for super::login_attempt::BoundSession {
     fn close(&self) {
         self.close();
+    }
+
+    fn bound(&self) -> Option<&BoundSession> {
+        Some(self)
     }
 }
 
@@ -67,9 +81,9 @@ impl Authority for DenyAll {
     }
 }
 
-/// Runs a single authenticated local stream. The only wire replies are [1]
-/// after redemption plus live validation, and [2] after each validated
-/// heartbeat. All errors, malformed input, silence and expiry close it.
+/// Runs a single authenticated local stream. Control messages are assertions
+/// from the private peer, not proof of a user action or permission for egress.
+/// All errors, malformed input, silence and expiry close the connection.
 pub async fn run<A: Authority>(peer: Peer, mut authority: A) -> io::Result<()> {
     timeout(SESSION_LIFETIME, run_inner(peer, &mut authority))
         .await
@@ -89,26 +103,136 @@ async fn run_inner<A: Authority>(peer: Peer, authority: &mut A) -> io::Result<()
     if !timeout(AUTHORITY_TIMEOUT, authority.live(&session.0)).await.unwrap_or(false) {
         return Err(rejected());
     }
-    let mut peer = peer.send(&[1]).await?;
-    for _ in 0..MAX_HEARTBEATS {
-        let receiving = peer.receive();
-        tokio::pin!(receiving);
-        let (next, frame) = loop {
+    let (requests, mut checks) = tokio::sync::mpsc::channel::<bool>(MAX_HEARTBEATS);
+    let (results, results_rx) = tokio::sync::mpsc::channel::<(bool, bool)>(MAX_HEARTBEATS);
+    let worker = async {
+        while let Some(heartbeat) = checks.recv().await {
+            let live = timeout(AUTHORITY_TIMEOUT, authority.live(&session.0)).await.unwrap_or(false);
+            if results.send((heartbeat, live)).await.is_err() || !live {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        result = connected(peer, &session.0, requests, results_rx) => result,
+        () = worker => Err(rejected()),
+    }
+}
+
+async fn connected<S: SessionHandle>(
+    peer: Peer,
+    session: &S,
+    requests: tokio::sync::mpsc::Sender<bool>,
+    mut results: tokio::sync::mpsc::Receiver<(bool, bool)>,
+) -> io::Result<()> {
+    let (mut writer, mut frames, _reader) = peer.split();
+    writer.send(&[1]).await?;
+    let mut attempt = None;
+    let mut revalidate = tokio::time::interval(REVALIDATE_INTERVAL);
+    revalidate.tick().await;
+    let mut remaining = MAX_HEARTBEATS;
+    let mut pending = 0usize;
+    loop {
+        if remaining == 0 && pending == 0 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "session limit"));
+        }
+        let frame = loop {
             tokio::select! {
-                frame = &mut receiving => break frame?,
-                () = tokio::time::sleep(Duration::from_secs(1)) => {
-                    if !timeout(AUTHORITY_TIMEOUT, authority.live(&session.0)).await.unwrap_or(false) {
-                        return Err(rejected());
+                frame = frames.recv(), if remaining > 0 => break frame.ok_or_else(rejected)??,
+                _ = revalidate.tick() => {
+                    requests.try_send(false).map_err(|_| rejected())?;
+                    pending += 1;
+                }
+                result = results.recv(), if pending > 0 => {
+                    let (heartbeat, live) = result.ok_or_else(rejected)?;
+                    pending -= 1;
+                    if !live { return Err(rejected()); }
+                    if heartbeat { writer.send(&[2]).await?; }
+                    if remaining == 0 && pending == 0 {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "session limit"));
                     }
                 }
             }
         };
-        if !broker_protocol::heartbeat(&frame) || !timeout(AUTHORITY_TIMEOUT, authority.live(&session.0)).await.unwrap_or(false) {
+        remaining -= 1;
+        if broker_protocol::heartbeat(&frame) {
+            requests.try_send(true).map_err(|_| rejected())?;
+            pending += 1;
+            continue;
+        }
+        let bound = session.bound().ok_or_else(rejected)?;
+        let operation = timeout(AUTHORITY_TIMEOUT, control(&frame, bound, &mut attempt));
+        tokio::pin!(operation);
+        let response = loop {
+            tokio::select! {
+                response = &mut operation => break response.map_err(|_| rejected())??,
+                _ = revalidate.tick() => {
+                    requests.try_send(false).map_err(|_| rejected())?;
+                    pending += 1;
+                }
+                result = results.recv(), if pending > 0 => {
+                    let (heartbeat, live) = result.ok_or_else(rejected)?;
+                    pending -= 1;
+                    if !live { return Err(rejected()); }
+                    if heartbeat { writer.send(&[2]).await?; }
+                }
+                incoming = frames.recv() => {
+                    let incoming = incoming.ok_or_else(rejected)??;
+                    if remaining == 0 || !broker_protocol::heartbeat(&incoming) {
+                        return Err(rejected());
+                    }
+                    remaining -= 1;
+                    requests.try_send(true).map_err(|_| rejected())?;
+                    pending += 1;
+                }
+            }
+        };
+        writer.send(&response).await?;
+    }
+}
+
+// Wire format: create [3, UTF-8 URL], cancel [4, 16-byte attempt id],
+// confirm [5, id, exact displayed UTF-8 URL]. The create response is
+// [3, id, 1, canonical warning URL]. No URL or identifier is logged.
+async fn control<'a>(
+    frame: &[u8],
+    bound: &'a BoundSession,
+    attempt: &mut Option<super::login_attempt::Attempt<'a>>,
+) -> io::Result<Vec<u8>> {
+    if frame.first() == Some(&3) && attempt.is_none() {
+        let uri = std::str::from_utf8(&frame[1..]).map_err(|_| rejected())?;
+        let mut created = bound.attempt(uri, Duration::from_secs(20)).await.ok_or_else(rejected)?;
+        let id = created.wire_id();
+        let uri = created.warning().await.ok_or_else(rejected)?;
+        let mut response = Vec::with_capacity(18 + uri.len());
+        response.push(3);
+        response.extend_from_slice(&id);
+        response.push(1);
+        response.extend_from_slice(uri.as_bytes());
+        if !super::broker_frame::allowed(response.len()) {
             return Err(rejected());
         }
-        peer = next.send(&[2]).await?;
+        *attempt = Some(created);
+        Ok(response)
+    } else if frame.len() == 17 && frame[0] == 4 {
+        let current = attempt.take().ok_or_else(rejected)?;
+        if frame[1..] != current.wire_id() {
+            return Err(rejected());
+        }
+        Ok(vec![4])
+    } else if frame.len() > 17 && frame[0] == 5 {
+        let current = attempt.as_mut().ok_or_else(rejected)?;
+        if frame[1..17] != current.wire_id() {
+            return Err(rejected());
+        }
+        let uri = std::str::from_utf8(&frame[17..]).map_err(|_| rejected())?;
+        if !current.confirm(current.id(), uri).await {
+            return Err(rejected());
+        }
+        Ok(vec![5])
+    } else {
+        Err(rejected())
     }
-    Err(io::Error::new(io::ErrorKind::TimedOut, "session limit"))
 }
 
 fn rejected() -> io::Error {
@@ -120,7 +244,7 @@ mod tests {
     use super::*;
     use std::sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -132,6 +256,9 @@ mod tests {
     impl SessionHandle for Arc<super::super::login_attempt::BoundSession> {
         fn close(&self) {
             (**self).close();
+        }
+        fn bound(&self) -> Option<&BoundSession> {
+            Some(self)
         }
     }
 
@@ -145,6 +272,46 @@ mod tests {
 
         async fn live(&mut self, session: &Self::Session) -> bool {
             session.live().await
+        }
+    }
+
+    struct TrackReal {
+        authority: super::super::broker_database::SessionAuthority,
+        session: Option<tokio::sync::oneshot::Sender<Arc<BoundSession>>>,
+    }
+
+    impl Authority for TrackReal {
+        type Session = Arc<BoundSession>;
+
+        async fn redeem(&mut self, ticket: &[u8]) -> Option<Self::Session> {
+            let session = Arc::new(self.authority.redeem(ticket).await?);
+            self.session.take()?.send(Arc::clone(&session)).ok()?;
+            Some(session)
+        }
+
+        async fn live(&mut self, session: &Self::Session) -> bool {
+            self.authority.live(session.as_ref()).await
+        }
+    }
+
+    // Test-only observer: the bound session still uses the real local database.
+    // Its independent liveness counter exposes loop scheduling during a stalled
+    // control operation, without granting any egress authority.
+    struct Observed {
+        session: Option<Arc<BoundSession>>,
+        checks: Arc<AtomicUsize>,
+    }
+
+    impl Authority for Observed {
+        type Session = Arc<BoundSession>;
+
+        async fn redeem(&mut self, _: &[u8]) -> Option<Self::Session> {
+            self.session.take()
+        }
+
+        async fn live(&mut self, _: &Self::Session) -> bool {
+            self.checks.fetch_add(1, Ordering::SeqCst);
+            true
         }
     }
 
@@ -204,6 +371,276 @@ mod tests {
     async fn request(client: &mut UnixStream, data: &[u8]) {
         client.write_all(&(data.len() as u16).to_be_bytes()).await.expect("length");
         client.write_all(data).await.expect("synthetic message");
+    }
+
+    async fn reply(client: &mut UnixStream) -> Vec<u8> {
+        let mut length = [0; 2];
+        timeout(Duration::from_secs(2), client.read_exact(&mut length))
+            .await
+            .expect("reply deadline")
+            .expect("reply length");
+        let mut data = vec![0; usize::from(u16::from_be_bytes(length))];
+        client.read_exact(&mut data).await.expect("reply body");
+        data
+    }
+
+    async fn admit(client: &mut UnixStream) {
+        let mut frame = vec![1];
+        frame.extend_from_slice(&[b'x'; 43]);
+        request(client, &frame).await;
+        assert_eq!(reply(client).await, [1]);
+    }
+
+    async fn create(client: &mut UnixStream) -> Vec<u8> {
+        request(client, b"\x03http://example.invalid/login").await;
+        let data = reply(client).await;
+        assert_eq!(data[0], 3);
+        assert_eq!(data[17], 1);
+        assert_eq!(&data[18..], b"http://example.invalid/login");
+        data[1..17].to_vec()
+    }
+
+    async fn closed(client: &mut UnixStream) {
+        let mut byte = [0];
+        assert_eq!(timeout(Duration::from_secs(3), client.read(&mut byte)).await.unwrap().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn control_cross_connection_replay_is_rejected_and_other_connection_survives() {
+        let (worker1, db1, dir1) = super::super::broker_database::tests::fixture();
+        let (worker2, db2, dir2) = super::super::broker_database::tests::fixture();
+        let s1 = Arc::new(worker1.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap());
+        let s2 = Arc::new(worker2.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap());
+        let (p1, mut c1) = pair();
+        let (p2, mut c2) = pair();
+        let t1 = tokio::spawn(run(p1, Retained(Some(s1))));
+        let t2 = tokio::spawn(run(p2, Retained(Some(s2))));
+        admit(&mut c1).await;
+        admit(&mut c2).await;
+        let id1 = create(&mut c1).await;
+        let id2 = create(&mut c2).await;
+        assert_ne!(id1, id2);
+        let mut confirm = vec![5];
+        confirm.extend_from_slice(&id1);
+        confirm.extend_from_slice(b"http://example.invalid/login");
+        request(&mut c2, &confirm).await;
+        closed(&mut c2).await;
+        assert!(t2.await.unwrap().is_err());
+        request(&mut c1, &[2]).await;
+        assert_eq!(reply(&mut c1).await, [2]);
+        request(&mut c1, &confirm).await;
+        assert_eq!(reply(&mut c1).await, [5]);
+        let mut cancel = vec![4];
+        cancel.extend_from_slice(&id1);
+        request(&mut c1, &cancel).await;
+        assert_eq!(reply(&mut c1).await, [4]);
+        let _ = create(&mut c1).await;
+        drop(c1);
+        assert!(t1.await.unwrap().is_err());
+        drop(worker1);
+        drop(worker2);
+        drop(db1);
+        drop(db2);
+        let _ = std::fs::remove_dir_all(dir1);
+        let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    #[tokio::test]
+    async fn control_pending_operation_does_not_block_heartbeat_or_periodic_checks() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let session = Arc::new(worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap());
+        let checks = Arc::new(AtomicUsize::new(0));
+        let (peer, mut client) = pair();
+        let running = tokio::spawn(run(
+            peer,
+            Observed {
+                session: Some(session),
+                checks: Arc::clone(&checks),
+            },
+        ));
+        admit(&mut client).await;
+        let release = super::super::broker_database::tests::stall(&worker);
+        let before = checks.load(Ordering::SeqCst);
+        request(&mut client, b"\x03http://example.invalid/login").await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            checks.load(Ordering::SeqCst) >= before + 2,
+            "periodic checks while control is pending"
+        );
+        request(&mut client, &[2]).await;
+        assert_eq!(reply(&mut client).await, [2]);
+        release.send(()).unwrap();
+        let warning = reply(&mut client).await;
+        assert_eq!(warning[0], 3);
+        drop(client);
+        assert!(running.await.unwrap().is_err());
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn control_and_heartbeat_make_progress_with_real_serialized_liveness() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let (observe, observed) = tokio::sync::oneshot::channel();
+        let authority = TrackReal {
+            authority: worker.session().unwrap(),
+            session: Some(observe),
+        };
+        let (peer, mut client) = pair();
+        let running = tokio::spawn(run(peer, authority));
+        let mut ticket = vec![1];
+        ticket.extend_from_slice(&[b'a'; 43]);
+        request(&mut client, &ticket).await;
+        assert_eq!(reply(&mut client).await, [1]);
+        let session = observed.await.unwrap();
+        let release = super::super::broker_database::tests::stall(&worker);
+        request(&mut client, b"\x03http://example.invalid/login").await;
+        timeout(Duration::from_millis(500), async {
+            while !session.attempt_is_active() || session.live_requests_in_flight() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("creation holds liveness gate");
+        request(&mut client, &[2]).await;
+        timeout(Duration::from_millis(500), async {
+            while session.live_requests_in_flight() < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("heartbeat or periodic liveness waits behind creation");
+        release.send(()).unwrap();
+        let first = reply(&mut client).await;
+        let second = reply(&mut client).await;
+        let (warning, heartbeat) = if first == [2] { (second, first) } else { (first, second) };
+        assert_eq!(heartbeat, [2]);
+        assert_eq!(warning[0], 3);
+        assert_eq!(&warning[18..], b"http://example.invalid/login");
+        let mut confirm = vec![5];
+        confirm.extend_from_slice(&warning[1..17]);
+        confirm.extend_from_slice(&warning[18..]);
+        request(&mut client, &confirm).await;
+        assert_eq!(reply(&mut client).await, [5]);
+        drop(client);
+        assert!(running.await.unwrap().is_err());
+        assert!(!session.attempt_is_active());
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn control_revocation_disconnect_and_bad_frames_close_and_release_attempt() {
+        for mode in 0..3 {
+            let (worker, db, dir) = super::super::broker_database::tests::fixture();
+            let session = Arc::new(worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap());
+            let (peer, mut client) = pair();
+            let running = tokio::spawn(run(peer, Retained(Some(Arc::clone(&session)))));
+            admit(&mut client).await;
+            let id = create(&mut client).await;
+            assert!(session.attempt_is_active());
+            match mode {
+                0 => {
+                    db.execute("DELETE FROM sessions", []).unwrap();
+                    closed(&mut client).await;
+                }
+                1 => {
+                    drop(client);
+                }
+                _ => {
+                    request(&mut client, &[4, 0]).await;
+                    closed(&mut client).await;
+                }
+            }
+            assert!(running.await.unwrap().is_err());
+            assert!(!session.attempt_is_active());
+            assert!(!session.live().await);
+            assert!(
+                session
+                    .attempt("http://example.invalid/login", Duration::from_secs(1))
+                    .await
+                    .is_none()
+            );
+            assert_eq!(id.len(), 16);
+            drop(session);
+            drop(worker);
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn control_disconnect_during_pending_creation_cancels_the_attempt() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let session = Arc::new(worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap());
+        let (peer, mut client) = pair();
+        let running = tokio::spawn(run(peer, Retained(Some(Arc::clone(&session)))));
+        admit(&mut client).await;
+        let release = super::super::broker_database::tests::stall(&worker);
+        request(&mut client, b"\x03http://example.invalid/login").await;
+        timeout(Duration::from_millis(500), async {
+            while !session.attempt_is_active() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("attempt started");
+        request(&mut client, &[2]).await;
+        timeout(Duration::from_millis(500), async {
+            while session.live_requests_in_flight() < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("heartbeat check queued");
+        drop(client);
+        assert!(timeout(Duration::from_secs(2), running).await.unwrap().unwrap().is_err());
+        assert!(!session.attempt_is_active());
+        assert!(!session.live().await);
+        release.send(()).unwrap();
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn control_revocation_during_pending_creation_closes_without_warning() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let session = Arc::new(worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap());
+        let (peer, mut client) = pair();
+        let running = tokio::spawn(run(peer, Retained(Some(Arc::clone(&session)))));
+        admit(&mut client).await;
+        let release = super::super::broker_database::tests::stall(&worker);
+        request(&mut client, b"\x03http://example.invalid/login").await;
+        timeout(Duration::from_millis(500), async {
+            while !session.attempt_is_active() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("attempt started");
+        request(&mut client, &[2]).await;
+        timeout(Duration::from_millis(500), async {
+            while session.live_requests_in_flight() < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("heartbeat check queued");
+        db.execute("DELETE FROM sessions", []).unwrap();
+        release.send(()).unwrap();
+        closed(&mut client).await;
+        assert!(running.await.unwrap().is_err());
+        assert!(!session.attempt_is_active());
+        assert!(!session.live().await);
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

@@ -102,6 +102,16 @@ fn canonical(input: &str) -> Option<reqwest::Url> {
 }
 
 impl BoundSession {
+    #[cfg(test)]
+    pub(super) fn attempt_is_active(&self) -> bool {
+        self.attempt_active.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn live_requests_in_flight(&self) -> usize {
+        MAX_LIVE_REQUESTS - self.live_admission.available_permits()
+    }
+
     pub(super) async fn from_redeemed(authority: SessionAuthority, binding: Arc<Binding>) -> Option<Self> {
         let deadline = Instant::now().checked_add(MAX_LIFETIME)?;
         if Instant::now() >= deadline || !authority.live_inner(&binding).await || Instant::now() >= deadline {
@@ -189,6 +199,10 @@ impl BoundSession {
 }
 
 impl Attempt<'_> {
+    pub(super) fn wire_id(&self) -> [u8; 16] {
+        *self.id.attempt.as_bytes()
+    }
+
     /// Returns the canonical destination that must be displayed in the warning.
     pub(super) async fn warning(&mut self) -> Option<&str> {
         if self.state != ConsentState::Fresh {
