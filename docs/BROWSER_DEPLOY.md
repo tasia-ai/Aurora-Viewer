@@ -18,6 +18,13 @@
 > A separate connection-bound loop has a deny-all default and an injected
 > authority interface, but no real redemption adapter or bridge integration.
 > It does not establish that an active bridge disconnects on revocation.
+> A disconnected worker supervisor has been added but is not integrated or
+> Linux-validated. An eventual broker must validate trusted executable/script
+> ownership and permissions, cap all connections, and await supervisor
+> shutdown before stopping its runtime; abrupt runtime/process termination is
+> not an orderly reaping guarantee.
+> Worker limits are per supervisor instance; the eventual broker must own a
+> single supervisor rather than creating one per connection.
 >
 > Schema 3 stores `bridge_tickets` with a SHA-256 ticket hash, the backing
 > session hash and creation/expiry timestamps. Tickets last at most 30 seconds,

@@ -12,6 +12,13 @@
   helper for an already redeemed binding; PHP tests are added but not run here.
   No IPC adapter, broker-owned binding lifecycle, or bridge disconnect path
   exists yet, and a database check is not an authorization lease.
+  A disconnected Linux worker supervisor now retains child ownership across
+  pipe-guard cancellation, caps workers and lifetime, and awaits reaping on
+  orderly shutdown. It clears the child environment and sends no data via
+  arguments or logs. Linux synthetic worker tests are added but not run here;
+  no production worker, socket listener or deployment is configured.
+  The attempted Windows workspace test ran out of disk while compiling the
+  viewer; this task's incremental build cache was removed to recover space.
   A Linux-only stream foundation now checks a configured non-root peer UID and
   bounds frame length and elapsed read/write time; it does not bind or accept
   sockets. The UID is the connection-time identity, not proof of executable or
