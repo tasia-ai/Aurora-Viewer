@@ -11,8 +11,11 @@ re-exports it under its original path and the browser can compile the same
 codec. Native and browser compile the same successful login response
 interpretation; the native caller retains its region and seed URL policies.
 The browser keeps that module private and exposes no session or capability.
-Refusals and the timed fixture connector still belong to `aurora-net`; no
-fixture inspection is exposed in the browser.
+Refusal fields and synthetic result inspection are shared with the browser.
+The same in-memory fixture connector accepts injected monotonic timestamps;
+the browser's no-input ABI runs one fixed synthetic inspection at time zero
+and returns only success or failure. It does not expose a session, accept
+credentials, connect to a grid or provide a network bridge.
 
 The explicitly opted-in browser limited terrain preview supplies its selected
 sky separately from the full demo lighting readiness check. It cannot enable

@@ -262,9 +262,11 @@ impl LoginError {
 
 /// The error of a `login` answer that is neither true nor indeterminate.
 fn refusal(v: &Llsd) -> LoginError {
-    let reason = v["reason"].as_str().to_owned();
-    let message = v["message"].as_str().to_owned();
-    let message_id = v["message_id"].as_str().to_owned();
+    let response::Refusal {
+        reason,
+        message,
+        message_id,
+    } = response::refusal(v);
     match reason.as_str() {
         "mfa_challenge" => LoginError::MfaRequired(message),
         "tos" => LoginError::TosRequired(message),
@@ -542,21 +544,9 @@ fn parse_success(v: Llsd) -> Result<LoginResponse, LoginError> {
 /// parsers, but never return session identifiers, capabilities or a usable
 /// login response to the browser bridge.
 pub(crate) fn inspect_synthetic_login(bytes: &[u8], peer: std::net::SocketAddr) -> Result<bool, ()> {
-    let value = xmlrpc::parse_response(bytes).map_err(|_| ())?;
-    match value["login"].to_string_value().as_str() {
-        "true" => {
-            let response = parse_success(value).map_err(|_| ())?;
-            if std::net::SocketAddr::from((response.sim_ip, response.sim_port)) != peer {
-                return Err(());
-            }
-            Ok(true)
-        }
-        "false" => {
-            let _ = refusal(&value);
-            Ok(false)
-        }
-        _ => Err(()),
-    }
+    response::inspect_synthetic_login(bytes, peer, crate::session::region_side, |seed| {
+        crate::curl_url::ensure_scheme(seed).into_owned()
+    })
 }
 
 /// Perform the login exchange, following "indeterminate" redirects where

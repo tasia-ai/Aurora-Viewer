@@ -14,6 +14,53 @@ mod calc;
 #[path = "../../aurora-net/src/login/response.rs"]
 mod login_response;
 
+// The shared connector resolves this private adapter in both targets.
+mod login {
+    pub(crate) fn inspect_synthetic_login(bytes: &[u8], peer: std::net::SocketAddr) -> Result<bool, ()> {
+        // The fixed fixture never exposes or uses a seed URL; no request is sent.
+        super::login_response::inspect_synthetic_login(bytes, peer, |n| n.clamp(256, 4096), str::to_owned)
+    }
+}
+
+#[allow(dead_code)]
+#[path = "../../aurora-net/src/browser_bridge/fixture_connector.rs"]
+mod fixture_connector;
+
+/// Inspect a fixed synthetic response in memory. No input, network or session
+/// data crosses this ABI; 1 means parsed, 0 means the fixture failed.
+// SAFETY: this name is unique in the cdylib and forms its browser ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn browser_offline_fixture_inspect() -> u32 {
+    use fixture_connector::{Connector, Fixture, FixtureAuthority, Kind, SyntheticLogin};
+    use std::{
+        net::{Ipv4Addr, SocketAddr},
+        time::Duration,
+    };
+
+    struct LocalAuthority;
+    impl FixtureAuthority<()> for LocalAuthority {
+        fn permits(&self, _: &(), kind: Kind, peer: SocketAddr) -> bool {
+            kind == Kind::Login && peer == SocketAddr::from((Ipv4Addr::LOCALHOST, 1234))
+        }
+    }
+    static FIXTURES: &[Fixture] = &[Fixture {
+        kind: Kind::Login,
+        request: b"offline-synthetic",
+        status: 200,
+        response: b"<methodResponse><params><param><value><struct>\
+            <member><name>login</name><value><string>true</string></value></member>\
+            <member><name>agent_id</name><value><string>00000000-0000-0000-0000-000000000001</string></value></member>\
+            <member><name>sim_ip</name><value><string>127.0.0.1</string></value></member>\
+            <member><name>sim_port</name><value><int>1234</int></value></member>\
+            </struct></value></param></params></methodResponse>",
+    }];
+    let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 1234));
+    let now = Duration::ZERO;
+    let result = Connector::new((), LocalAuthority, peer, FIXTURES, now)
+        .and_then(|mut connector| connector.inspect_login(peer, b"offline-synthetic", now));
+    u32::from(matches!(result, Ok(SyntheticLogin::ParsedSuccess)))
+}
+
 #[path = "../../aurora-viewer/src/demo_lighting_data.rs"]
 pub mod demo_lighting;
 /// Pure inputs shared with the desktop offline demo; no grid session is opened.
@@ -180,6 +227,11 @@ mod tests {
         let parsed = aurora_llsd::xmlrpc::parse_response(response).expect("synthetic response");
         assert_eq!(parsed["login"].as_str(), "false");
         assert!(aurora_llsd::xmlrpc::parse_response(b"not xml").is_err());
+    }
+
+    #[test]
+    fn offline_browser_fixture_calls_shared_connector_and_parser() {
+        assert_eq!(browser_offline_fixture_inspect(), 1);
     }
 
     #[test]

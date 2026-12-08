@@ -5,6 +5,45 @@ use glam::Vec3;
 use std::net::Ipv4Addr;
 use uuid::Uuid;
 
+/// Structured refusal information; the native caller maps it to its UI errors.
+pub struct Refusal {
+    pub reason: String,
+    pub message: String,
+    pub message_id: String,
+}
+
+pub fn refusal(v: &Llsd) -> Refusal {
+    Refusal {
+        reason: v["reason"].as_str().to_owned(),
+        message: v["message"].as_str().to_owned(),
+        message_id: v["message_id"].as_str().to_owned(),
+    }
+}
+
+/// Inspect synthetic XML-RPC only; do not return a response or its fields.
+pub fn inspect_synthetic_login(
+    bytes: &[u8],
+    peer: std::net::SocketAddr,
+    region_side: impl Fn(u32) -> u32,
+    normalize_seed: impl Fn(&str) -> String,
+) -> Result<bool, ()> {
+    let value = aurora_llsd::xmlrpc::parse_response(bytes).map_err(|_| ())?;
+    match value["login"].to_string_value().as_str() {
+        "true" => {
+            let response = parse_success(value, region_side, normalize_seed).map_err(|_| ())?;
+            if std::net::SocketAddr::from((response.sim_ip, response.sim_port)) != peer {
+                return Err(());
+            }
+            Ok(true)
+        }
+        "false" => {
+            let _ = refusal(&value);
+            Ok(false)
+        }
+        _ => Err(()),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LoginResponse {
     pub agent_id: Uuid,

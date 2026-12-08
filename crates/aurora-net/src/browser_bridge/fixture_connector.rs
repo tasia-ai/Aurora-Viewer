@@ -11,6 +11,23 @@ const MAX_RESPONSE: usize = 8192;
 const MAX_REQUESTS: usize = 16;
 const LIFETIME: Duration = Duration::from_secs(30);
 
+/// Caller-supplied monotonic timestamps; rollback and expiry fail closed.
+pub trait FixtureTime: Copy + Ord {
+    fn elapsed_since(self, start: Self) -> Option<Duration>;
+}
+
+impl FixtureTime for Instant {
+    fn elapsed_since(self, start: Self) -> Option<Duration> {
+        self.checked_duration_since(start)
+    }
+}
+
+impl FixtureTime for Duration {
+    fn elapsed_since(self, start: Self) -> Option<Duration> {
+        self.checked_sub(start)
+    }
+}
+
 /// Routes and payloads are fixed by trusted local fixture code, not a browser.
 /// Only synthetic request bodies may be supplied here; never use credentials.
 pub struct Fixture {
@@ -50,19 +67,19 @@ pub enum SyntheticLogin {
 
 /// The pinned peer is a simulated identity, not permission to open a socket.
 /// No URL or hostname is resolved or accepted by this API.
-pub struct Connector<C, A> {
+pub struct Connector<C, A, T = Instant> {
     context: C,
     authority: A,
     peer: SocketAddr,
     fixtures: &'static [Fixture],
-    start: Instant,
-    last_request: Instant,
+    start: T,
+    last_request: T,
     requests: usize,
     closed: bool,
 }
 
-impl<C, A: FixtureAuthority<C>> Connector<C, A> {
-    pub fn new(context: C, authority: A, peer: SocketAddr, fixtures: &'static [Fixture], now: Instant) -> Result<Self, Error> {
+impl<C, A: FixtureAuthority<C>, T: FixtureTime> Connector<C, A, T> {
+    pub fn new(context: C, authority: A, peer: SocketAddr, fixtures: &'static [Fixture], now: T) -> Result<Self, Error> {
         if !peer.ip().is_loopback() || peer.port() == 0 || fixtures.len() > MAX_REQUESTS {
             return Err(Error::Denied);
         }
@@ -90,7 +107,7 @@ impl<C, A: FixtureAuthority<C>> Connector<C, A> {
 
     /// Matching the pinned peer and a fixed payload is not authorization.
     /// Every failure permanently closes the connector.
-    pub fn request(&mut self, peer: SocketAddr, kind: Kind, body: &[u8], now: Instant) -> Result<&'static [u8], Error> {
+    pub fn request(&mut self, peer: SocketAddr, kind: Kind, body: &[u8], now: T) -> Result<&'static [u8], Error> {
         let result = self.check(peer, kind, body, now);
         if result.is_err() {
             self.closed = true;
@@ -100,7 +117,7 @@ impl<C, A: FixtureAuthority<C>> Connector<C, A> {
 
     /// Exercise the native XML-RPC/login parser using only a configured
     /// in-memory fixture. No session or server-provided URL is exposed.
-    pub fn inspect_login(&mut self, peer: SocketAddr, body: &[u8], now: Instant) -> Result<SyntheticLogin, Error> {
+    pub fn inspect_login(&mut self, peer: SocketAddr, body: &[u8], now: T) -> Result<SyntheticLogin, Error> {
         let response = self.request(peer, Kind::Login, body, now)?;
         match crate::login::inspect_synthetic_login(response, self.peer) {
             Ok(true) => Ok(SyntheticLogin::ParsedSuccess),
@@ -112,11 +129,11 @@ impl<C, A: FixtureAuthority<C>> Connector<C, A> {
         }
     }
 
-    fn check(&mut self, peer: SocketAddr, kind: Kind, body: &[u8], now: Instant) -> Result<&'static [u8], Error> {
+    fn check(&mut self, peer: SocketAddr, kind: Kind, body: &[u8], now: T) -> Result<&'static [u8], Error> {
         if self.closed || peer != self.peer || !self.authority.permits(&self.context, kind, self.peer) {
             return Err(Error::Denied);
         }
-        if now < self.last_request || now.checked_duration_since(self.start).is_none_or(|age| age >= LIFETIME) {
+        if now < self.last_request || now.elapsed_since(self.start).is_none_or(|age| age >= LIFETIME) {
             return Err(Error::Expired);
         }
         self.last_request = now;
@@ -175,6 +192,27 @@ mod tests {
     ];
     fn connector(flag: &Arc<AtomicBool>, now: Instant) -> Connector<u8, Authority> {
         Connector::new(1, Authority(Arc::clone(flag)), "127.0.0.1:1234".parse().unwrap(), FIXTURES, now).unwrap()
+    }
+    #[test]
+    fn injected_duration_clock_enforces_expiry_and_rollback() {
+        let peer = "127.0.0.1:1234".parse().unwrap();
+        let flag = Arc::new(AtomicBool::new(true));
+        let start = Duration::from_secs(10);
+        let mut c = Connector::new(1, Authority(Arc::clone(&flag)), peer, FIXTURES, start).unwrap();
+        assert_eq!(
+            c.request(peer, Kind::Login, b"synthetic-login", start),
+            Ok(&b"synthetic-session"[..])
+        );
+        assert_eq!(
+            c.request(peer, Kind::Login, b"synthetic-login", start - Duration::from_secs(1)),
+            Err(Error::Expired)
+        );
+        assert_eq!(c.request(peer, Kind::Login, b"synthetic-login", start), Err(Error::Denied));
+        let mut c = Connector::new(1, Authority(flag), peer, FIXTURES, start).unwrap();
+        assert_eq!(
+            c.request(peer, Kind::Login, b"synthetic-login", start + LIFETIME),
+            Err(Error::Expired)
+        );
     }
     #[test]
     fn synthetic_requests_are_pinned_authorized_and_revocable() {
