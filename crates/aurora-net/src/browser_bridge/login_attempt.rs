@@ -144,7 +144,8 @@ impl Attempt<'_> {
 
     /// One-shot validation only, not permission to open a socket.
     pub(super) async fn consume(self, input: &str) -> bool {
-        if Instant::now() >= self.expires
+        if self.state == ConsentState::Rejected
+            || Instant::now() >= self.expires
             || canonical(input).as_ref() != Some(&self.uri)
             || (self.uri.scheme() == "http" && self.state != ConsentState::Approved)
         {
@@ -263,6 +264,26 @@ mod tests {
         );
         release.send(()).unwrap();
         assert!(attempt.warning().await.is_none());
+        assert!(!attempt.confirm(id, uri).await);
+        assert!(!attempt.consume(uri).await);
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn rejected_https_attempt_is_terminal() {
+        let (worker, db, dir) = fixture();
+        let mut session = worker.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        let uri = "https://example.invalid/login";
+        let mut attempt = session.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        assert!(attempt.warning().await.is_none());
+        assert!(!attempt.consume(uri).await);
+        let attempt = session.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        assert!(attempt.consume(uri).await);
+        let mut attempt = session.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        let id = attempt.id();
         assert!(!attempt.confirm(id, uri).await);
         assert!(!attempt.consume(uri).await);
         drop(session);
