@@ -19,7 +19,7 @@ const SESSION_LIMIT: usize = 32;
 const REQUEST_LIMIT: Duration = Duration::from_secs(1);
 
 enum Request {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     Stall {
         started: mpsc::Sender<()>,
         release: mpsc::Receiver<()>,
@@ -56,7 +56,7 @@ impl DatabaseWorker {
         thread::Builder::new().name("account-db".into()).spawn(move || {
             while let Ok(request) = receiver.recv() {
                 match request {
-                    #[cfg(all(test, target_os = "linux"))]
+                    #[cfg(test)]
                     Request::Stall { started, release } => {
                         let _ = started.send(());
                         let _ = release.recv();
@@ -187,7 +187,6 @@ pub(crate) mod tests {
         )
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn stall(worker: &DatabaseWorker) -> mpsc::Sender<()> {
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();

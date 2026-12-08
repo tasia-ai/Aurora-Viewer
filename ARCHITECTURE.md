@@ -4,6 +4,8 @@ The disconnected broker's `login_attempt` owns a redeemed database binding and
 its bounded session slot. Its exclusively borrowed attempts have unique
 random session and attempt correlations, deadlines and exact canonical destinations.
 HTTP consent belongs to one warned attempt and is discarded on use or drop;
+the warning and confirmation transitions are terminal on failure or cancellation,
+and an approved attempt cannot issue another warning;
 each decision checks the database session again. This is not a network permit:
 revocation must remain coupled to the entire future operation, and no outbound
 transport or public listener is enabled by it. Warning/confirmation are caller

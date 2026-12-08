@@ -36,8 +36,15 @@ pub(super) struct Attempt<'a> {
     uri: reqwest::Url,
     expires: Instant,
     id: Correlation,
-    warned: bool,
-    consent: bool,
+    state: ConsentState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConsentState {
+    Fresh,
+    WarningPresented,
+    Approved,
+    Rejected,
 }
 
 fn canonical(input: &str) -> Option<reqwest::Url> {
@@ -95,8 +102,7 @@ impl BoundSession {
             uri,
             expires,
             id,
-            warned: false,
-            consent: false,
+            state: ConsentState::Fresh,
         })
     }
 }
@@ -104,17 +110,22 @@ impl BoundSession {
 impl Attempt<'_> {
     /// Returns the canonical destination that must be displayed in the warning.
     pub(super) async fn warning(&mut self) -> Option<&str> {
+        if self.state != ConsentState::Fresh {
+            return None;
+        }
+        // Cancellation or failed liveness must not leave a reusable warning.
+        self.state = ConsentState::Rejected;
         if self.uri.scheme() != "http" || Instant::now() >= self.expires || !self.session.live().await || Instant::now() >= self.expires {
             return None;
         }
-        self.warned = true;
+        self.state = ConsentState::WarningPresented;
         Some(self.uri.as_str())
     }
 
     /// An assertion by the caller, not proof of an authenticated user action.
     pub(super) async fn confirm(&mut self, id: Correlation, displayed_uri: &str) -> bool {
-        self.consent = false;
-        if !self.warned
+        let prior = std::mem::replace(&mut self.state, ConsentState::Rejected);
+        if prior != ConsentState::WarningPresented
             || id != self.id
             || displayed_uri != self.uri.as_str()
             || Instant::now() >= self.expires
@@ -123,8 +134,7 @@ impl Attempt<'_> {
         {
             return false;
         }
-        self.warned = false;
-        self.consent = true;
+        self.state = ConsentState::Approved;
         true
     }
 
@@ -134,7 +144,9 @@ impl Attempt<'_> {
 
     /// One-shot validation only, not permission to open a socket.
     pub(super) async fn consume(self, input: &str) -> bool {
-        if Instant::now() >= self.expires || canonical(input).as_ref() != Some(&self.uri) || (self.uri.scheme() == "http" && !self.consent)
+        if Instant::now() >= self.expires
+            || canonical(input).as_ref() != Some(&self.uri)
+            || (self.uri.scheme() == "http" && self.state != ConsentState::Approved)
         {
             return false;
         }
@@ -156,20 +168,29 @@ mod tests {
             .await
             .unwrap();
         let id = a.id();
-        assert!(!a.confirm(id, "http://example.invalid/login?q=1").await);
         assert_eq!(a.warning().await, Some("http://example.invalid/login?q=1"));
+        assert!(a.confirm(id, "http://example.invalid/login?q=1").await);
+        assert!(a.warning().await.is_none());
+        assert!(a.consume("http://example.invalid/login?q=1").await);
+        let mut a = session
+            .attempt("http://example.invalid/login?q=1", Duration::from_secs(2))
+            .await
+            .unwrap();
+        let a_id = a.id();
+        assert!(a.warning().await.is_some());
         assert!(
             !a.confirm(
                 Correlation {
-                    session: id.session,
+                    session: a_id.session,
                     attempt: uuid::Uuid::new_v4()
                 },
                 "http://example.invalid/login?q=1"
             )
             .await
         );
-        assert!(a.confirm(id, "http://example.invalid/login?q=1").await);
-        assert!(a.consume("http://example.invalid/login?q=1").await);
+        assert!(a.warning().await.is_none());
+        assert!(!a.confirm(a_id, "http://example.invalid/login?q=1").await);
+        assert!(!a.consume("http://example.invalid/login?q=1").await);
         let b = session
             .attempt("http://example.invalid/login?q=1", Duration::from_secs(2))
             .await
@@ -197,8 +218,8 @@ mod tests {
         assert_ne!(old.session, other.session);
         assert!(b.warning().await.is_some());
         assert!(!b.confirm(old, uri).await);
-        assert!(b.confirm(other, uri).await);
-        assert!(b.consume(uri).await);
+        assert!(!b.confirm(other, uri).await);
+        assert!(!b.consume(uri).await);
         assert!(a.confirm(old, uri).await);
         assert!(a.consume(uri).await);
         let mut next = s1.attempt(uri, Duration::from_secs(2)).await.unwrap();
@@ -207,10 +228,15 @@ mod tests {
         assert!(next.warning().await.is_some());
         assert!(!next.confirm(old, uri).await);
         let current = next.id();
-        assert!(next.confirm(current, uri).await);
-        // A replay of even the current action does not re-confirm it.
         assert!(!next.confirm(current, uri).await);
         assert!(!next.consume(uri).await);
+        let mut replay = s1.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        let current = replay.id();
+        assert!(replay.warning().await.is_some());
+        assert!(replay.confirm(current, uri).await);
+        assert!(replay.warning().await.is_none());
+        assert!(!replay.confirm(current, uri).await);
+        assert!(!replay.consume(uri).await);
         drop(s1);
         drop(s2);
         drop(worker1);
@@ -219,6 +245,30 @@ mod tests {
         drop(db2);
         let _ = std::fs::remove_dir_all(dir1);
         let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    #[tokio::test]
+    async fn cancelled_confirmation_consumes_the_warning() {
+        let (worker, db, dir) = fixture();
+        let mut session = worker.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        let uri = "http://example.invalid/login";
+        let mut attempt = session.attempt(uri, Duration::from_secs(5)).await.unwrap();
+        let id = attempt.id();
+        assert!(attempt.warning().await.is_some());
+        let release = super::super::broker_database::tests::stall(&worker);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), attempt.confirm(id, uri))
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        assert!(attempt.warning().await.is_none());
+        assert!(!attempt.confirm(id, uri).await);
+        assert!(!attempt.consume(uri).await);
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
