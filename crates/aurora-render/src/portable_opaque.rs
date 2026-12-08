@@ -8,6 +8,135 @@ const SOURCE: &str = include_str!("shaders/portable_opaque.wgsl");
 // Not yet installed in a pipeline: the caller must supply the required
 // per-fragment desktop lighting and ramp values before drawing terrain.
 const TERRAIN_SOURCE: &str = include_str!("shaders/portable_terrain.wgsl");
+const LIMITED_TERRAIN_SOURCE: &str = include_str!("shaders/portable_limited_terrain.wgsl");
+
+/// Separate opt-in building block, never used by the guarded full viewer path.
+/// The caller must expose its limited nature before presenting it.
+pub(crate) struct LimitedOfflineTerrain {
+    pipeline: wgpu::RenderPipeline,
+    frame_buffer: wgpu::Buffer,
+    frame_bind_group: wgpu::BindGroup,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LimitedTerrainFrame {
+    view_proj: [[f32; 4]; 4],
+    sun_dir: [f32; 4],
+    sunlit: [f32; 4],
+    amblit: [f32; 4],
+    modes: [f32; 4],
+}
+
+fn limited_terrain_frame(
+    view_proj: glam::Mat4, sun_dir: glam::Vec3, sky: &crate::types::SkyParams,
+) -> Result<LimitedTerrainFrame, &'static str> {
+    let length = sun_dir.length_squared();
+    if !view_proj.is_finite() || !sun_dir.is_finite() || !length.is_finite() || length < 1.0e-12 {
+        return Err("invalid limited terrain camera or sun");
+    }
+    let (sunlit, amblit) = terrain_atmospheric_light(sky).ok_or("invalid limited terrain atmosphere")?;
+    Ok(LimitedTerrainFrame {
+        view_proj: view_proj.to_cols_array_2d(),
+        sun_dir: sun_dir.normalize().extend(0.0).to_array(),
+        sunlit: sunlit.extend(0.0).to_array(),
+        amblit: amblit.extend(0.0).to_array(),
+        modes: [sky.classic as u8 as f32, sky.colored_ambient as u8 as f32, 0.0, 0.0],
+    })
+}
+
+impl LimitedOfflineTerrain {
+    /// Construction alone does not enable or submit the preview.
+    pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
+        let size = std::mem::size_of::<LimitedTerrainFrame>() as u64;
+        if device.limits().max_buffer_size < size || u64::from(device.limits().max_uniform_buffer_binding_size) < size {
+            return Err("limited terrain frame exceeds device limits".into());
+        }
+        let (helpers, _) = TERRAIN_SOURCE.split_once("// Inputs must be supplied")
+            .ok_or("shared terrain helpers unavailable")?;
+        let source = format!("{helpers}\n{LIMITED_TERRAIN_SOURCE}");
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("limited offline terrain frame"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(size),
+                },
+                count: None,
+            }],
+        });
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("limited offline terrain frame"),
+            size,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("limited offline terrain frame"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("limited offline terrain"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("limited offline terrain"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("limited offline terrain"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader, entry_point: Some("vs_limited_terrain"),
+                compilation_options: Default::default(), buffers: &[Some(vertex_layout())],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader, entry_point: Some("fs_limited_terrain"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float, blend: None, write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("limited terrain initialization failed: {error}"));
+        }
+        Ok(Self { pipeline, frame_buffer, frame_bind_group })
+    }
+
+    pub(crate) fn upload_frame(
+        &self, queue: &wgpu::Queue, view_proj: glam::Mat4, sun_dir: glam::Vec3, sky: &crate::types::SkyParams,
+    ) -> Result<(), &'static str> {
+        let frame = limited_terrain_frame(view_proj, sun_dir, sky)?;
+        queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        Ok(())
+    }
+
+    /// Uses the existing uploaded terrain vertex and index buffers, including uv.x composition.
+    pub(crate) fn draw<'a>(
+        &'a self, pass: &mut wgpu::RenderPass<'a>, vertices: &'a wgpu::Buffer, indices: &'a wgpu::Buffer, count: u32,
+    ) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..count, 0, 0..1);
+    }
+}
 
 /// Isolated terrain pipeline. No draw path consumes it until the missing
 /// spatial atmospheric and EEP lighting inputs are available.
@@ -659,6 +788,33 @@ impl OfflineOpaque {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limited_terrain_shader_is_separate_and_valid() {
+        let (helpers, _) = TERRAIN_SOURCE.split_once("// Inputs must be supplied").expect("terrain helpers");
+        let source = format!("{helpers}\n{LIMITED_TERRAIN_SOURCE}");
+        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module).expect("limited terrain shader");
+        assert_eq!(module.global_variables.iter().filter(|(_, variable)| variable.binding.is_some()).count(), 1);
+        let frame = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("LimitedFrame")).expect("frame").1;
+        let naga::TypeInner::Struct { span, .. } = &frame.inner else { panic!("frame is not a struct") };
+        assert_eq!(*span as usize, std::mem::size_of::<LimitedTerrainFrame>());
+        assert!(LIMITED_TERRAIN_SOURCE.contains("input.uv.x"));
+        assert!(LIMITED_TERRAIN_SOURCE.contains("compact_terrain_palette(weights)"));
+    }
+
+    #[test]
+    fn limited_terrain_frame_uses_shared_sky_and_rejects_bad_inputs() {
+        let sky = crate::types::SkyParams::default();
+        let frame = limited_terrain_frame(glam::Mat4::IDENTITY, glam::Vec3::Z * 2.0, &sky).expect("frame");
+        let (sun, ambient) = terrain_atmospheric_light(&sky).expect("sky");
+        assert_eq!(frame.sun_dir, [0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(frame.sunlit, sun.extend(0.0).to_array());
+        assert_eq!(frame.amblit, ambient.extend(0.0).to_array());
+        assert!(limited_terrain_frame(glam::Mat4::IDENTITY, glam::Vec3::ZERO, &sky).is_err());
+        assert!(limited_terrain_frame(glam::Mat4::IDENTITY, glam::Vec3::splat(f32::NAN), &sky).is_err());
+    }
 
     fn terrain_lighting() -> TerrainLightingInputs {
         TerrainLightingInputs {

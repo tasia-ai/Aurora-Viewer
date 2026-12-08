@@ -1,4 +1,8 @@
 # Aurora Viewer — task tracking
+- 🔧 Limited offline browser terrain: a separate shader and pipeline constructor
+  use the shared terrain composition, palette and sky ambient/sun terms without
+  shadows, AO, probes, textures or haze. It is not connected to frame submission;
+  explicit opt-in, a visible limitations label and browser validation remain.
 - 🔧 Browser offline reflection probe foundation: allocate desktop-format capture, depth and filtered cube resources when device limits permit; reuse desktop face matrices. Allocation does not claim lighting availability.
   - ⬜ Render all faces and filter their captures before exposing probe lighting; validate on a browser GPU.
 - 🔧 Offline compact terrain shadow handoff: a guarded terrain slice binds the frame-produced atlas and native cascade uniforms on the same renderer device, requiring matching shadow and AO generations and viewport dimensions. The draw helper is not connected to presentation; material and spatial lighting inputs remain incomplete. No local build or runtime validation was performed.

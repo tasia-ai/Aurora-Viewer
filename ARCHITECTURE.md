@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The standalone `portable_opaque::LimitedOfflineTerrain` constructor is an
+unconnected offline-preview building block. It uses uploaded terrain vertices
+and their composition with the shared desktop ramp, palette and sky sunlight /
+ambient terms, but deliberately omits shadows, AO, probes, textures and haze.
+The guarded full terrain submission remains unchanged. Integration must require
+explicit opt-in and visibly identify these limitations before presenting it.
+
 The browser offline renderer allocates one desktop-sized reflection capture
 cube, irradiance capture, per-face views, depth attachments and filtered
 targets when device limits and validation permit. They live with the renderer;
