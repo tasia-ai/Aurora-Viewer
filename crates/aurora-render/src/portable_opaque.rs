@@ -11,7 +11,7 @@ const TERRAIN_SOURCE: &str = include_str!("shaders/portable_terrain.wgsl");
 
 /// Isolated terrain pipeline. No draw path consumes it until the missing
 /// spatial atmospheric and EEP lighting inputs are available.
-struct OfflineTerrain {
+pub(crate) struct OfflineTerrain {
     layout: wgpu::BindGroupLayout,
     ao_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -119,7 +119,7 @@ fn terrain_atmospheric_light(sky: &crate::types::SkyParams) -> Option<(glam::Vec
 }
 
 impl OfflineTerrain {
-    async fn create(device: &wgpu::Device) -> Result<Self, String> {
+    pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
         const FRAME_SIZE: u64 = std::mem::size_of::<TerrainFrame>() as u64;
         if device.limits().max_buffer_size < FRAME_SIZE
             || u64::from(device.limits().max_uniform_buffer_binding_size) < FRAME_SIZE
@@ -215,6 +215,32 @@ impl OfflineTerrain {
             return Err(format!("offline terrain initialization failed: {error}"));
         }
         Ok(Self { layout, ao_layout, pipeline, frame_buffer, frame_bind_group })
+    }
+
+    /// Bind the producer's actual result; never substitute a neutral AO texture.
+    pub(crate) async fn bind_ao(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> Result<wgpu::BindGroup, String> {
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("offline terrain AO"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("offline terrain AO"),
+            layout: &self.ao_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("offline terrain AO binding failed: {error}"));
+        }
+        Ok(group)
     }
 
     async fn upload_frame(
@@ -669,6 +695,20 @@ mod tests {
             .expect("compact opaque pipeline must initialize");
         let terrain = pollster::block_on(OfflineTerrain::create(&device))
             .expect("compact terrain pipeline must initialize");
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offline AO test depth"),
+            size: wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::renderer::DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let gtao = crate::gtao::Gtao::new(&device);
+        let targets = gtao.targets(&device, &depth.create_view(&Default::default()), None, 32, 32, 1);
+        let _ao_group = pollster::block_on(terrain.bind_ao(&device, &targets.result))
+            .expect("actual GTAO output must bind to terrain");
         pollster::block_on(terrain.upload_frame(
             &device, &queue, glam::Mat4::IDENTITY, glam::Vec3::ZERO, glam::Vec3::Z,
             &crate::types::SkyParams::default(), &terrain_lighting(),

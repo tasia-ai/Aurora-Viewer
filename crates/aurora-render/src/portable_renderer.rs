@@ -595,7 +595,14 @@ impl<'window> PortableRenderer<'window> {
         if invalid.or(out_of_memory).is_some() {
             return Err("offline AO GPU allocation or encoding failed".into());
         }
-        self.offline_ao = Some(OfflineAo { _gtao: gtao, targets: ao, width: self.config.width, height: self.config.height, quality, generation });
+        // Create both resources on the renderer's device, only after the
+        // producer submission succeeded. The terrain draw remains guarded.
+        let terrain_pipeline = crate::portable_opaque::OfflineTerrain::create(&self.device).await?;
+        let terrain_ao = terrain_pipeline.bind_ao(&self.device, &ao.result).await?;
+        self.offline_ao = Some(OfflineAo {
+            _gtao: gtao, targets: ao, _terrain_pipeline: terrain_pipeline, terrain_ao,
+            width: self.config.width, height: self.config.height, quality, generation,
+        });
         Ok(())
     }
 
@@ -604,11 +611,22 @@ impl<'window> PortableRenderer<'window> {
         self.offline_ao.as_ref().filter(|ao| ao_frame_matches((ao.width, ao.height, ao.generation), (width, height, generation)))
             .map(|ao| &ao.targets.result)
     }
+
+    /// A frame must name the generation it intends to consume.
+    pub(crate) fn offline_terrain_ao_binding(
+        &self, width: u32, height: u32, generation: u64,
+    ) -> Result<&wgpu::BindGroup, &'static str> {
+        let ao = self.offline_ao.as_ref().ok_or("offline terrain AO is missing")?;
+        validate_ao_frame(Some((ao.width, ao.height, ao.generation)), (width, height, generation))?;
+        Ok(&ao.terrain_ao)
+    }
 }
 
 struct OfflineAo {
     _gtao: crate::gtao::Gtao,
     targets: crate::gtao::Targets,
+    _terrain_pipeline: crate::portable_opaque::OfflineTerrain,
+    terrain_ao: wgpu::BindGroup,
     width: u32,
     height: u32,
     quality: u8,
@@ -617,6 +635,14 @@ struct OfflineAo {
 
 fn ao_frame_matches(produced: (u32, u32, u64), requested: (u32, u32, u64)) -> bool {
     produced.0 != 0 && produced.1 != 0 && produced == requested
+}
+
+fn validate_ao_frame(produced: Option<(u32, u32, u64)>, requested: (u32, u32, u64)) -> Result<(), &'static str> {
+    let produced = produced.ok_or("offline terrain AO is missing")?;
+    if !ao_frame_matches(produced, requested) {
+        return Err("offline terrain AO generation or size mismatch");
+    }
+    Ok(())
 }
 
 fn terrain_index_count(count: usize) -> Result<u32, String> {
@@ -638,6 +664,16 @@ fn validate_ao_projection(projection: glam::Mat4, quality: u8) -> Result<(), Str
 #[cfg(test)]
 mod offline_ao_tests {
     use super::*;
+
+    #[test]
+    fn terrain_ao_requires_the_submitted_generation_and_size() {
+        let frame = (640, 480, 12);
+        assert_eq!(validate_ao_frame(None, frame), Err("offline terrain AO is missing"));
+        assert!(validate_ao_frame(Some(frame), frame).is_ok());
+        assert!(validate_ao_frame(Some(frame), (640, 480, 13)).is_err());
+        assert!(validate_ao_frame(Some(frame), (480, 640, 12)).is_err());
+        assert!(validate_ao_frame(Some((0, 480, 12)), (0, 480, 12)).is_err());
+    }
 
     #[test]
     fn ao_requires_native_reversed_perspective_and_supported_quality() {
