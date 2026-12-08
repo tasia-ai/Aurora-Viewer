@@ -2473,9 +2473,11 @@ mod device_path_tests {
 
     #[test]
     fn portable_descriptor_uses_assessed_limits_without_native_features() {
-        let mut limits = wgpu::Limits::default();
-        limits.max_binding_array_elements_per_shader_stage = 0;
-        limits.max_sampled_textures_per_shader_stage = 5;
+        let limits = wgpu::Limits {
+            max_binding_array_elements_per_shader_stage: 0,
+            max_sampled_textures_per_shader_stage: 5,
+            ..Default::default()
+        };
         let descriptor = portable_device_descriptor(&limits);
         assert!(descriptor.required_features.is_empty());
         assert_eq!(descriptor.required_limits.max_binding_array_elements_per_shader_stage, 0);
@@ -2551,12 +2553,14 @@ mod device_path_tests {
 
     #[test]
     fn portable_assessment_uses_real_resource_checks_but_never_enables_unported_graph() {
-        let mut limits = wgpu::Limits::default();
-        limits.max_bind_groups = 4;
-        limits.max_sampled_textures_per_shader_stage = 5;
-        limits.max_samplers_per_shader_stage = 1;
-        limits.max_bindings_per_bind_group = 6;
-        limits.max_texture_array_layers = 6;
+        let mut limits = wgpu::Limits {
+            max_bind_groups: 4,
+            max_sampled_textures_per_shader_stage: 5,
+            max_samplers_per_shader_stage: 1,
+            max_bindings_per_bind_group: 6,
+            max_texture_array_layers: 6,
+            ..Default::default()
+        };
         let assessed = PortableSceneReadiness::assess(&limits);
         assert!(assessed.material_budget && assessed.scene_groups && assessed.minimum_environment_budget);
         assert!(!assessed.ready());

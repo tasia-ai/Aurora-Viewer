@@ -51,7 +51,7 @@ impl LimitedOfflineTerrain {
     /// Construction alone does not enable or submit the preview.
     pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
         let size = std::mem::size_of::<LimitedTerrainFrame>() as u64;
-        if device.limits().max_buffer_size < size || u64::from(device.limits().max_uniform_buffer_binding_size) < size {
+        if device.limits().max_buffer_size < size || device.limits().max_uniform_buffer_binding_size < size {
             return Err("limited terrain frame exceeds device limits".into());
         }
         let (helpers, _) = TERRAIN_SOURCE
@@ -384,7 +384,7 @@ impl OfflineTerrain {
 
     pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
         const FRAME_SIZE: u64 = std::mem::size_of::<TerrainFrame>() as u64;
-        if device.limits().max_buffer_size < FRAME_SIZE || u64::from(device.limits().max_uniform_buffer_binding_size) < FRAME_SIZE {
+        if device.limits().max_buffer_size < FRAME_SIZE || device.limits().max_uniform_buffer_binding_size < FRAME_SIZE {
             return Err("offline terrain frame exceeds device limits".into());
         }
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -808,7 +808,7 @@ impl OfflineOpaque {
 
     pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
         let frame_size = std::mem::size_of::<Frame>() as u64;
-        if frame_size > device.limits().max_buffer_size || frame_size > u64::from(device.limits().max_uniform_buffer_binding_size) {
+        if frame_size > device.limits().max_buffer_size || frame_size > device.limits().max_uniform_buffer_binding_size {
             return Err("offline opaque frame exceeds device limits".into());
         }
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -1002,9 +1002,11 @@ mod tests {
 
     #[test]
     fn terrain_frame_packs_sky_and_explicit_inputs() {
-        let mut sky = crate::types::SkyParams::default();
-        sky.classic = true;
-        sky.colored_ambient = true;
+        let mut sky = crate::types::SkyParams {
+            classic: true,
+            colored_ambient: true,
+            ..Default::default()
+        };
         let matrix = glam::Mat4::from_translation(glam::Vec3::new(1.0, 2.0, 3.0));
         let light = terrain_lighting();
         let camera = glam::Vec3::new(4.0, 5.0, 6.0);

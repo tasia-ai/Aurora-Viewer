@@ -307,11 +307,12 @@ fn captured_terrain_plan(
             .ok_or(Error::InvalidPlan)?;
         let pages = entry.pages.pages.get(..page_count).ok_or(Error::InvalidPlan)?.to_vec();
         let resources = TerrainResources { slots, locations, pages };
-        if let Some(last) = batches.last_mut() {
-            if last.resources == resources && entries[index - 1] == *entry {
-                last.draws.end += 1;
-                continue;
-            }
+        if let Some(last) = batches.last_mut()
+            && last.resources == resources
+            && entries[index - 1] == *entry
+        {
+            last.draws.end += 1;
+            continue;
         }
         batches.push(TerrainBatch {
             draws: index..index + 1,

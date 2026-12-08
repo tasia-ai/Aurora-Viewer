@@ -282,9 +282,11 @@ mod tests {
 
     #[test]
     fn probe_caps_faces_and_readiness_are_explicit() {
-        let mut limits = wgpu::Limits::default();
-        limits.max_texture_dimension_2d = crate::probes::CAPTURE_RES;
-        limits.max_texture_array_layers = 6;
+        let mut limits = wgpu::Limits {
+            max_texture_dimension_2d: crate::probes::CAPTURE_RES,
+            max_texture_array_layers: 6,
+            ..Default::default()
+        };
         assert_eq!(probe_limits(&limits), Ok(()));
         limits.max_texture_array_layers = 5;
         assert!(probe_limits(&limits).is_err());

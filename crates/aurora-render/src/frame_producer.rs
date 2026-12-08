@@ -152,8 +152,10 @@ mod tests {
     fn sealing_without_spare_snapshots_independently() {
         let mut writes = GpuWrites::default();
         let mut spare = Vec::new();
-        let mut lists = DrawLists::default();
-        lists.portal_clipping = true;
+        let mut lists = DrawLists {
+            portal_clipping: true,
+            ..Default::default()
+        };
         let packet = seal_scene(&mut writes, &mut spare, &lists);
         lists.portal_clipping = false;
         assert!(packet.lists.portal_clipping);
@@ -163,8 +165,10 @@ mod tests {
     fn successive_seals_do_not_replace_an_in_flight_snapshot() {
         let mut writes = GpuWrites::default();
         let mut spare = Vec::new();
-        let mut lists = DrawLists::default();
-        lists.portal_clipping = true;
+        let mut lists = DrawLists {
+            portal_clipping: true,
+            ..Default::default()
+        };
         let first = seal_scene(&mut writes, &mut spare, &lists);
         lists.portal_clipping = false;
         let second = seal_scene(&mut writes, &mut spare, &lists);

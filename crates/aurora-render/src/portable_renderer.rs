@@ -445,17 +445,15 @@ impl<'window> PortableRenderer<'window> {
             return Err("plaza draws require the offline opaque renderer".into());
         };
         let buffers = self.plaza_buffers.as_ref().ok_or("plaza geometry is missing")?;
-        validate_faces(
-            draws,
-            buffers.index_count,
-            self.device.limits().max_storage_buffer_binding_size as u64,
-        )?;
+        validate_faces(draws, buffers.index_count, self.device.limits().max_storage_buffer_binding_size)?;
         let records: Vec<crate::types::DrawRecord> = draws
             .iter()
             .map(|face| {
-                let mut record = crate::types::DrawRecord::default();
-                record.model = face.model;
-                record.base_color = face.color;
+                let mut record = crate::types::DrawRecord {
+                    model: face.model,
+                    base_color: face.color,
+                    ..Default::default()
+                };
                 record.flags[0] = u32::from(face.fullbright);
                 record
             })
@@ -807,7 +805,7 @@ impl<'window> PortableRenderer<'window> {
         validate_faces(
             &draws.faces,
             plaza.index_count,
-            self.device.limits().max_storage_buffer_binding_size as u64,
+            self.device.limits().max_storage_buffer_binding_size,
         )?;
         if draws.faces.len() >= u32::MAX as usize {
             return Err("too many shadow faces".into());
@@ -815,9 +813,7 @@ impl<'window> PortableRenderer<'window> {
         let terrain_count = terrain_index_count(terrain.index_count)?;
         let matrices = shadow_mvp_matrices(&shadow.matrices, &draws.faces);
         let bytes = matrices[0].len().checked_mul(64).ok_or("shadow matrix buffer overflow")?;
-        if bytes as u64 > u64::from(self.device.limits().max_storage_buffer_binding_size)
-            || bytes as u64 > self.device.limits().max_buffer_size
-        {
+        if bytes as u64 > self.device.limits().max_storage_buffer_binding_size || bytes as u64 > self.device.limits().max_buffer_size {
             return Err("shadow matrix buffer exceeds device limits".into());
         }
         let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
