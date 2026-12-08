@@ -28,6 +28,10 @@ endpoint or broker exists. A future broker must own database access, revalidate
 live sessions after admission and use a permission-restricted private Unix
 socket; the bridge identity must not read the database. No deployment until
 the broker, complete protocol and security review are complete.
+An internal PHP helper checks a redeemed binding against account identity,
+session expiry and idle timeout without refreshing it. It returns a
+point-in-time result only, is not an IPC endpoint, and the binding must remain
+inside the account-side trust boundary.
 An account-wide one-second issuance interval and a per-session outstanding
 limit are separate controls; expired rows are cleaned for that session only.
 They do not limit distributed attempts across multiple accounts or active

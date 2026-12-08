@@ -27,6 +27,9 @@
 > the account's existing Origin, CSRF and live-session checks; internal PHP
 > redemption consumes the ticket and checks session expiry and idle timeout
 > in the same write transaction. There is no public redemption endpoint.
+> A private PHP helper can recheck a redeemed binding, but it is not wired to
+> the Rust loop or bridge. Its answer is point-in-time, not a revocation-proof
+> lease; do not send the binding to the bridge, browser, logs or diagnostics.
 
 The browser viewer and the Tasia account service can share one machine and one
 IP address: nginx routes the two host names by `server_name`, and one TLS

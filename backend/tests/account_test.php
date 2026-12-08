@@ -253,6 +253,21 @@ try {
     ok($ticket['expires_at'] <= time() + TASIA_BRIDGE_TICKET_SECONDS, 'ticket has bounded expiry');
     $redeemed = tasia_bridge_redeem_ticket($db, $ticket['ticket']);
     ok(is_array($redeemed) && $redeemed['user_id'] === $user['id'], 'live ticket redeems');
+    ok(tasia_bridge_binding_is_live($db, $redeemed), 'redeemed binding has a live backing session');
+    same(false, tasia_bridge_binding_is_live($db, null), 'missing binding is not live');
+    same(false, tasia_bridge_binding_is_live($db, ['session_hash' => 'bad', 'user_id' => $user['id']]), 'malformed binding is not live');
+    same(false, tasia_bridge_binding_is_live($db, ['session_hash' => $redeemed['session_hash'], 'user_id' => 'other']), 'binding cannot be transferred to another account');
+    $absentSchema = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    fails(fn () => tasia_bridge_binding_is_live($absentSchema, $redeemed), 'account_storage_unavailable', 'binding database failures fail closed');
+    $timeoutSession = tasia_account_issue_session($db, $user['id']);
+    $timeoutBinding = ['session_hash' => tasia_account_token_hash($timeoutSession['token']), 'user_id' => $user['id']];
+    $db->prepare('UPDATE sessions SET seen_at = ? WHERE token_hash = ?')
+        ->execute([time() - TASIA_ACCOUNT_IDLE_SECONDS, $timeoutBinding['session_hash']]);
+    same(false, tasia_bridge_binding_is_live($db, $timeoutBinding), 'idle session invalidates binding');
+    $db->prepare('UPDATE sessions SET seen_at = ?, expires_at = ? WHERE token_hash = ?')
+        ->execute([time(), time(), $timeoutBinding['session_hash']]);
+    same(false, tasia_bridge_binding_is_live($db, $timeoutBinding), 'expired session invalidates binding');
+    tasia_account_destroy_session($db, $timeoutSession['token']);
     same(null, tasia_bridge_redeem_ticket($db, $ticket['ticket']), 'ticket cannot be replayed');
     fails(fn () => tasia_bridge_issue_ticket($db, $live), 'bridge_ticket_rate', 'redeeming does not reset issuance rate');
     $clearTicketRate();
@@ -348,6 +363,7 @@ try {
 
     // In particular, this write follows the two other connections' redemption.
     tasia_account_destroy_session($db, $session['token']);
+    same(false, tasia_bridge_binding_is_live($db, $redeemed), 'revocation invalidates an already redeemed binding');
     same(null, tasia_account_session($db, $session['token']), 'a destroyed session is invalid');
     fails(fn () => tasia_account_update_session_data($db, $live, ['profile' => ['revoked' => true]]), 'session_invalid', 'a revoked session cannot update data');
     same([], json_decode(json_encode(tasia_account_data($db, $user['id'])['profile']), true), 'the revoked write changed nothing');

@@ -8,6 +8,10 @@
   active-connection limits, post-redemption revalidation and the independently
   restricted private Unix-socket broker require work and security review before
   deployment.
+  The private PHP database layer now includes a point-in-time revalidation
+  helper for an already redeemed binding; PHP tests are added but not run here.
+  No IPC adapter, broker-owned binding lifecycle, or bridge disconnect path
+  exists yet, and a database check is not an authorization lease.
   A Linux-only stream foundation now checks a configured non-root peer UID and
   bounds frame length and elapsed read/write time; it does not bind or accept
   sockets. The UID is the connection-time identity, not proof of executable or

@@ -104,3 +104,30 @@ function tasia_bridge_redeem_ticket(PDO $db, mixed $ticket): ?array
         throw new RuntimeException('account_storage_unavailable');
     }
 }
+
+/**
+ * Internal broker-side check for a redeemed connection binding. This is a
+ * point-in-time check, not a lease; never send the binding to the bridge or
+ * browser. Database failures throw and must close the connection.
+ */
+function tasia_bridge_binding_is_live(PDO $db, mixed $binding): bool
+{
+    if (!is_array($binding) || !is_string($binding['session_hash'] ?? null)
+        || preg_match('/^[0-9a-f]{64}$/D', $binding['session_hash']) !== 1
+        || !is_string($binding['user_id'] ?? null) || $binding['user_id'] === '') {
+        return false;
+    }
+    try {
+        $now = time();
+        $query = $db->prepare(
+            'SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = ? AND s.user_id = ? AND s.expires_at > ? AND s.seen_at > ?'
+        );
+        $query->execute([$binding['session_hash'], $binding['user_id'], $now, $now - TASIA_ACCOUNT_IDLE_SECONDS]);
+        $live = $query->fetchColumn() !== false;
+        $query->closeCursor();
+        return $live;
+    } catch (Throwable $e) {
+        throw new RuntimeException('account_storage_unavailable');
+    }
+}
