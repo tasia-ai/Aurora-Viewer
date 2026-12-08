@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The private account broker transfers a redeemed binding and its admission slot
+into one connection-owned `login_attempt::BoundSession`. The broker heartbeat
+checks that same handle for revocation; login attempts borrow it and cannot
+outlive it. This does not add a browser control channel or network authority.
+
 The human reports that the checksum-verified standalone bundle for
 `0ae63c925` passed 14 tests on Debian 13 as non-root. Independent review
 considered `c640bb549` acceptable as a disconnected component; the subsequent

@@ -43,7 +43,7 @@ mod outbound_policy;
 #[cfg(test)]
 mod login_grant;
 
-// Account-bound authorization only. No transport consumes this capability yet.
+// The broker uses the bound handle for liveness, never for network authority.
 #[cfg(any(target_os = "linux", test))]
 #[allow(dead_code)]
 mod login_attempt;

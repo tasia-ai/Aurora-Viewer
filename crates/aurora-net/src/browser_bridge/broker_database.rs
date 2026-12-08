@@ -45,7 +45,7 @@ pub struct DatabaseWorker {
 /// Connection-specific authority. A binding is opaque and stays account-side.
 pub struct SessionAuthority {
     sender: SyncSender<Request>,
-    _slot: OwnedSemaphorePermit,
+    slot: Option<OwnedSemaphorePermit>,
 }
 
 impl DatabaseWorker {
@@ -93,20 +93,24 @@ impl DatabaseWorker {
         let slot = self.slots.clone().try_acquire_owned().ok()?;
         Some(SessionAuthority {
             sender: self.sender.clone(),
-            _slot: slot,
+            slot: Some(slot),
         })
     }
 }
 
 impl SessionAuthority {
-    /// Redeem into an exclusively owned account-bound authorization context.
-    /// Dropping it releases its session slot and all pending attempts.
-    #[allow(dead_code)] // Not wired to a transport or listener.
-    pub(super) async fn bind_login(self, ticket: &[u8]) -> Option<super::login_attempt::BoundSession> {
-        super::login_attempt::BoundSession::redeem(self, ticket).await
+    /// Transfer the slot and redeemed binding together to the connection.
+    pub(super) async fn redeem_bound(&mut self, ticket: &[u8]) -> Option<super::login_attempt::BoundSession> {
+        let binding = self.redeem_inner(ticket).await?;
+        let authority = Self {
+            sender: self.sender.clone(),
+            slot: Some(self.slot.take()?),
+        };
+        super::login_attempt::BoundSession::from_redeemed(authority, binding).await
     }
 
     pub(super) async fn redeem_inner(&mut self, ticket: &[u8]) -> Option<Arc<Binding>> {
+        self.slot.as_ref()?;
         let ticket: [u8; 43] = ticket.try_into().ok()?;
         let (reply, result) = oneshot::channel();
         let until = Instant::now().checked_add(REQUEST_LIMIT)?;
@@ -116,7 +120,10 @@ impl SessionAuthority {
             _ => None,
         }
     }
-    pub(super) async fn live_inner(&mut self, binding: &Arc<Binding>) -> bool {
+    pub(super) async fn live_inner(&self, binding: &Arc<Binding>) -> bool {
+        if self.slot.is_none() {
+            return false;
+        }
         let (reply, result) = oneshot::channel();
         let Some(until) = Instant::now().checked_add(REQUEST_LIMIT) else {
             return false;
@@ -138,12 +145,12 @@ impl SessionAuthority {
 
 #[cfg(target_os = "linux")]
 impl super::broker_session::Authority for SessionAuthority {
-    type Session = Arc<Binding>;
+    type Session = super::login_attempt::BoundSession;
     async fn redeem(&mut self, ticket: &[u8]) -> Option<Self::Session> {
-        self.redeem_inner(ticket).await
+        self.redeem_bound(ticket).await
     }
-    async fn live(&mut self, binding: &Self::Session) -> bool {
-        self.live_inner(binding).await
+    async fn live(&mut self, session: &Self::Session) -> bool {
+        session.live().await
     }
 }
 

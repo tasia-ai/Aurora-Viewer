@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 Private browser broker login groundwork: the connection's redeemed account binding and admission slot move into one private handle used for heartbeat liveness and borrowed login attempts. No browser control channel, UI or grid egress is implemented; Linux validation remains pending.
 - 🔧 Browser broker login authorization: a redeemed account binding owns its
   session slot and transient, bounded, one-shot attempts with random session
   and attempt correlation; HTTP requires an attempt-specific warning and

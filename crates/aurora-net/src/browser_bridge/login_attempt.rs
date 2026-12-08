@@ -1,12 +1,13 @@
 //! Account-bound, in-memory login authorization; this is not an egress permit.
-//! The exclusive session owns its database slot and opaque redeemed binding.
+//! The broker connection owns its database slot and opaque redeemed binding.
 //! An attempt borrows that session, so it cannot outlive or migrate between
 //! connections. Dropping either discards warning and consent. The caller must
 //! still enforce revocation throughout any future network operation. Warning
 //! and confirmation are caller assertions, not authenticated user actions.
 //! `consume` returns only a point-in-time boolean, never egress authority.
-//! This disconnected model must not be wired to transport until an authenticated
-//! UI/action path, egress policy and in-flight revocation exist.
+//! The broker uses this handle for heartbeat liveness only; attempts must not
+//! authorize transport until an authenticated UI/action path, egress policy
+//! and in-flight revocation exist.
 
 use super::broker_database::SessionAuthority;
 use aurora_account_authority::Binding;
@@ -18,7 +19,7 @@ use std::{
 const MAX_URI: usize = 4096;
 const MAX_LIFETIME: Duration = Duration::from_secs(30);
 
-pub(super) struct BoundSession {
+pub struct BoundSession {
     authority: SessionAuthority,
     binding: Arc<Binding>,
     deadline: Instant,
@@ -66,9 +67,8 @@ fn canonical(input: &str) -> Option<reqwest::Url> {
 }
 
 impl BoundSession {
-    pub(super) async fn redeem(mut authority: SessionAuthority, ticket: &[u8]) -> Option<Self> {
+    pub(super) async fn from_redeemed(authority: SessionAuthority, binding: Arc<Binding>) -> Option<Self> {
         let deadline = Instant::now().checked_add(MAX_LIFETIME)?;
-        let binding = authority.redeem_inner(ticket).await?;
         if Instant::now() >= deadline || !authority.live_inner(&binding).await || Instant::now() >= deadline {
             return None;
         }
@@ -80,7 +80,7 @@ impl BoundSession {
         })
     }
 
-    async fn live(&mut self) -> bool {
+    pub(super) async fn live(&self) -> bool {
         Instant::now() < self.deadline && self.authority.live_inner(&self.binding).await && Instant::now() < self.deadline
     }
 
@@ -161,9 +161,44 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn redeemed_connection_owns_slot_and_attempts_without_redeeming_again() {
+        let (worker, db, dir) = fixture();
+        let mut authority = worker.session().unwrap();
+        let mut connection = authority.redeem_bound(&[b'a'; 43]).await.unwrap();
+        // The transferred authority no longer owns a slot and cannot redeem.
+        assert!(authority.redeem_bound(&[b'a'; 43]).await.is_none());
+        let mut retry = worker.session().unwrap();
+        assert!(retry.redeem_bound(&[b'a'; 43]).await.is_none());
+        drop(retry);
+
+        let uri = "http://example.invalid/login";
+        {
+            let mut attempt = connection.attempt(uri, Duration::from_secs(2)).await.unwrap();
+            assert!(attempt.warning().await.is_some());
+            // An attempt borrows the connection, so Rust prevents the
+            // connection from being dropped or the attempt moved beyond it.
+        }
+        let mut next = connection.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        let id = next.id();
+        assert!(next.warning().await.is_some());
+        assert!(next.confirm(id, uri).await);
+        assert!(next.consume(uri).await);
+
+        let slots: Vec<_> = (0..31).map(|_| worker.session().unwrap()).collect();
+        assert!(worker.session().is_none());
+        drop(connection);
+        assert!(worker.session().is_some());
+        drop(slots);
+        drop(authority);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn bound_attempts_require_matching_warning_and_explicit_consent() {
         let (worker, db, dir) = fixture();
-        let mut session = worker.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        let mut session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         let mut a = session
             .attempt("http://EXAMPLE.invalid:80/login?q=1", Duration::from_secs(2))
             .await
@@ -208,8 +243,8 @@ mod tests {
     async fn cross_session_and_stale_confirmations_do_not_transfer() {
         let (worker1, db1, dir1) = fixture();
         let (worker2, db2, dir2) = fixture();
-        let mut s1 = worker1.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
-        let mut s2 = worker2.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        let mut s1 = worker1.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let mut s2 = worker2.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         let uri = "http://example.invalid/login";
         let mut a = s1.attempt(uri, Duration::from_secs(2)).await.unwrap();
         let old = a.id();
@@ -251,7 +286,7 @@ mod tests {
     #[tokio::test]
     async fn cancelled_confirmation_consumes_the_warning() {
         let (worker, db, dir) = fixture();
-        let mut session = worker.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        let mut session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         let uri = "http://example.invalid/login";
         let mut attempt = session.attempt(uri, Duration::from_secs(5)).await.unwrap();
         let id = attempt.id();
@@ -275,7 +310,7 @@ mod tests {
     #[tokio::test]
     async fn rejected_https_attempt_is_terminal() {
         let (worker, db, dir) = fixture();
-        let mut session = worker.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        let mut session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         let uri = "https://example.invalid/login";
         let mut attempt = session.attempt(uri, Duration::from_secs(2)).await.unwrap();
         assert!(attempt.warning().await.is_none());
@@ -295,7 +330,7 @@ mod tests {
     #[tokio::test]
     async fn exact_uri_expiry_limits_and_revocation_fail_closed() {
         let (worker, db, dir) = fixture();
-        let mut session = worker.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        let mut session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
         assert!(
             session
                 .attempt("https://user@example.invalid/", Duration::from_secs(1))
