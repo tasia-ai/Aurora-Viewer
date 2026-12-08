@@ -111,3 +111,5 @@ mod tests {
         assert!(!list.permits(zero));
     }
 }
+
+pub mod fixture_connector;
