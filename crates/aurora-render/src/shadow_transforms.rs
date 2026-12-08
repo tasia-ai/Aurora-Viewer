@@ -71,17 +71,40 @@ mod tests {
     #[test]
     fn cascade_splits_and_vertical_light_are_finite() {
         let camera = ShadowCamera {
-            view: Mat4::IDENTITY, near: 0.1, far: 256.0, shadow_distance: 100.0,
-            fov_y: 1.0, photo_tile: Mat4::IDENTITY, width: 1280, height: 720,
-            sun_dir: Vec3::Z, shadow_size: 1024,
+            view: Mat4::IDENTITY,
+            near: 0.1,
+            far: 256.0,
+            shadow_distance: 100.0,
+            fov_y: 1.0,
+            photo_tile: Mat4::IDENTITY,
+            width: 1280,
+            height: 720,
+            sun_dir: Vec3::Z,
+            shadow_size: 1024,
         };
         let (matrices, splits) = cascade_matrices(camera);
         assert_eq!(splits, [100.0 * 0.08, 100.0 * 0.3, 100.0]);
         assert!(matrices.iter().all(|m| m.is_finite()));
-        assert_eq!(cascade_matrices(ShadowCamera { sun_dir: Vec3::ZERO, ..camera }), (matrices, splits));
+        assert_eq!(
+            cascade_matrices(ShadowCamera {
+                sun_dir: Vec3::ZERO,
+                ..camera
+            }),
+            (matrices, splits)
+        );
         assert_eq!(shadow_anchor(Vec3::new(-0.1, 0.0, 0.0), 6.0), Vec3::new(-6.0, 0.0, 0.0));
-        assert_eq!(crate::portable_demo_lighting::DemoLighting::desktop_default().shadow_transforms(camera), (matrices, splits));
+        assert_eq!(
+            crate::portable_demo_lighting::DemoLighting::desktop_default().shadow_transforms(camera),
+            (matrices, splits)
+        );
         let tile = Mat4::from_scale(Vec3::new(2.0, 1.0, 1.0));
-        assert_ne!(cascade_matrices(ShadowCamera { photo_tile: tile, ..camera }).0, matrices);
+        assert_ne!(
+            cascade_matrices(ShadowCamera {
+                photo_tile: tile,
+                ..camera
+            })
+            .0,
+            matrices
+        );
     }
 }

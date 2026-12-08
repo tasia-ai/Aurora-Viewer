@@ -69,12 +69,7 @@ pub fn select_shared_slot(eep_region: Option<bool>, parcel_in_region: bool, regi
 }
 
 /// Blend from the actually shown frame, clearing a completed transition.
-pub fn blend_frame<T: Copy>(
-    fade: &mut Option<(T, f64, f32)>,
-    target: T,
-    now: f64,
-    blend: impl FnOnce(T, T, f32) -> T,
-) -> T {
+pub fn blend_frame<T: Copy>(fade: &mut Option<(T, f64, f32)>, target: T, now: f64, blend: impl FnOnce(T, T, f32) -> T) -> T {
     match *fade {
         Some((from, start, duration)) => {
             let t = fade_progress(now, start, duration);

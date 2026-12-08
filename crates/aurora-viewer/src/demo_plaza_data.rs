@@ -64,10 +64,30 @@ pub struct Material {
     pub glow: f32,
 }
 
-pub const FLOOR_MATERIAL: Material = Material { color: FLOOR_COLOR, shiny: 2, fullbright: false, glow: 0.0 };
-pub const VIOLET_COLUMN_MATERIAL: Material = Material { color: VIOLET, shiny: 1, fullbright: false, glow: 0.0 };
-pub const INDIGO_COLUMN_MATERIAL: Material = Material { color: INDIGO, shiny: 1, fullbright: false, glow: 0.0 };
-pub const LIGHT_MATERIAL: Material = Material { color: TEAL, shiny: 0, fullbright: true, glow: 0.6 };
+pub const FLOOR_MATERIAL: Material = Material {
+    color: FLOOR_COLOR,
+    shiny: 2,
+    fullbright: false,
+    glow: 0.0,
+};
+pub const VIOLET_COLUMN_MATERIAL: Material = Material {
+    color: VIOLET,
+    shiny: 1,
+    fullbright: false,
+    glow: 0.0,
+};
+pub const INDIGO_COLUMN_MATERIAL: Material = Material {
+    color: INDIGO,
+    shiny: 1,
+    fullbright: false,
+    glow: 0.0,
+};
+pub const LIGHT_MATERIAL: Material = Material {
+    color: TEAL,
+    shiny: 0,
+    fullbright: true,
+    glow: 0.6,
+};
 pub const FLOOR_ABOVE_TERRAIN: f32 = 0.1;
 pub const COLUMN_ABOVE_TERRAIN: f32 = 3.0;
 pub const LIGHT_ABOVE_TERRAIN: f32 = 6.0;
@@ -86,9 +106,7 @@ pub enum Shape {
 impl Shape {
     /// The exact volume parameters used by the desktop demo object updates.
     pub fn volume(self) -> aurora_prim::VolumeParams {
-        use aurora_prim::params::{
-            LL_PCODE_PATH_CIRCLE, LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF,
-        };
+        use aurora_prim::params::{LL_PCODE_PATH_CIRCLE, LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF};
         let (path_curve, profile_curve) = match self {
             Self::Cylinder => (LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE),
             Self::Sphere => (LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF),
@@ -143,7 +161,11 @@ pub fn volumes(terrain_height: f32, lod: u8) -> Vec<VolumeInstance> {
             local_id: pillar.column_id,
             position: [pillar.x, pillar.y, terrain_height + COLUMN_ABOVE_TERRAIN],
             scale: COLUMN_SIZE,
-            material: if pillar.violet { VIOLET_COLUMN_MATERIAL } else { INDIGO_COLUMN_MATERIAL },
+            material: if pillar.violet {
+                VIOLET_COLUMN_MATERIAL
+            } else {
+                INDIGO_COLUMN_MATERIAL
+            },
             mesh: cylinder.clone(),
         });
         result.push(VolumeInstance {
@@ -209,7 +231,10 @@ mod tests {
         assert_eq!((LIGHT_MATERIAL.fullbright, LIGHT_MATERIAL.glow), (true, 0.6));
         assert_eq!((LIGHT_RADIUS, LIGHT_CUTOFF, LIGHT_FALLOFF), (9.0, 0.0, 0.75));
         assert_eq!((FLOOR_ABOVE_TERRAIN, COLUMN_ABOVE_TERRAIN, LIGHT_ABOVE_TERRAIN), (0.1, 3.0, 6.0));
-        assert_eq!((FLOOR_SHAPE, COLUMN_SHAPE, LIGHT_SHAPE), (Shape::Cylinder, Shape::Cylinder, Shape::Sphere));
+        assert_eq!(
+            (FLOOR_SHAPE, COLUMN_SHAPE, LIGHT_SHAPE),
+            (Shape::Cylinder, Shape::Cylinder, Shape::Sphere)
+        );
         assert_eq!(START_POSITION, [132.0, 126.0]);
         assert_eq!(START_LOOK, [0.8, 0.4, 0.0]);
     }
@@ -234,7 +259,10 @@ mod tests {
         }
         let instances = volumes(20.0, 3);
         assert_eq!(instances.len(), 17);
-        assert_eq!((instances[0].local_id, instances[0].position, instances[0].material), (100, [140.0, 130.0, 20.1], FLOOR_MATERIAL));
+        assert_eq!(
+            (instances[0].local_id, instances[0].position, instances[0].material),
+            (100, [140.0, 130.0, 20.1], FLOOR_MATERIAL)
+        );
         assert_eq!((instances[1].local_id, instances[1].material), (101, VIOLET_COLUMN_MATERIAL));
         assert_eq!((instances[2].local_id, instances[2].material), (102, LIGHT_MATERIAL));
         assert_eq!(instances[16].local_id, 116);

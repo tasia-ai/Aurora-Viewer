@@ -2459,7 +2459,9 @@ fn device_path(
 
 #[cfg(test)]
 mod device_path_tests {
-    use super::{DevicePath, PortableSceneReadiness, device_path, portable_device_descriptor, portable_graph_unavailable, scene_gpu_culling};
+    use super::{
+        DevicePath, PortableSceneReadiness, device_path, portable_device_descriptor, portable_graph_unavailable, scene_gpu_culling,
+    };
 
     #[test]
     fn portable_graph_failure_names_the_missing_wiring() {
@@ -2531,7 +2533,13 @@ mod device_path_tests {
             }
             .ready()
         );
-        assert!(!PortableSceneReadiness { minimum_environment_budget: false, ..all }.ready());
+        assert!(
+            !PortableSceneReadiness {
+                minimum_environment_budget: false,
+                ..all
+            }
+            .ready()
+        );
         assert!(
             !PortableSceneReadiness {
                 frame_and_postprocess: false,
@@ -2603,7 +2611,9 @@ async fn open_device(
         }
         // The native renderer must not receive this device, even if a future
         // readiness change accidentally reports success before wiring startup.
-        return Err(RenderError::Device("portable scene pipeline is not wired to renderer startup".into()));
+        return Err(RenderError::Device(
+            "portable scene pipeline is not wired to renderer startup".into(),
+        ));
     }
     let portable_scene = PortableSceneReadiness::default();
     let path = device_path(

@@ -29,7 +29,9 @@ struct LimitedTerrainFrame {
 }
 
 fn limited_terrain_frame(
-    view_proj: glam::Mat4, sun_dir: glam::Vec3, sky: &crate::types::SkyParams,
+    view_proj: glam::Mat4,
+    sun_dir: glam::Vec3,
+    sky: &crate::types::SkyParams,
 ) -> Result<LimitedTerrainFrame, &'static str> {
     let length = sun_dir.length_squared();
     if !view_proj.is_finite() || !sun_dir.is_finite() || !length.is_finite() || length < 1.0e-12 {
@@ -52,7 +54,8 @@ impl LimitedOfflineTerrain {
         if device.limits().max_buffer_size < size || u64::from(device.limits().max_uniform_buffer_binding_size) < size {
             return Err("limited terrain frame exceeds device limits".into());
         }
-        let (helpers, _) = TERRAIN_SOURCE.split_once("// Inputs must be supplied")
+        let (helpers, _) = TERRAIN_SOURCE
+            .split_once("// Inputs must be supplied")
             .ok_or("shared terrain helpers unavailable")?;
         let source = format!("{helpers}\n{LIMITED_TERRAIN_SOURCE}");
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -79,7 +82,10 @@ impl LimitedOfflineTerrain {
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("limited offline terrain frame"),
             layout: &layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_buffer.as_entire_binding(),
+            }],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("limited offline terrain"),
@@ -94,14 +100,19 @@ impl LimitedOfflineTerrain {
             label: Some("limited offline terrain"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
-                module: &shader, entry_point: Some("vs_limited_terrain"),
-                compilation_options: Default::default(), buffers: &[Some(vertex_layout())],
+                module: &shader,
+                entry_point: Some("vs_limited_terrain"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout())],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &shader, entry_point: Some("fs_limited_terrain"),
+                module: &shader,
+                entry_point: Some("fs_limited_terrain"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float, blend: None, write_mask: wgpu::ColorWrites::ALL,
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             primitive: Default::default(),
@@ -115,11 +126,19 @@ impl LimitedOfflineTerrain {
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(format!("limited terrain initialization failed: {error}"));
         }
-        Ok(Self { pipeline, frame_buffer, frame_bind_group })
+        Ok(Self {
+            pipeline,
+            frame_buffer,
+            frame_bind_group,
+        })
     }
 
     pub(crate) fn upload_frame(
-        &self, queue: &wgpu::Queue, view_proj: glam::Mat4, sun_dir: glam::Vec3, sky: &crate::types::SkyParams,
+        &self,
+        queue: &wgpu::Queue,
+        view_proj: glam::Mat4,
+        sun_dir: glam::Vec3,
+        sky: &crate::types::SkyParams,
     ) -> Result<(), &'static str> {
         let frame = limited_terrain_frame(view_proj, sun_dir, sky)?;
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -127,9 +146,7 @@ impl LimitedOfflineTerrain {
     }
 
     /// Uses the existing uploaded terrain vertex and index buffers, including uv.x composition.
-    pub(crate) fn draw<'a>(
-        &'a self, pass: &mut wgpu::RenderPass<'a>, vertices: &'a wgpu::Buffer, indices: &'a wgpu::Buffer, count: u32,
-    ) {
+    pub(crate) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, vertices: &'a wgpu::Buffer, indices: &'a wgpu::Buffer, count: u32) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
@@ -161,7 +178,8 @@ struct TerrainShadows {
 fn terrain_shadows(matrices: &[glam::Mat4; 3], splits: [f32; 3], flags: u32) -> Result<TerrainShadows, &'static str> {
     if !matrices.iter().all(|m| m.is_finite())
         || !splits.iter().all(|s| s.is_finite() && *s > 0.0)
-        || splits[0] >= splits[1] || splits[1] >= splits[2]
+        || splits[0] >= splits[1]
+        || splits[1] >= splits[2]
     {
         return Err("invalid terrain shadow transforms");
     }
@@ -206,17 +224,30 @@ pub(crate) struct TerrainLightingInputs {
 }
 
 fn terrain_frame(
-    view_proj: glam::Mat4, camera_pos: glam::Vec3, sun_dir: glam::Vec3, sky: &crate::types::SkyParams, light: &TerrainLightingInputs,
+    view_proj: glam::Mat4,
+    camera_pos: glam::Vec3,
+    sun_dir: glam::Vec3,
+    sky: &crate::types::SkyParams,
+    light: &TerrainLightingInputs,
 ) -> Result<TerrainFrame, String> {
     let (sunlit, amblit) = terrain_atmospheric_light(sky).ok_or("invalid terrain atmosphere")?;
     let effects = [light.shadow, light.shadow_lift, light.sun_glass, 0.0];
     let sun_len_sq = sun_dir.length_squared();
-    if !view_proj.is_finite() || !camera_pos.is_finite() || !sun_dir.is_finite() || !sun_len_sq.is_finite() || sun_len_sq < 1.0e-12
-        || !sky.light_norm.is_finite() || !light.indirect.is_finite()
-        || !sky.blue_horizon.is_finite() || !sky.haze_horizon.is_finite()
-        || !sky.glow.is_finite() || !sky.sun_moon_glow_factor.is_finite()
-        || !sky.distance_multiplier.is_finite() || !sky.hdr_scale.is_finite()
-        || !effects.iter().all(|v| v.is_finite()) || !light.sky_visibility.is_finite()
+    if !view_proj.is_finite()
+        || !camera_pos.is_finite()
+        || !sun_dir.is_finite()
+        || !sun_len_sq.is_finite()
+        || sun_len_sq < 1.0e-12
+        || !sky.light_norm.is_finite()
+        || !light.indirect.is_finite()
+        || !sky.blue_horizon.is_finite()
+        || !sky.haze_horizon.is_finite()
+        || !sky.glow.is_finite()
+        || !sky.sun_moon_glow_factor.is_finite()
+        || !sky.distance_multiplier.is_finite()
+        || !sky.hdr_scale.is_finite()
+        || !effects.iter().all(|v| v.is_finite())
+        || !light.sky_visibility.is_finite()
         || light.viewport.contains(&0)
     {
         return Err("invalid terrain frame inputs".into());
@@ -229,14 +260,24 @@ fn terrain_frame(
         amblit: amblit.extend(0.0).to_array(),
         indirect: light.indirect.extend(0.0).to_array(),
         effects,
-        modes: [light.sky_visibility, sky.classic as u8 as f32, sky.colored_ambient as u8 as f32, 0.0],
+        modes: [
+            light.sky_visibility,
+            sky.classic as u8 as f32,
+            sky.colored_ambient as u8 as f32,
+            0.0,
+        ],
         blue_density: sky.blue_density.extend(sky.haze_density).to_array(),
         blue_horizon: sky.blue_horizon.extend(sky.haze_horizon).to_array(),
         ambient: sky.ambient.extend(sky.density_multiplier).to_array(),
         glow: sky.glow.extend(sky.max_y.max(1.0)).to_array(),
         sky_light: sky.light_norm.extend(sky.sun_moon_glow_factor).to_array(),
         atmosphere: [sky.distance_multiplier, sky.cloud_shadow, sky.hdr_scale, 0.0],
-        screen: [light.viewport[0] as f32, light.viewport[1] as f32, 1.0 / light.viewport[0] as f32, 1.0 / light.viewport[1] as f32],
+        screen: [
+            light.viewport[0] as f32,
+            light.viewport[1] as f32,
+            1.0 / light.viewport[0] as f32,
+            1.0 / light.viewport[1] as f32,
+        ],
     })
 }
 
@@ -257,8 +298,7 @@ fn terrain_atmospheric_light(sky: &crate::types::SkyParams) -> Option<(glam::Vec
     {
         return None;
     }
-    let attenuation = (sky.blue_density + glam::Vec3::splat(sky.haze_density * 0.25))
-        * (sky.density_multiplier * sky.max_y.max(1.0));
+    let attenuation = (sky.blue_density + glam::Vec3::splat(sky.haze_density * 0.25)) * (sky.density_multiplier * sky.max_y.max(1.0));
     let exponent = -attenuation / sky.light_norm.z.max(1.0e-6);
     let sunlit = sky.object_sunlight * glam::Vec3::new(exponent.x.exp(), exponent.y.exp(), exponent.z.exp());
     let ambient = sky.ambient + (glam::Vec3::ONE - sky.ambient) * sky.cloud_shadow * 0.5;
@@ -273,8 +313,13 @@ fn terrain_atmospheric_light(sky: &crate::types::SkyParams) -> Option<(glam::Vec
 
 impl OfflineTerrain {
     pub(crate) async fn bind_shadow(
-        &self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView,
-        matrices: &[glam::Mat4; 3], splits: [f32; 3], flags: u32,
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        matrices: &[glam::Mat4; 3],
+        splits: [f32; 3],
+        flags: u32,
     ) -> Result<wgpu::BindGroup, String> {
         let uniform = terrain_shadows(matrices, splits, flags)?;
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -297,9 +342,18 @@ impl OfflineTerrain {
             label: Some("offline terrain shadows"),
             layout: &self.shadow_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
             ],
         });
         let invalid = validation.pop().await;
@@ -311,9 +365,13 @@ impl OfflineTerrain {
     }
 
     pub(crate) fn draw<'a>(
-        &'a self, pass: &mut wgpu::RenderPass<'a>, ao: &'a wgpu::BindGroup,
-        shadow: &'a wgpu::BindGroup, vertices: &'a wgpu::Buffer,
-        indices: &'a wgpu::Buffer, count: u32,
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        ao: &'a wgpu::BindGroup,
+        shadow: &'a wgpu::BindGroup,
+        vertices: &'a wgpu::Buffer,
+        indices: &'a wgpu::Buffer,
+        count: u32,
     ) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
@@ -326,9 +384,7 @@ impl OfflineTerrain {
 
     pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
         const FRAME_SIZE: u64 = std::mem::size_of::<TerrainFrame>() as u64;
-        if device.limits().max_buffer_size < FRAME_SIZE
-            || u64::from(device.limits().max_uniform_buffer_binding_size) < FRAME_SIZE
-        {
+        if device.limits().max_buffer_size < FRAME_SIZE || u64::from(device.limits().max_uniform_buffer_binding_size) < FRAME_SIZE {
             return Err("offline terrain frame exceeds device limits".into());
         }
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -355,7 +411,10 @@ impl OfflineTerrain {
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("offline terrain frame"),
             layout: &layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_buffer.as_entire_binding(),
+            }],
         });
         // The eventual frame bridge supplies the actual AO view and linear clamp
         // sampler; there is deliberately no fabricated texture or draw wiring here.
@@ -450,7 +509,14 @@ impl OfflineTerrain {
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(format!("offline terrain initialization failed: {error}"));
         }
-        Ok(Self { layout, ao_layout, shadow_layout, pipeline, frame_buffer, frame_bind_group })
+        Ok(Self {
+            layout,
+            ao_layout,
+            shadow_layout,
+            pipeline,
+            frame_buffer,
+            frame_bind_group,
+        })
     }
 
     /// Bind the producer's actual result; never substitute a neutral AO texture.
@@ -467,8 +533,14 @@ impl OfflineTerrain {
             label: Some("offline terrain AO"),
             layout: &self.ao_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
             ],
         });
         let invalid = validation.pop().await;
@@ -480,8 +552,14 @@ impl OfflineTerrain {
     }
 
     pub(crate) async fn upload_frame(
-        &self, device: &wgpu::Device, queue: &wgpu::Queue, view_proj: glam::Mat4,
-        camera_pos: glam::Vec3, sun_dir: glam::Vec3, sky: &crate::types::SkyParams, light: &TerrainLightingInputs,
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view_proj: glam::Mat4,
+        camera_pos: glam::Vec3,
+        sun_dir: glam::Vec3,
+        sky: &crate::types::SkyParams,
+        light: &TerrainLightingInputs,
     ) -> Result<(), String> {
         let frame = terrain_frame(view_proj, camera_pos, sun_dir, sky, light)?;
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -510,8 +588,17 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 
 fn entries() -> [Vec<wgpu::BindGroupLayoutEntry>; 3] {
     use wgpu::{BindingType as B, BufferBindingType as Buf, ShaderStages as S};
-    let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
-    let buffer = |ty| B::Buffer { ty, has_dynamic_offset: false, min_binding_size: None };
+    let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty,
+        count: None,
+    };
+    let buffer = |ty| B::Buffer {
+        ty,
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
     let texture = B::Texture {
         sample_type: wgpu::TextureSampleType::Float { filterable: true },
         view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -532,10 +619,12 @@ fn entries() -> [Vec<wgpu::BindGroupLayoutEntry>; 3] {
 }
 
 fn create_layouts(device: &wgpu::Device) -> [wgpu::BindGroupLayout; 3] {
-    entries().map(|entries| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("portable opaque"),
-        entries: &entries,
-    }))
+    entries().map(|entries| {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("portable opaque"),
+            entries: &entries,
+        })
+    })
 }
 
 fn depth_state() -> wgpu::DepthStencilState {
@@ -568,8 +657,13 @@ struct Frame {
 fn camera_frame(view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3, sun: glam::Vec3) -> Result<Frame, String> {
     let vp = projection * view;
     let relative = vp * glam::Mat4::from_translation(eye);
-    if !eye.is_finite() || !sun.is_finite() || sun.length_squared() < 1.0e-12
-        || !vp.is_finite() || !relative.is_finite() || vp.determinant().abs() < 1.0e-20 {
+    if !eye.is_finite()
+        || !sun.is_finite()
+        || sun.length_squared() < 1.0e-12
+        || !vp.is_finite()
+        || !relative.is_finite()
+        || vp.determinant().abs() < 1.0e-20
+    {
         return Err("invalid offline camera transform".into());
     }
     let inverse = vp.inverse();
@@ -613,14 +707,20 @@ pub(crate) struct PlazaMaterial {
 impl OfflineOpaque {
     pub(crate) async fn plaza_material(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<PlazaMaterial, String> {
         let limits = device.limits();
-        if limits.max_texture_dimension_2d < 1 || limits.max_texture_array_layers < 1
-            || limits.max_uniform_buffer_binding_size < 16 || limits.max_buffer_size < 16
+        if limits.max_texture_dimension_2d < 1
+            || limits.max_texture_array_layers < 1
+            || limits.max_uniform_buffer_binding_size < 16
+            || limits.max_buffer_size < 16
         {
             return Err("offline plaza material exceeds device limits".into());
         }
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+        let size = wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offline plaza built-in blank"),
             size,
@@ -634,7 +734,11 @@ impl OfflineOpaque {
         queue.write_texture(
             texture.as_image_copy(),
             &crate::textures::WHITE_TEXEL,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
             size,
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -662,12 +766,30 @@ impl OfflineOpaque {
             label: Some("offline plaza built-in blank material"),
             layout: &self.layouts[2],
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&sampler) },
-                wgpu::BindGroupEntry { binding: 5, resource: layers.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: layers.as_entire_binding(),
+                },
             ],
         });
         let invalid = validation.pop().await;
@@ -675,14 +797,18 @@ impl OfflineOpaque {
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(format!("offline plaza material upload failed: {error}"));
         }
-        Ok(PlazaMaterial { _texture: texture, _view: view, _sampler: sampler, _layers: layers, bind_group })
+        Ok(PlazaMaterial {
+            _texture: texture,
+            _view: view,
+            _sampler: sampler,
+            _layers: layers,
+            bind_group,
+        })
     }
 
     pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
         let frame_size = std::mem::size_of::<Frame>() as u64;
-        if frame_size > device.limits().max_buffer_size
-            || frame_size > u64::from(device.limits().max_uniform_buffer_binding_size)
-        {
+        if frame_size > device.limits().max_buffer_size || frame_size > u64::from(device.limits().max_uniform_buffer_binding_size) {
             return Err("offline opaque frame exceeds device limits".into());
         }
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -697,7 +823,10 @@ impl OfflineOpaque {
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("offline opaque frame"),
             layout: &layouts[0],
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_buffer.as_entire_binding(),
+            }],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("offline opaque"),
@@ -765,12 +894,23 @@ impl OfflineOpaque {
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(format!("offline opaque initialization failed: {error}"));
         }
-        Ok(Self { layouts, pipeline, terrain_depth_pipeline, frame_buffer, frame_bind_group })
+        Ok(Self {
+            layouts,
+            pipeline,
+            terrain_depth_pipeline,
+            frame_buffer,
+            frame_bind_group,
+        })
     }
 
     pub(crate) async fn upload_camera(
-        &self, device: &wgpu::Device, queue: &wgpu::Queue,
-        view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3, sun: glam::Vec3,
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: glam::Mat4,
+        projection: glam::Mat4,
+        eye: glam::Vec3,
+        sun: glam::Vec3,
     ) -> Result<(), String> {
         let frame = camera_frame(view, projection, eye, sun)?;
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -795,10 +935,25 @@ mod tests {
         let source = format!("{helpers}\n{LIMITED_TERRAIN_SOURCE}");
         let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
-            .validate(&module).expect("limited terrain shader");
-        assert_eq!(module.global_variables.iter().filter(|(_, variable)| variable.binding.is_some()).count(), 1);
-        let frame = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("LimitedFrame")).expect("frame").1;
-        let naga::TypeInner::Struct { span, .. } = &frame.inner else { panic!("frame is not a struct") };
+            .validate(&module)
+            .expect("limited terrain shader");
+        assert_eq!(
+            module
+                .global_variables
+                .iter()
+                .filter(|(_, variable)| variable.binding.is_some())
+                .count(),
+            1
+        );
+        let frame = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("LimitedFrame"))
+            .expect("frame")
+            .1;
+        let naga::TypeInner::Struct { span, .. } = &frame.inner else {
+            panic!("frame is not a struct")
+        };
         assert_eq!(*span as usize, std::mem::size_of::<LimitedTerrainFrame>());
         assert!(LIMITED_TERRAIN_SOURCE.contains("input.uv.x"));
         assert!(LIMITED_TERRAIN_SOURCE.contains("compact_terrain_palette(weights)"));
@@ -886,8 +1041,7 @@ mod tests {
         let (sun, ambient) = terrain_atmospheric_light(&sky).expect("default sky");
         let density = sky.blue_density + glam::Vec3::splat(sky.haze_density * 0.25);
         for i in 0..3 {
-            let expected = sky.object_sunlight[i]
-                * (-density[i] * sky.density_multiplier * sky.max_y / sky.light_norm.z.max(1.0e-6)).exp();
+            let expected = sky.object_sunlight[i] * (-density[i] * sky.density_multiplier * sky.max_y / sky.light_norm.z.max(1.0e-6)).exp();
             let mixed = sky.ambient[i] + (1.0 - sky.ambient[i]) * sky.cloud_shadow * 0.5;
             assert!((sun[i] - expected).abs() < 1.0e-6);
             assert!((ambient[i] - mixed.max(0.0).powf(0.9) * 0.57).abs() < 1.0e-6);
@@ -915,10 +1069,10 @@ mod tests {
 
     #[test]
     fn compact_terrain_helpers_validate_and_follow_desktop_constants() {
-        let module = naga::front::wgsl::parse_str(TERRAIN_SOURCE)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(TERRAIN_SOURCE)));
+        let module = naga::front::wgsl::parse_str(TERRAIN_SOURCE).unwrap_or_else(|e| panic!("{}", e.emit_to_string(TERRAIN_SOURCE)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
-            .validate(&module).expect("compact terrain helpers");
+            .validate(&module)
+            .expect("compact terrain helpers");
         let desktop = include_str!("shaders/env.wgsl");
         fn ramp(source: &str) -> &str {
             let start = source.find("const TERRAIN_ALPHA_RAMP:").expect("ramp");
@@ -928,15 +1082,36 @@ mod tests {
         assert_eq!(ramp(TERRAIN_SOURCE), ramp(desktop));
         assert!(module.entry_points.iter().any(|e| e.name == "vs_compact_terrain"));
         assert!(module.entry_points.iter().any(|e| e.name == "fs_compact_terrain"));
-        let frame = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("TerrainFrame")).expect("terrain frame").1;
-        let naga::TypeInner::Struct { span, members } = &frame.inner else { panic!("terrain frame is not a struct") };
+        let frame = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("TerrainFrame"))
+            .expect("terrain frame")
+            .1;
+        let naga::TypeInner::Struct { span, members } = &frame.inner else {
+            panic!("terrain frame is not a struct")
+        };
         assert_eq!(*span as usize, std::mem::size_of::<TerrainFrame>());
-        assert_eq!(members.iter().map(|m| m.offset).collect::<Vec<_>>(), [0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272]);
-        let mut bindings: Vec<_> = module.global_variables.iter().filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding))).collect();
+        assert_eq!(
+            members.iter().map(|m| m.offset).collect::<Vec<_>>(),
+            [0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272]
+        );
+        let mut bindings: Vec<_> = module
+            .global_variables
+            .iter()
+            .filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding)))
+            .collect();
         bindings.sort_unstable();
         assert_eq!(bindings, [(0, 0), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2)]);
-        let shadows = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("TerrainShadows")).expect("shadow uniform").1;
-        let naga::TypeInner::Struct { span, members } = &shadows.inner else { panic!("shadow uniform is not a struct") };
+        let shadows = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("TerrainShadows"))
+            .expect("shadow uniform")
+            .1;
+        let naga::TypeInner::Struct { span, members } = &shadows.inner else {
+            panic!("shadow uniform is not a struct")
+        };
         assert_eq!(*span as usize, std::mem::size_of::<TerrainShadows>());
         assert_eq!(members.iter().map(|m| m.offset).collect::<Vec<_>>(), [0, 192, 208]);
         for expression in [
@@ -982,17 +1157,18 @@ mod tests {
     #[test]
     fn offline_opaque_pipeline_initializes_on_a_default_limit_device() {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-            .expect("offline opaque test requires a GPU adapter");
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .expect("offline opaque test device");
-        let resources = pollster::block_on(OfflineOpaque::create(&device))
-            .expect("compact opaque pipeline must initialize");
-        let terrain = pollster::block_on(OfflineTerrain::create(&device))
-            .expect("compact terrain pipeline must initialize");
+        let adapter =
+            pollster::block_on(instance.request_adapter(&Default::default())).expect("offline opaque test requires a GPU adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("offline opaque test device");
+        let resources = pollster::block_on(OfflineOpaque::create(&device)).expect("compact opaque pipeline must initialize");
+        let terrain = pollster::block_on(OfflineTerrain::create(&device)).expect("compact terrain pipeline must initialize");
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offline AO test depth"),
-            size: wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: 32,
+                height: 32,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -1002,49 +1178,85 @@ mod tests {
         });
         let gtao = crate::gtao::Gtao::new(&device);
         let targets = gtao.targets(&device, &depth.create_view(&Default::default()), None, 32, 32, 1);
-        let _ao_group = pollster::block_on(terrain.bind_ao(&device, &targets.result))
-            .expect("actual GTAO output must bind to terrain");
+        let _ao_group = pollster::block_on(terrain.bind_ao(&device, &targets.result)).expect("actual GTAO output must bind to terrain");
         pollster::block_on(terrain.upload_frame(
-            &device, &queue, glam::Mat4::IDENTITY, glam::Vec3::ZERO, glam::Vec3::Z,
-            &crate::types::SkyParams::default(), &terrain_lighting(),
-        )).expect("terrain uniform upload");
+            &device,
+            &queue,
+            glam::Mat4::IDENTITY,
+            glam::Vec3::ZERO,
+            glam::Vec3::Z,
+            &crate::types::SkyParams::default(),
+            &terrain_lighting(),
+        ))
+        .expect("terrain uniform upload");
         assert_eq!(resources.layouts.len(), 3);
         let eye = glam::Vec3::new(132.0, 126.0, 26.0);
         let view = glam::camera::rh::view::look_to_mat4(eye, glam::Vec3::X, glam::Vec3::Z);
         let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
-        pollster::block_on(resources.upload_camera(&device, &queue, view, projection, eye, glam::Vec3::Z))
-            .expect("compact camera upload");
-        let _material = pollster::block_on(resources.plaza_material(&device, &queue))
-            .expect("built-in plaza material upload and bind group");
+        pollster::block_on(resources.upload_camera(&device, &queue, view, projection, eye, glam::Vec3::Z)).expect("compact camera upload");
+        let _material =
+            pollster::block_on(resources.plaza_material(&device, &queue)).expect("built-in plaza material upload and bind group");
     }
 
     #[test]
     fn portable_opaque_validates_and_layout_matches_shader() {
         let module = naga::front::wgsl::parse_str(SOURCE).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
-            .validate(&module).expect("portable opaque shader");
+            .validate(&module)
+            .expect("portable opaque shader");
         assert!(module.entry_points.iter().any(|e| e.name == "vs_opaque"));
         assert!(module.entry_points.iter().any(|e| e.name == "fs_opaque"));
-        let mut actual: Vec<_> = module.global_variables.iter().filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding))).collect();
+        let mut actual: Vec<_> = module
+            .global_variables
+            .iter()
+            .filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding)))
+            .collect();
         actual.sort_unstable();
-        let expected: Vec<_> = entries().iter().enumerate().flat_map(|(group, entries)| entries.iter().map(move |e| (group as u32, e.binding))).collect();
+        let expected: Vec<_> = entries()
+            .iter()
+            .enumerate()
+            .flat_map(|(group, entries)| entries.iter().map(move |e| (group as u32, e.binding)))
+            .collect();
         assert_eq!(actual, expected);
-        assert_eq!(entries()[2].iter().filter(|e| matches!(e.ty, wgpu::BindingType::Texture { .. })).count(), 4);
+        assert_eq!(
+            entries()[2]
+                .iter()
+                .filter(|e| matches!(e.ty, wgpu::BindingType::Texture { .. }))
+                .count(),
+            4
+        );
         // The three unused bindings must not silently become fabricated maps.
         assert_eq!(SOURCE.matches("textureSample(").count(), 1);
         assert!(SOURCE.contains("textureSample(base_map,"));
         assert_eq!(crate::textures::WHITE_TEXEL, [255; 4]);
         assert_eq!(depth_state().depth_write_enabled, Some(true));
         assert_eq!(depth_state().depth_compare, Some(wgpu::CompareFunction::GreaterEqual));
-        let record = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("DrawRecord")).expect("record").1;
-        let naga::TypeInner::Struct { span, .. } = &record.inner else { panic!("record is not a struct") };
+        let record = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("DrawRecord"))
+            .expect("record")
+            .1;
+        let naga::TypeInner::Struct { span, .. } = &record.inner else {
+            panic!("record is not a struct")
+        };
         assert_eq!(*span as usize, std::mem::size_of::<crate::types::DrawRecord>());
         assert_eq!(vertex_layout().array_stride, 24);
         assert_eq!(VERTEX_ATTRIBUTES.map(|a| a.offset), [0, 12, 16]);
-        let frame = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("Frame")).expect("frame").1;
-        let naga::TypeInner::Struct { span, members } = &frame.inner else { panic!("frame is not a struct") };
+        let frame = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("Frame"))
+            .expect("frame")
+            .1;
+        let naga::TypeInner::Struct { span, members } = &frame.inner else {
+            panic!("frame is not a struct")
+        };
         assert_eq!(*span as usize, std::mem::size_of::<Frame>());
-        assert_eq!(members.iter().map(|m| m.offset).collect::<Vec<_>>(), [0, 64, 128, 192, 256, 272, 288, 304, 320]);
+        assert_eq!(
+            members.iter().map(|m| m.offset).collect::<Vec<_>>(),
+            [0, 64, 128, 192, 256, 272, 288, 304, 320]
+        );
     }
 
     #[test]

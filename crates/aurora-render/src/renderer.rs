@@ -2616,7 +2616,10 @@ fn terrain_snapshot_frame(frame: u64, dynamic: u64, materials: u64) -> Result<()
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
-fn terrain_frame_result<T>(stats: &mut RenderStats, result: Result<T, crate::textures::portable::Error>) -> Result<T, crate::textures::portable::Error> {
+fn terrain_frame_result<T>(
+    stats: &mut RenderStats,
+    result: Result<T, crate::textures::portable::Error>,
+) -> Result<T, crate::textures::portable::Error> {
     if let Err(error) = &result {
         stats.portable_terrain_error = Some(*error);
         stats.presented = false;
@@ -2633,7 +2636,10 @@ fn portable_sky_target(multisampled: bool, gbuffer: bool) -> Result<(), crate::t
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
-fn sky_frame_result<T>(stats: &mut RenderStats, result: Result<T, crate::textures::portable::Error>) -> Result<T, crate::textures::portable::Error> {
+fn sky_frame_result<T>(
+    stats: &mut RenderStats,
+    result: Result<T, crate::textures::portable::Error>,
+) -> Result<T, crate::textures::portable::Error> {
     if let Err(error) = &result {
         stats.portable_sky_error = Some(*error);
         stats.presented = false;
@@ -2704,7 +2710,10 @@ fn portable_water_pipeline(
             compilation_options: Default::default(),
             buffers: &[Some(vertex_layout())],
         },
-        primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+        primitive: wgpu::PrimitiveState {
+            cull_mode: None,
+            ..Default::default()
+        },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(false),
@@ -2755,7 +2764,10 @@ impl<T> Default for SkyPipelineCache<T> {
 #[cfg(any(test, target_arch = "wasm32"))]
 impl<T> SkyPipelineCache<T> {
     fn get(&self, key: &SkyPipelineKey) -> Option<&T> {
-        self.entries.iter().find(|(existing, _)| existing == key).map(|(_, pipeline)| pipeline)
+        self.entries
+            .iter()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, pipeline)| pipeline)
     }
 
     fn insert(&mut self, key: SkyPipelineKey, pipeline: T) {
@@ -2869,7 +2881,8 @@ struct TerrainPipelineCache {
 #[cfg(target_arch = "wasm32")]
 impl TerrainPipelineCache {
     fn prepare_revision(&mut self, layout_revision: u64, target_revision: u64) {
-        self.entries.retain(|(key, _)| key.layout_revision == layout_revision && key.target_revision == target_revision);
+        self.entries
+            .retain(|(key, _)| key.layout_revision == layout_revision && key.target_revision == target_revision);
     }
 }
 
@@ -2923,9 +2936,16 @@ fn portable_terrain_submission(
     // Validate every member of a coalesced batch, not only its first draw.
     for batch in batches {
         for index in batch.draws.clone() {
-            let captured = dynamic.lit_terrain.get(terrain_offset.checked_add(index).ok_or(Error::InvalidPlan)?)
+            let captured = dynamic
+                .lit_terrain
+                .get(terrain_offset.checked_add(index).ok_or(Error::InvalidPlan)?)
                 .ok_or(Error::InvalidPlan)?;
-            captured.validate(dynamic.frame, remaining_textures, remaining_samplers, device.limits().max_bindings_per_bind_group)?;
+            captured.validate(
+                dynamic.frame,
+                remaining_textures,
+                remaining_samplers,
+                device.limits().max_bindings_per_bind_group,
+            )?;
             if captured.slots.get(..17) != Some(batch.resources.slots.as_slice())
                 || captured.pages.locations.get(..17) != Some(batch.resources.locations.as_slice())
             {
@@ -2937,16 +2957,37 @@ fn portable_terrain_submission(
     let mut resources = Vec::with_capacity(batches.len());
     for batch in batches {
         let index = terrain_offset.checked_add(batch.draws.start).ok_or(Error::InvalidPlan)?;
-        let bindings = TerrainBindings::new(device, dynamic, dynamic.frame, index, &batch.resources, 2, 3, remaining_textures, remaining_samplers)?;
+        let bindings = TerrainBindings::new(
+            device,
+            dynamic,
+            dynamic.frame,
+            index,
+            &batch.resources,
+            2,
+            3,
+            remaining_textures,
+            remaining_samplers,
+        )?;
         let source = portable::terrain_scene_wgsl(&bindings, material_locations)?;
-        let key = TerrainPipelineKey { layout_revision, target_revision, environment_pages: dynamic.lit_terrain[index].pages.pages.len(), classic, shader: source.clone() };
+        let key = TerrainPipelineKey {
+            layout_revision,
+            target_revision,
+            environment_pages: dynamic.lit_terrain[index].pages.pages.len(),
+            classic,
+            shader: source.clone(),
+        };
         if let Some((_, pipeline)) = cache.entries.iter().find(|(existing, _)| *existing == key) {
             resources.push((bindings, pipeline.clone()));
             continue;
         }
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("portable PBR terrain"),
-            bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(&bindings.materials.layout), Some(&bindings.mapping_layout)],
+            bind_group_layouts: &[
+                Some(frame_layout),
+                Some(records_layout),
+                Some(&bindings.materials.layout),
+                Some(&bindings.mapping_layout),
+            ],
             immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -2962,7 +3003,10 @@ fn portable_terrain_submission(
                 compilation_options: Default::default(),
                 buffers: &[Some(vertex_layout()), Some(skin_layout())],
             },
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
@@ -2991,7 +3035,15 @@ fn portable_terrain_submission(
         cache.entries.push((key, pipeline.clone()));
         resources.push((bindings, pipeline));
     }
-    TerrainSubmission::new(device, dynamic.frame, draws, batches, resources, remaining_textures, remaining_samplers)
+    TerrainSubmission::new(
+        device,
+        dynamic.frame,
+        draws,
+        batches,
+        resources,
+        remaining_textures,
+        remaining_samplers,
+    )
 }
 
 #[cfg(test)]
@@ -3049,8 +3101,16 @@ mod portable_opaque_tests {
     #[test]
     fn sky_failure_is_reported_without_presenting() {
         use crate::textures::portable::Error;
-        for error in [Error::MissingFrame, Error::InvalidFrame, Error::InvalidPlan, Error::UnsupportedSkyTarget] {
-            let mut stats = crate::RenderStats { presented: true, ..Default::default() };
+        for error in [
+            Error::MissingFrame,
+            Error::InvalidFrame,
+            Error::InvalidPlan,
+            Error::UnsupportedSkyTarget,
+        ] {
+            let mut stats = crate::RenderStats {
+                presented: true,
+                ..Default::default()
+            };
             assert_eq!(super::sky_frame_result::<()>(&mut stats, Err(error)), Err(error));
             assert_eq!(stats.portable_sky_error, Some(error));
             assert!(!stats.presented);
@@ -3077,7 +3137,10 @@ mod portable_opaque_tests {
         }
         assert_eq!(super::water_capture_supported(false, false), Ok(()));
         for (reflection, air) in [(true, false), (false, true), (true, true)] {
-            assert_eq!(super::water_capture_supported(reflection, air), Err(Error::UnsupportedWaterReflection));
+            assert_eq!(
+                super::water_capture_supported(reflection, air),
+                Err(Error::UnsupportedWaterReflection)
+            );
         }
     }
 
@@ -3085,7 +3148,10 @@ mod portable_opaque_tests {
     fn terrain_failure_is_reported_without_presenting() {
         use crate::textures::portable::Error;
         for error in [Error::MissingFrame, Error::InvalidFrame, Error::InvalidPlan, Error::InvalidDraw] {
-            let mut stats = crate::RenderStats { presented: true, ..Default::default() };
+            let mut stats = crate::RenderStats {
+                presented: true,
+                ..Default::default()
+            };
             assert_eq!(super::terrain_frame_result::<()>(&mut stats, Err(error)), Err(error));
             assert_eq!(stats.portable_terrain_error, Some(error));
             assert!(!stats.presented);
@@ -3113,7 +3179,13 @@ mod portable_opaque_tests {
 
     #[test]
     fn terrain_pipeline_key_invalidates_layout_target_and_shader_changes() {
-        let key = super::TerrainPipelineKey { layout_revision: 1, target_revision: 1, environment_pages: 2, classic: false, shader: "shader".into() };
+        let key = super::TerrainPipelineKey {
+            layout_revision: 1,
+            target_revision: 1,
+            environment_pages: 2,
+            classic: false,
+            shader: "shader".into(),
+        };
         assert_eq!(key, key.clone());
         let mut changed = key.clone();
         changed.classic = true;
@@ -3203,47 +3275,55 @@ impl PortableBlendScene {
             label: Some("portable ordered blend scene"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let make_pipeline = |double_sided| device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-            label: Some("portable ordered blend scene"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(vertex_layout()), Some(skin_layout())],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: if double_sided { None } else { Some(wgpu::Face::Back) },
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(opaque),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some(if masked { "fs_mask" } else if opaque { "fs_opaque" } else { "fs_blend" }),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: (!opaque).then_some(wgpu::BlendState {
-                        color: premultiplied().color,
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Zero,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
+        let make_pipeline = |double_sided| {
+            device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+                label: Some("portable ordered blend scene"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: if double_sided { None } else { Some(wgpu::Face::Back) },
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(opaque),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(if masked {
+                        "fs_mask"
+                    } else if opaque {
+                        "fs_opaque"
+                    } else {
+                        "fs_blend"
                     }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: (!opaque).then_some(wgpu::BlendState {
+                            color: premultiplied().color,
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         Ok(Self {
             materials,
             layers,
@@ -3265,7 +3345,8 @@ impl PortableBlendScene {
         if packet.index != self.frame {
             return Err(crate::textures::portable::Error::InvalidFrame);
         }
-        let draws = crate::textures::portable::BlendPass::prepare(device, &self.materials, &self.layers, frame, packet.index, &packet.scene)?;
+        let draws =
+            crate::textures::portable::BlendPass::prepare(device, &self.materials, &self.layers, frame, packet.index, &packet.scene)?;
         let records = Backend::make_records_bg(device, records_layout, &packet.scene);
         Ok(PreparedPortableBlend {
             draws,
@@ -3274,7 +3355,14 @@ impl PortableBlendScene {
         })
     }
 
-    pub(crate) fn encode(&self, prepared: &PreparedPortableBlend, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup, sided: &[bool], all_double: bool) {
+    pub(crate) fn encode(
+        &self,
+        prepared: &PreparedPortableBlend,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame: &wgpu::BindGroup,
+        sided: &[bool],
+        all_double: bool,
+    ) {
         prepared.encode(pass, &self.pipeline, &self.pipeline_2s, frame, sided, all_double);
     }
 }
@@ -3288,8 +3376,17 @@ pub(crate) struct PreparedPortableBlend {
 
 #[cfg(target_arch = "wasm32")]
 impl PreparedPortableBlend {
-    fn encode(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline, pipeline_2s: &wgpu::RenderPipeline, frame: &wgpu::BindGroup, sided: &[bool], all_double: bool) {
-        self.draws.encode(pass, pipeline, pipeline_2s, &self.scene, frame, &self.records, sided, all_double);
+    fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        pipeline_2s: &wgpu::RenderPipeline,
+        frame: &wgpu::BindGroup,
+        sided: &[bool],
+        all_double: bool,
+    ) {
+        self.draws
+            .encode(pass, pipeline, pipeline_2s, &self.scene, frame, &self.records, sided, all_double);
     }
 }
 
@@ -10338,7 +10435,9 @@ impl Backend {
 
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
         #[cfg(target_arch = "wasm32")]
-        let terrain_material_locations = packet.portable_blend.as_ref()
+        let terrain_material_locations = packet
+            .portable_blend
+            .as_ref()
             .ok_or(crate::textures::portable::Error::MissingFrame)
             .and_then(|frame| frame.as_ref().map_err(Clone::clone))
             .and_then(|frame| {
@@ -10346,46 +10445,51 @@ impl Backend {
                 Ok(frame.material_locations.clone())
             });
         #[cfg(target_arch = "wasm32")]
-        let prepare_portable = |frame: Option<&Result<crate::textures::portable::FrameBlend, crate::textures::portable::Error>>, opaque, masked| {
-            use crate::textures::portable::Error;
-            let dynamic = packet
-                .portable_dynamic
-                .as_ref()
-                .ok_or(Error::MissingFrame)?
-                .as_ref()
-                .map_err(Clone::clone)?;
-            let blend = frame.ok_or(Error::MissingFrame)?.as_ref().map_err(Clone::clone)?;
-            if dynamic.frame != packet.index || blend.frame != packet.index {
-                return Err(Error::InvalidFrame);
-            }
-            let mut slots = vec![0];
-            slots.extend(dynamic.slots.projectors.iter().flatten().copied());
-            slots.extend(dynamic.slots.snow.iter().copied());
-            slots.sort_unstable();
-            slots.dedup();
-            // The current frame layout has 29 sampled textures and three
-            // samplers visible to the fragment stage.
-            let limits = self.device.limits();
-            let pipeline = PortableBlendScene::new(
-                &self.device,
-                &self.frame_layout,
-                &self.records_layout,
-                limits.max_sampled_textures_per_shader_stage.saturating_sub(29),
-                limits.max_samplers_per_shader_stage.saturating_sub(3),
-                dynamic,
-                &slots,
-                &blend.material_locations,
-                opaque,
-                masked,
-            )?;
-            let prepared = pipeline.prepare(&self.device, &self.records_layout, &packet, blend)?;
-            Ok::<_, Error>((pipeline, prepared))
-        };
+        let prepare_portable =
+            |frame: Option<&Result<crate::textures::portable::FrameBlend, crate::textures::portable::Error>>, opaque, masked| {
+                use crate::textures::portable::Error;
+                let dynamic = packet
+                    .portable_dynamic
+                    .as_ref()
+                    .ok_or(Error::MissingFrame)?
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                let blend = frame.ok_or(Error::MissingFrame)?.as_ref().map_err(Clone::clone)?;
+                if dynamic.frame != packet.index || blend.frame != packet.index {
+                    return Err(Error::InvalidFrame);
+                }
+                let mut slots = vec![0];
+                slots.extend(dynamic.slots.projectors.iter().flatten().copied());
+                slots.extend(dynamic.slots.snow.iter().copied());
+                slots.sort_unstable();
+                slots.dedup();
+                // The current frame layout has 29 sampled textures and three
+                // samplers visible to the fragment stage.
+                let limits = self.device.limits();
+                let pipeline = PortableBlendScene::new(
+                    &self.device,
+                    &self.frame_layout,
+                    &self.records_layout,
+                    limits.max_sampled_textures_per_shader_stage.saturating_sub(29),
+                    limits.max_samplers_per_shader_stage.saturating_sub(3),
+                    dynamic,
+                    &slots,
+                    &blend.material_locations,
+                    opaque,
+                    masked,
+                )?;
+                let prepared = pipeline.prepare(&self.device, &self.records_layout, &packet, blend)?;
+                Ok::<_, Error>((pipeline, prepared))
+            };
         #[cfg(target_arch = "wasm32")]
         let portable_blend = prepare_portable(packet.portable_blend.as_ref(), false, false);
         #[cfg(target_arch = "wasm32")]
-        let portable_opaque: Vec<_> = packet.portable_opaque.iter().enumerate()
-            .map(|(index, frame)| prepare_portable(frame.as_ref(), true, index >= 2)).collect();
+        let portable_opaque: Vec<_> = packet
+            .portable_opaque
+            .iter()
+            .enumerate()
+            .map(|(index, frame)| prepare_portable(frame.as_ref(), true, index >= 2))
+            .collect();
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
         if self.remake && self.oom.targets_due(Instant::now()) {
@@ -10393,7 +10497,7 @@ impl Backend {
         }
         let FramePacket {
             #[cfg(target_arch = "wasm32")]
-                portable_dynamic,
+            portable_dynamic,
             #[cfg(target_arch = "wasm32")]
                 portable_blend: _portable_blend,
             #[cfg(target_arch = "wasm32")]
@@ -12189,19 +12293,40 @@ impl Backend {
         #[cfg(target_arch = "wasm32")]
         let portable_terrain = (|| {
             use crate::textures::portable::Error;
-            let dynamic = portable_dynamic.as_ref().ok_or(Error::MissingFrame)?
-                .as_ref().map_err(Clone::clone)?;
+            let dynamic = portable_dynamic
+                .as_ref()
+                .ok_or(Error::MissingFrame)?
+                .as_ref()
+                .map_err(Clone::clone)?;
             terrain_snapshot_frame(index, dynamic.frame, index)?;
             let locations = terrain_material_locations.as_ref().map_err(Clone::clone)?;
             let limits = self.device.limits();
             let textures = limits.max_sampled_textures_per_shader_stage.saturating_sub(29);
             let samplers = limits.max_samplers_per_shader_stage.saturating_sub(3);
-            let mut make = |plan| portable_terrain_submission(
-                &self.device, &self.frame_layout, &self.records_layout, dynamic, index,
-                plan, &mut self.terrain_pipeline_cache, 0, 0, locations, textures, samplers,
-                self.targets.depth_msaa.is_some(), self.targets.gbuf.is_some(), lists.gpu.is_some(),
-            );
-            Ok::<_, Error>((make(&dynamic.terrain_classic)?, make(&dynamic.terrain_pbr)?, make(&dynamic.terrain_mask)?))
+            let mut make = |plan| {
+                portable_terrain_submission(
+                    &self.device,
+                    &self.frame_layout,
+                    &self.records_layout,
+                    dynamic,
+                    index,
+                    plan,
+                    &mut self.terrain_pipeline_cache,
+                    0,
+                    0,
+                    locations,
+                    textures,
+                    samplers,
+                    self.targets.depth_msaa.is_some(),
+                    self.targets.gbuf.is_some(),
+                    lists.gpu.is_some(),
+                )
+            };
+            Ok::<_, Error>((
+                make(&dynamic.terrain_classic)?,
+                make(&dynamic.terrain_pbr)?,
+                make(&dynamic.terrain_mask)?,
+            ))
         })();
         #[cfg(target_arch = "wasm32")]
         let portable_terrain = match terrain_frame_result(&mut stats, portable_terrain) {
@@ -12217,16 +12342,25 @@ impl Backend {
             let result = (|| {
                 use crate::textures::portable::Error;
                 water_capture_supported(do_water_refl, do_water_air)?;
-                let dynamic = portable_dynamic.as_ref().ok_or(Error::MissingFrame)?
-                    .as_ref().map_err(Clone::clone)?;
+                let dynamic = portable_dynamic
+                    .as_ref()
+                    .ok_or(Error::MissingFrame)?
+                    .as_ref()
+                    .map_err(Clone::clone)?;
                 let draws = dynamic.water.direct_draws(index, scene.indices.size() / 2, scene.record_slots)?;
                 let locations = terrain_material_locations.as_ref().map_err(Clone::clone)?;
                 let limits = self.device.limits();
                 let (pipeline, group) = portable_water_pipeline(
-                    &self.device, &self.frame_layout, &self.records_layout, dynamic, index,
-                    locations, limits.max_sampled_textures_per_shader_stage.saturating_sub(29),
+                    &self.device,
+                    &self.frame_layout,
+                    &self.records_layout,
+                    dynamic,
+                    index,
+                    locations,
+                    limits.max_sampled_textures_per_shader_stage.saturating_sub(29),
                     limits.max_samplers_per_shader_stage.saturating_sub(3),
-                    self.targets.depth_msaa.is_some(), self.targets.gbuf.is_some(),
+                    self.targets.depth_msaa.is_some(),
+                    self.targets.gbuf.is_some(),
                 )?;
                 Ok::<_, Error>((pipeline, group, draws))
             })();
@@ -12247,15 +12381,25 @@ impl Backend {
         let portable_sky = if !f.cutout && !f.hide_sky {
             let result = (|| {
                 use crate::textures::portable::Error;
-                let dynamic = portable_dynamic.as_ref().ok_or(Error::MissingFrame)?
-                    .as_ref().map_err(Clone::clone)?;
+                let dynamic = portable_dynamic
+                    .as_ref()
+                    .ok_or(Error::MissingFrame)?
+                    .as_ref()
+                    .map_err(Clone::clone)?;
                 let locations = terrain_material_locations.as_ref().map_err(Clone::clone)?;
                 let limits = self.device.limits();
                 portable_sky_pipeline(
-                    &self.device, &self.frame_layout, &self.records_layout, dynamic, &mut self.sky_pipeline_cache, index,
-                    locations, limits.max_sampled_textures_per_shader_stage.saturating_sub(1),
+                    &self.device,
+                    &self.frame_layout,
+                    &self.records_layout,
+                    dynamic,
+                    &mut self.sky_pipeline_cache,
+                    index,
+                    locations,
+                    limits.max_sampled_textures_per_shader_stage.saturating_sub(1),
                     limits.max_samplers_per_shader_stage,
-                    self.targets.depth_msaa.is_some(), self.targets.gbuf.is_some(),
+                    self.targets.depth_msaa.is_some(),
+                    self.targets.gbuf.is_some(),
                 )
             })();
             match sky_frame_result(&mut stats, result) {
@@ -13678,7 +13822,13 @@ impl Backend {
             #[cfg(target_arch = "wasm32")]
             {
                 let (classic, terrain, masked) = &portable_terrain;
-                if let Err(error) = terrain_frame_result(&mut stats, classic.encode(index, &mut pass).and_then(|()| terrain.encode(index, &mut pass)).and_then(|()| masked.encode(index, &mut pass))) {
+                if let Err(error) = terrain_frame_result(
+                    &mut stats,
+                    classic
+                        .encode(index, &mut pass)
+                        .and_then(|()| terrain.encode(index, &mut pass))
+                        .and_then(|()| masked.encode(index, &mut pass)),
+                ) {
                     log::error!("portable terrain submission failed for frame {index}: {error:?}");
                     drop(pass);
                     drop(encoder);
@@ -14158,11 +14308,7 @@ impl Backend {
                 if let Ok((pipeline, prepared)) = &portable_blend {
                     // This pipeline is single-sample and has no rigged depth
                     // or glow pass. Never substitute it for those.
-                    if self.targets.depth_msaa.is_none()
-                        && n_depth == 0
-                        && lists.gpu.is_none()
-                        && !lists.blend_glow.contains(&true)
-                    {
+                    if self.targets.depth_msaa.is_none() && n_depth == 0 && lists.gpu.is_none() && !lists.blend_glow.contains(&true) {
                         pipeline.encode(prepared, pass, &self.groups.b, &lists.blend_double_sided, false);
                         bind_mesh(pass, &self.groups.b);
                     }

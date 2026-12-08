@@ -35,7 +35,11 @@ fn check_size(width: u32, height: u32, max: u32) -> Result<(), String> {
 fn depth_descriptor(width: u32, height: u32) -> wgpu::TextureDescriptor<'static> {
     wgpu::TextureDescriptor {
         label: Some("portable scene depth"),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -63,7 +67,11 @@ impl PortablePost {
         let make_texture = |label, width, height| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -84,23 +92,48 @@ impl PortablePost {
             label: Some("portable post scene"),
             layout: &self.scene_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene_view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&black_view) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&black_view),
+                },
             ],
         });
         let bloom_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("portable post disabled bloom"),
             layout: &self.bloom_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&black_view) }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&black_view),
+            }],
         });
         let invalid = validation.pop().await;
         let out_of_memory = oom.pop().await;
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(error.to_string());
         }
-        Ok(PortablePostTargets { scene, scene_view, depth, depth_view, _black: black, scene_group, bloom_group, width, height })
+        Ok(PortablePostTargets {
+            scene,
+            scene_view,
+            depth,
+            depth_view,
+            _black: black,
+            scene_group,
+            bloom_group,
+            width,
+            height,
+        })
     }
 }
 
@@ -246,7 +279,10 @@ mod tests {
         assert_eq!((desc.size.width, desc.size.height, desc.size.depth_or_array_layers), (800, 600, 1));
         assert_eq!(desc.format, crate::renderer::DEPTH_FORMAT);
         assert_eq!(desc.sample_count, 1);
-        assert_eq!(desc.usage, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        assert_eq!(
+            desc.usage,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+        );
     }
 
     #[test]
@@ -282,7 +318,12 @@ mod tests {
             mapped_at_creation: false,
         });
         let (post, mut targets) = pollster::block_on(create_with_targets(
-            &device, wgpu::TextureFormat::Bgra8Unorm, 8, 8, &sampler, &uniform,
+            &device,
+            wgpu::TextureFormat::Bgra8Unorm,
+            8,
+            8,
+            &sampler,
+            &uniform,
         ))
         .expect("post pipeline and targets");
         assert_eq!((targets.depth.width(), targets.depth.height()), (8, 8));

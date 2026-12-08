@@ -26,7 +26,9 @@ pub struct SlidingMin<T> {
 
 impl<T> Default for SlidingMin<T> {
     fn default() -> Self {
-        Self { readings: std::collections::VecDeque::new() }
+        Self {
+            readings: std::collections::VecDeque::new(),
+        }
     }
 }
 
@@ -36,7 +38,11 @@ impl<T: Ord + Copy> SlidingMin<T> {
             self.readings.pop_back();
         }
         self.readings.push_back((now, raw));
-        while self.readings.front().is_some_and(|&(time, _)| now.saturating_duration_since(time) > BUDGET_WINDOW) {
+        while self
+            .readings
+            .front()
+            .is_some_and(|&(time, _)| now.saturating_duration_since(time) > BUDGET_WINDOW)
+        {
             self.readings.pop_front();
         }
         self.readings.front().map_or(raw, |&(_, value)| value)

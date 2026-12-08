@@ -1955,7 +1955,15 @@ impl TextureTable {
             self.bound = bound_len(&self.store, self.partial);
             debug_assert!(page_locations_fit(&self.store.loc, self.bound));
             writes.write_buffer(&self.loc_buffer, 0, bytemuck::bytes_of(&self.bound));
-            self.bind_group = Self::build(device, &self.layout, &self.sampler, &self.loc_buffer, &self.store, self.bound, self.portable);
+            self.bind_group = Self::build(
+                device,
+                &self.layout,
+                &self.sampler,
+                &self.loc_buffer,
+                &self.store,
+                self.bound,
+                self.portable,
+            );
             self.dirty = false;
             self.rebuild_now = false;
             self.last_rebuild = Instant::now();
