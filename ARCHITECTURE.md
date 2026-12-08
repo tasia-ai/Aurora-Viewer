@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The offline compact terrain slice can bind the produced shadow atlas and its
+native cascade matrices and splits on the renderer's device. Its explicit
+draw helper requires matching AO and shadow frame generations and viewport
+sizes; resize discards both. It is not connected to presentation: complete
+terrain materials and spatial lighting inputs remain required.
+
 The browser offline renderer has an explicitly invoked depth-atlas producer
 for its uploaded static opaque plaza faces and terrain. It applies each face's
 model and the three shared cascade transforms, and rejects declared alpha or

@@ -20,13 +20,27 @@ pub(crate) struct OfflineTerrain {
     frame_bind_group: wgpu::BindGroup,
 }
 
-/// Matches TerrainShadows in portable_terrain.wgsl; supplied by the future frame bridge.
+/// Matches TerrainShadows in portable_terrain.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct TerrainShadows {
     cascade_vp: [[[f32; 4]; 4]; 3],
     splits: [f32; 4],
     flags: [u32; 4],
+}
+
+fn terrain_shadows(matrices: &[glam::Mat4; 3], splits: [f32; 3], flags: u32) -> Result<TerrainShadows, &'static str> {
+    if !matrices.iter().all(|m| m.is_finite())
+        || !splits.iter().all(|s| s.is_finite() && *s > 0.0)
+        || splits[0] >= splits[1] || splits[1] >= splits[2]
+    {
+        return Err("invalid terrain shadow transforms");
+    }
+    Ok(TerrainShadows {
+        cascade_vp: matrices.map(|m| m.to_cols_array_2d()),
+        splits: [splits[0], splits[1], splits[2], 0.0],
+        flags: [1, flags, 0, 0],
+    })
 }
 
 /// Values must come from the shared EEP/atmosphere calculations, not the
@@ -53,13 +67,13 @@ struct TerrainFrame {
 
 /// Values not derivable from SkyParams must be provided explicitly by the
 /// eventual scene bridge; they are not evidence that fragment lighting is ready.
-struct TerrainLightingInputs {
-    indirect: glam::Vec3,
-    shadow: f32,
-    shadow_lift: f32,
-    sun_glass: f32,
-    sky_visibility: f32,
-    viewport: [u32; 2],
+pub(crate) struct TerrainLightingInputs {
+    pub(crate) indirect: glam::Vec3,
+    pub(crate) shadow: f32,
+    pub(crate) shadow_lift: f32,
+    pub(crate) sun_glass: f32,
+    pub(crate) sky_visibility: f32,
+    pub(crate) viewport: [u32; 2],
 }
 
 fn terrain_frame(
@@ -129,6 +143,58 @@ fn terrain_atmospheric_light(sky: &crate::types::SkyParams) -> Option<(glam::Vec
 }
 
 impl OfflineTerrain {
+    pub(crate) async fn bind_shadow(
+        &self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView,
+        matrices: &[glam::Mat4; 3], splits: [f32; 3], flags: u32,
+    ) -> Result<wgpu::BindGroup, String> {
+        let uniform = terrain_shadows(matrices, splits, flags)?;
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offline terrain shadows"),
+            size: std::mem::size_of::<TerrainShadows>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytemuck::bytes_of(&uniform));
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("offline terrain shadow comparison"),
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("offline terrain shadows"),
+            layout: &self.shadow_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("offline terrain shadow binding failed: {error}"));
+        }
+        Ok(group)
+    }
+
+    pub(crate) fn draw<'a>(
+        &'a self, pass: &mut wgpu::RenderPass<'a>, ao: &'a wgpu::BindGroup,
+        shadow: &'a wgpu::BindGroup, vertices: &'a wgpu::Buffer,
+        indices: &'a wgpu::Buffer, count: u32,
+    ) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(1, ao, &[]);
+        pass.set_bind_group(2, shadow, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..count, 0, 0..1);
+    }
+
     pub(crate) async fn create(device: &wgpu::Device) -> Result<Self, String> {
         const FRAME_SIZE: u64 = std::mem::size_of::<TerrainFrame>() as u64;
         if device.limits().max_buffer_size < FRAME_SIZE
@@ -284,7 +350,7 @@ impl OfflineTerrain {
         Ok(group)
     }
 
-    async fn upload_frame(
+    pub(crate) async fn upload_frame(
         &self, device: &wgpu::Device, queue: &wgpu::Queue, view_proj: glam::Mat4,
         camera_pos: glam::Vec3, sun_dir: glam::Vec3, sky: &crate::types::SkyParams, light: &TerrainLightingInputs,
     ) -> Result<(), String> {
@@ -603,6 +669,24 @@ mod tests {
             sky_visibility: 0.8,
             viewport: [1920, 1080],
         }
+    }
+
+    #[test]
+    fn shadow_uniform_preserves_producer_cascades_and_rejects_bad_splits() {
+        let matrices = [
+            glam::Mat4::from_translation(glam::Vec3::X),
+            glam::Mat4::from_scale(glam::Vec3::splat(2.0)),
+            glam::Mat4::IDENTITY,
+        ];
+        let uniform = terrain_shadows(&matrices, [8.0, 30.0, 100.0], 0x2100).expect("shadow uniform");
+        assert_eq!(uniform.cascade_vp, matrices.map(|m| m.to_cols_array_2d()));
+        assert_eq!(uniform.splits, [8.0, 30.0, 100.0, 0.0]);
+        assert_eq!(uniform.flags, [1, 0x2100, 0, 0]);
+        assert!(terrain_shadows(&matrices, [8.0, 8.0, 100.0], 0).is_err());
+        assert!(terrain_shadows(&matrices, [8.0, f32::NAN, 100.0], 0).is_err());
+        let mut bad = matrices;
+        bad[0].x_axis.x = f32::NAN;
+        assert!(terrain_shadows(&bad, [8.0, 30.0, 100.0], 0).is_err());
     }
 
     #[test]

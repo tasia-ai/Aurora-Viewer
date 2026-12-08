@@ -13,7 +13,7 @@ struct OfflineShadow {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
     matrices: [glam::Mat4; 3],
-    _splits: [f32; 3],
+    splits: [f32; 3],
     tile_size: u32,
     produced_frame: Option<(u32, u32, u64)>,
 }
@@ -601,7 +601,7 @@ impl<'window> PortableRenderer<'window> {
         if invalid.is_some() || out_of_memory.is_some() {
             return Err("shadow atlas allocation failed".into());
         }
-        self.offline_shadow = Some(OfflineShadow { _texture: texture, view, matrices, _splits: splits, tile_size: camera.shadow_size, produced_frame: None });
+        self.offline_shadow = Some(OfflineShadow { _texture: texture, view, matrices, splits, tile_size: camera.shadow_size, produced_frame: None });
         Ok(())
     }
 
@@ -724,6 +724,54 @@ impl<'window> PortableRenderer<'window> {
         let shadow = self.offline_shadow.as_ref().ok_or("offline shadow atlas is missing")?;
         validate_shadow_frame(shadow.produced_frame, (width, height, generation))?;
         Ok(&shadow.view)
+    }
+
+    /// Encode the compact terrain slice only when both producers belong to this
+    /// frame. This does not make the incomplete scene presentation ready.
+    pub(crate) async fn draw_offline_terrain(
+        &self, generation: u64, view_proj: glam::Mat4, camera_pos: glam::Vec3,
+        sun_dir: glam::Vec3, sky: &crate::types::SkyParams,
+        light: &crate::portable_opaque::TerrainLightingInputs, shadow_flags: u32,
+    ) -> Result<(), String> {
+        let size = (self.config.width, self.config.height);
+        if light.viewport != [size.0, size.1] {
+            return Err("terrain viewport mismatch".into());
+        }
+        let shadow = self.offline_shadow.as_ref().ok_or("offline shadow atlas is missing")?;
+        validate_shadow_frame(shadow.produced_frame, (size.0, size.1, generation))?;
+        let ao = self.offline_terrain_ao_binding(size.0, size.1, generation)?;
+        let terrain = self.terrain_buffers.as_ref().ok_or("terrain geometry is missing")?;
+        let count = terrain_index_count(terrain.index_count)?;
+        let pipeline = self.offline_terrain_pipeline.as_ref().ok_or("offline terrain pipeline unavailable")?;
+        let targets = self.targets.as_ref().ok_or("surface targets unavailable")?;
+        let shadow_group = pipeline.bind_shadow(&self.device, &self.queue, &shadow.view, &shadow.matrices, shadow.splits, shadow_flags).await?;
+        pipeline.upload_frame(&self.device, &self.queue, view_proj, camera_pos, sun_dir, sky, light).await?;
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("offline terrain slice") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offline terrain slice"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.scene_view, depth_slice: None, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pipeline.draw(&mut pass, ao, &shadow_group, &terrain.vertex, &terrain.index, count);
+        }
+        self.queue.submit(Some(encoder.finish()));
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if let Some(error) = invalid.or(out_of_memory) {
+            return Err(format!("offline terrain draw failed: {error}"));
+        }
+        Ok(())
     }
 
     /// Retain the supplied environment without enabling the incomplete terrain pass.
