@@ -1,4 +1,11 @@
 # Aurora Viewer — task tracking
+- 🔧 Disconnected Rust SQLite ticket authority: immediate transactional
+  redemption and opaque binding revalidation. Broker integration, cancellation
+  races, Linux validation and independent security review remain open.
+  Windows filtered authority tests pass, including WAL revocation and lock
+  contention. The earlier broader run failed in unrelated renderer tests;
+  actual PHP migration and cross-process interoperability remain untested.
+  Busy waits and accepted-result deadlines do not interrupt a stuck SQLite call.
 - 🔧 Browser bridge admission infrastructure: schema 3 stores only ticket hashes
   bound to account sessions, with a 30-second limit and one-use transactional
   internal redemption. Issuance is disabled by default and uses the existing

@@ -32,6 +32,12 @@ An internal PHP helper checks a redeemed binding against account identity,
 session expiry and idle timeout without refreshing it. It returns a
 point-in-time result only, is not an IPC endpoint, and the binding must remain
 inside the account-side trust boundary.
+The disconnected `aurora-account-authority` crate provides synchronous SQLite
+redemption and opaque binding revalidation. It is not connected to the async
+broker; safe cancellation, runtime isolation and Linux validation remain open.
+It rejects connections in a transaction, replaces their busy handler with a
+bounded timeout and discards results past its deadline. This does not interrupt
+arbitrary SQLite work or make cancellation safe.
 An account-wide one-second issuance interval and a per-session outstanding
 limit are separate controls; expired rows are cleaned for that session only.
 They do not limit distributed attempts across multiple accounts or active
