@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The human reports that the checksum-verified standalone bundle for
+`0ae63c925` passed 14 tests on Debian 13 as non-root. Independent review
+considered `c640bb549` acceptable as a disconnected component; the subsequent
+commit fixes terminal HTTPS rejection. The account-bound login attempt is not
+production egress: authenticated UI and transport integration, request-lifetime
+revocation binding and egress policy remain missing.
+
 The disconnected broker's `login_attempt` owns a redeemed database binding and
 its bounded session slot. Its exclusively borrowed attempts have unique
 random session and attempt correlations, deadlines and exact canonical destinations.

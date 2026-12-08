@@ -6,14 +6,18 @@
   confirmation reuse. This is disconnected from outbound transport;
   authenticated UI actions, request-lifetime revocation and
   egress controls remain. Its point-in-time boolean is not egress authorization.
+  The human reports 14 tests passed on Debian 13 as non-root using the
+  checksum-verified standalone bundle for `0ae63c925`. Independent review
+  considered `c640bb549` acceptable as a disconnected component; `0ae63c925`
+  fixes terminal HTTPS rejection.
 - 🔧 Browser login authorization prerequisite: a test-only grant model checks
   deadlines and bounded canonical URIs. Its unsealed synthetic session trait
   does not establish authority or session-generation and attempt binding.
   The human reports five tests passed on Debian 13 as non-root using the
-  checksum-verified standalone bundle for `90540154b`. A broker-owned concrete
-  authority, session-generation- and attempt-bound consent, request transport, in-flight revocation,
-  deployment configuration and egress controls remain unimplemented; no
-  outbound service is enabled.
+  checksum-verified standalone bundle for `90540154b`. This synthetic model
+  is not connected to the account-bound component above; authenticated consent,
+  request transport, in-flight revocation, deployment configuration and egress
+  controls remain unimplemented; no outbound service is enabled.
 - 🔧 Browser WebSocket fixture: test-only IPv4 loopback endpoint with exact Origin, bounded sockets and frames, one-use synthetic authority and listener-owned revocation cleanup. The human reports nine tests passed on Debian 13 as non-root using the checksum-verified standalone bundle for `47d9d8d06`. Real authentication, grid relay and a deployable production endpoint remain separate work.
 - 🔧 Outbound grid authority: integrate the disconnected test-only prototype
   from `867a9f292`; the human reports nine standalone tests passed on Debian 13
