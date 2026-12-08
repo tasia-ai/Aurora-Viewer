@@ -821,6 +821,15 @@ impl<'window> PortableRenderer<'window> {
         Ok(())
     }
 
+    /// The opt-in terrain shader consumes only sky parameters, not full EEP
+    /// effects. Keep this separate from the fail-closed full lighting path.
+    pub fn set_limited_terrain_lighting(&mut self, lighting: crate::portable_demo_lighting::DemoLighting) -> Result<(), &'static str> {
+        limited_lighting_allowed(matches!(&self.scene, SceneKind::OfflineOpaque(_)), self.limited_terrain.is_some())?;
+        self.demo_lighting = Some(lighting);
+        self.camera_ready = false;
+        Ok(())
+    }
+
     /// Produce GTAO for the plaza and uploaded terrain, not a complete
     /// world-lighting frame. No presentation or terrain readiness is implied.
     pub async fn produce_offline_plaza_ao(&mut self, quality: u8, generation: u64) -> Result<(), String> {
@@ -1038,6 +1047,10 @@ mod offline_ao_tests {
 
 // Do not present an incomplete scene as though the uploaded terrain were drawn.
 // The compact helpers still lack the actual ramp and per-fragment EEP inputs.
+fn limited_lighting_allowed(offline: bool, opted_in: bool) -> Result<(), &'static str> {
+    if offline && opted_in { Ok(()) } else { Err("limited terrain lighting requires an opted-in offline renderer") }
+}
+
 fn limited_preview_ready(opted_in: bool, has_geometry: bool) -> Result<(), String> {
     if !opted_in {
         return offline_terrain_ready(has_geometry);
@@ -1050,6 +1063,16 @@ fn limited_preview_ready(opted_in: bool, has_geometry: bool) -> Result<(), Strin
 
 #[cfg(test)]
 mod limited_preview_tests {
+    #[test]
+    fn incomplete_lighting_is_confined_to_opted_in_offline_preview() {
+        assert!(super::limited_lighting_allowed(false, false).is_err());
+        assert!(super::limited_lighting_allowed(false, true).is_err());
+        assert!(super::limited_lighting_allowed(true, false).is_err());
+        assert!(super::limited_lighting_allowed(true, true).is_ok());
+        let lighting = crate::portable_demo_lighting::DemoLighting::desktop_default();
+        assert_eq!(lighting.require_spatial_resources(), Err("effect state unavailable"));
+    }
+
     #[test]
     fn preview_requires_both_opt_in_and_uploaded_geometry() {
         assert!(super::limited_preview_ready(false, false).is_err());

@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🟡 Limited browser terrain routing (human request): the explicitly opted-in offline terrain preview accepts selected sky parameters without claiming unavailable effect state; the ordinary lighting path remains fail-closed. Local Chrome on an AMD RDNA 3 adapter submitted continuous frames with nonzero GPU readback; the captured preview remains visibly incomplete and labels missing effects. Human validation remains pending.
 - 🔧 Browser limited terrain preview: explicit `?limited-terrain=1` opt-in draws
   the uploaded offline mesh with its camera; AO, shadows, probes, sky, water,
   terrain textures and haze remain absent. Full-viewer readiness is unchanged.

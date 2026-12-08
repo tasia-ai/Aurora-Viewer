@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The explicitly opted-in browser limited terrain preview supplies its selected
+sky separately from the full demo lighting readiness check. It cannot enable
+the full viewer or imply spatial EEP effects; the ordinary path retains its
+fail-closed lighting checks.
+
 The browser's `?limited-terrain=1` opt-in submits the uploaded offline terrain
 mesh with the current demo camera and sky to the isolated limited terrain pass.
 The ordinary full-viewer gate remains closed; the preview explicitly reports

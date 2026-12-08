@@ -239,16 +239,21 @@ impl ApplicationHandler for App {
                         "data-offline-lighting",
                         "selected-eep-sky; missing:effect-state-and-fragment-lighting",
                     );
-                    if let Err(error) = renderer.set_demo_lighting(lighting) {
-                        status(&format!("Renderer unavailable: demo lighting {error}"));
-                        return;
-                    }
                     if limited_terrain {
                         status("Limited offline preview: AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid.");
                         if let Err(error) = renderer.enable_limited_offline_terrain().await {
                             status(&format!("Renderer unavailable: {error}"));
                             return;
                         }
+                    }
+                    let lighting_result = if limited_terrain {
+                        renderer.set_limited_terrain_lighting(lighting)
+                    } else {
+                        renderer.set_demo_lighting(lighting)
+                    };
+                    if let Err(error) = lighting_result {
+                        status(&format!("Renderer unavailable: demo lighting {error}"));
+                        return;
                     }
                     // The plaza's blank material is not a substitute for the
                     // terrain composition and its actual layer textures.
