@@ -73,6 +73,12 @@ impl DemoLighting {
     /// The offline renderer has no desktop effect-resource producer yet.
     pub fn require_spatial_resources(&self) -> Result<(), &'static str> {
         self.require_effect_state()?;
+        if self.effects.shadows == Some(true) {
+            return Err("shadow producer unavailable");
+        }
+        if self.effects.indirect == Some(true) {
+            return Err("indirect lighting producer unavailable");
+        }
         Err("spatial lighting resources unavailable")
     }
 
@@ -113,7 +119,7 @@ mod tests {
         let mut state = DemoLighting::desktop_default();
         state.effects = EffectState { shadows: Some(true), ambient_occlusion: Some(false), indirect: Some(true) };
         assert_eq!(state.require_effect_state(), Ok(()));
-        assert_eq!(state.require_spatial_resources(), Err("spatial lighting resources unavailable"));
+        assert_eq!(state.require_spatial_resources(), Err("shadow producer unavailable"));
         assert_eq!(state.fragment_inputs(None), Err("per-fragment lighting unavailable"));
         let sample = FragmentLighting {
             shadow: 0.2, shadow_lift: 0.3, sun_glass: 0.4,
@@ -121,6 +127,18 @@ mod tests {
         };
         assert_eq!(state.fragment_inputs(Some(sample)), Ok(sample));
         assert!(state.fragment_inputs(Some(FragmentLighting { ao: f32::NAN, ..sample })).is_err());
+    }
+
+    #[test]
+    fn missing_enabled_producers_are_reported_individually() {
+        let mut state = DemoLighting::desktop_default();
+        state.effects = EffectState { shadows: Some(false), ambient_occlusion: Some(true), indirect: Some(true) };
+        assert_eq!(state.require_spatial_resources(), Err("indirect lighting producer unavailable"));
+        state.effects.shadows = Some(true);
+        assert_eq!(state.require_spatial_resources(), Err("shadow producer unavailable"));
+        state.effects.shadows = Some(false);
+        state.effects.indirect = Some(false);
+        assert_eq!(state.require_spatial_resources(), Err("spatial lighting resources unavailable"));
     }
 
     #[test]

@@ -528,8 +528,8 @@ impl<'window> PortableRenderer<'window> {
         validate_ao_projection(projection, quality)?;
         let targets = self.targets.as_ref().ok_or("surface targets unavailable")?;
         let geometry = self.plaza_buffers.as_ref().ok_or("plaza geometry is missing")?;
-        let terrain = self.terrain_buffers.as_ref();
-        let terrain_count = terrain.map(|mesh| terrain_index_count(mesh.index_count)).transpose()?;
+        let terrain = self.terrain_buffers.as_ref().ok_or("offline AO terrain geometry is missing")?;
+        let terrain_count = terrain_index_count(terrain.index_count)?;
         let material = self.plaza_material.as_ref().ok_or("plaza material is missing")?;
         let draws = self.plaza_draws.as_ref().ok_or("plaza faces are missing")?;
         // Never expose an earlier frame if allocation, encoding or submission fails.
@@ -571,7 +571,7 @@ impl<'window> PortableRenderer<'window> {
                 pass.draw_indexed(face.first_index..face.first_index + face.index_count, 0, i as u32..i as u32 + 1);
             }
         }
-        if let (Some(terrain), Some(count)) = (terrain, terrain_count) {
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("offline terrain AO depth"),
                 color_attachments: &[],
@@ -586,7 +586,7 @@ impl<'window> PortableRenderer<'window> {
             pass.set_bind_group(0, &scene.frame_bind_group, &[]);
             pass.set_vertex_buffer(0, terrain.vertex.slice(..));
             pass.set_index_buffer(terrain.index.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..count, 0, 0..1);
+            pass.draw_indexed(0..terrain_count, 0, 0..1);
         }
         gtao.encode(&mut encoder, &ao, false);
         self.queue.submit(Some(encoder.finish()));
