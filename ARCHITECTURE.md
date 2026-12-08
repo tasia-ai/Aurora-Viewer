@@ -4,8 +4,11 @@ The disconnected browser broker's bound login session retains exactly one
 attempt slot. An attempt borrows its session immutably, allowing the owning
 connection to check liveness while a warning awaits a decision; dropping an
 attempt or a cancelled creation releases the slot. Confirmation and consumption
-still recheck liveness and expiry. This is not a transport authorization or a
-connected browser service.
+still recheck liveness and expiry. Connection exit closes the session and
+releases its database permit even if a handle is retained; overlapping
+liveness checks fail closed instead of queueing further work. A successful
+check is only a point-in-time observation: close or revocation can race it,
+so it is not transport authorization. There is no connected browser service.
 
 For `5f59d6911`, the human reports 36 standalone source tests passed on Linux
 as non-root, resolving transitive dependencies without the workspace lockfile.

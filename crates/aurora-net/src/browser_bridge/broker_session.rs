@@ -23,10 +23,33 @@ const MAX_HEARTBEATS: usize = 16;
 /// for deployment until independently
 /// verified with commit/timeout race tests.
 pub trait Authority: Send {
-    type Session: Send + Sync;
+    type Session: SessionHandle + Send + Sync;
 
     fn redeem<'a>(&'a mut self, ticket: &'a [u8]) -> impl Future<Output = Option<Self::Session>> + Send + 'a;
     fn live<'a>(&'a mut self, session: &'a Self::Session) -> impl Future<Output = bool> + Send + 'a;
+}
+
+/// Closing the owning connection invalidates even retained references.
+pub trait SessionHandle {
+    fn close(&self);
+}
+
+impl SessionHandle for () {
+    fn close(&self) {}
+}
+
+impl SessionHandle for super::login_attempt::BoundSession {
+    fn close(&self) {
+        self.close();
+    }
+}
+
+struct ConnectionSession<S: SessionHandle>(S);
+
+impl<S: SessionHandle> Drop for ConnectionSession<S> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 /// Safe default; this implementation never admits a session.
@@ -56,12 +79,14 @@ pub async fn run<A: Authority>(peer: Peer, mut authority: A) -> io::Result<()> {
 async fn run_inner<A: Authority>(peer: Peer, authority: &mut A) -> io::Result<()> {
     let (peer, frame) = peer.receive().await?;
     let ticket = broker_protocol::redeem(&frame).ok_or_else(rejected)?;
-    let session = timeout(AUTHORITY_TIMEOUT, authority.redeem(ticket))
-        .await
-        .map_err(|_| rejected())?
-        .ok_or_else(rejected)?;
+    let session = ConnectionSession(
+        timeout(AUTHORITY_TIMEOUT, authority.redeem(ticket))
+            .await
+            .map_err(|_| rejected())?
+            .ok_or_else(rejected)?,
+    );
     drop(frame);
-    if !timeout(AUTHORITY_TIMEOUT, authority.live(&session)).await.unwrap_or(false) {
+    if !timeout(AUTHORITY_TIMEOUT, authority.live(&session.0)).await.unwrap_or(false) {
         return Err(rejected());
     }
     let mut peer = peer.send(&[1]).await?;
@@ -72,13 +97,13 @@ async fn run_inner<A: Authority>(peer: Peer, authority: &mut A) -> io::Result<()
             tokio::select! {
                 frame = &mut receiving => break frame?,
                 () = tokio::time::sleep(Duration::from_secs(1)) => {
-                    if !timeout(AUTHORITY_TIMEOUT, authority.live(&session)).await.unwrap_or(false) {
+                    if !timeout(AUTHORITY_TIMEOUT, authority.live(&session.0)).await.unwrap_or(false) {
                         return Err(rejected());
                     }
                 }
             }
         };
-        if !broker_protocol::heartbeat(&frame) || !timeout(AUTHORITY_TIMEOUT, authority.live(&session)).await.unwrap_or(false) {
+        if !broker_protocol::heartbeat(&frame) || !timeout(AUTHORITY_TIMEOUT, authority.live(&session.0)).await.unwrap_or(false) {
             return Err(rejected());
         }
         peer = next.send(&[2]).await?;
@@ -103,6 +128,25 @@ mod tests {
     };
 
     struct Synthetic(Arc<AtomicBool>);
+
+    impl SessionHandle for Arc<super::super::login_attempt::BoundSession> {
+        fn close(&self) {
+            (**self).close();
+        }
+    }
+
+    struct Retained(Option<Arc<super::super::login_attempt::BoundSession>>);
+    impl Authority for Retained {
+        type Session = Arc<super::super::login_attempt::BoundSession>;
+
+        async fn redeem(&mut self, _: &[u8]) -> Option<Self::Session> {
+            self.0.take()
+        }
+
+        async fn live(&mut self, session: &Self::Session) -> bool {
+            session.live().await
+        }
+    }
 
     struct Stalled;
     impl Authority for Stalled {
@@ -186,6 +230,40 @@ mod tests {
         };
         let (result, ()) = tokio::join!(run(peer, authority), client_work);
         assert!(result.is_err());
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn connection_exit_closes_retained_session_and_pending_warning() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let session = Arc::new(worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap());
+        let (peer, mut client) = pair();
+        let running = tokio::spawn(run(peer, Retained(Some(Arc::clone(&session)))));
+        let mut frame = vec![1];
+        frame.extend_from_slice(&[b'x'; 43]);
+        request(&mut client, &frame).await;
+        let mut reply = [0; 3];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, [0, 1, 1]);
+        let uri = "http://example.invalid/login";
+        let mut attempt = session.attempt(uri, Duration::from_secs(5)).await.unwrap();
+        let id = attempt.id();
+        assert_eq!(attempt.warning().await, Some(uri));
+        let slots: Vec<_> = (0..31).map(|_| worker.session().unwrap()).collect();
+        assert!(worker.session().is_none());
+        drop(client);
+        assert!(running.await.unwrap().is_err());
+        assert!(
+            worker.session().is_some(),
+            "connection exit releases the slot despite the retained handle"
+        );
+        assert!(!session.live().await);
+        assert!(!attempt.confirm(id, uri).await);
+        assert!(!attempt.consume(uri).await);
+        drop(slots);
+        drop(session);
         drop(worker);
         drop(db);
         let _ = std::fs::remove_dir_all(dir);

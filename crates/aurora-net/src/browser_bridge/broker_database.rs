@@ -6,7 +6,7 @@ use aurora_account_authority::{Authority, Binding};
 use std::{
     io,
     sync::{
-        Arc,
+        Arc, Mutex,
         mpsc::{self, SyncSender},
     },
     thread,
@@ -45,7 +45,7 @@ pub struct DatabaseWorker {
 /// Connection-specific authority. A binding is opaque and stays account-side.
 pub struct SessionAuthority {
     sender: SyncSender<Request>,
-    slot: Option<OwnedSemaphorePermit>,
+    slot: Mutex<Option<OwnedSemaphorePermit>>,
 }
 
 impl DatabaseWorker {
@@ -93,7 +93,7 @@ impl DatabaseWorker {
         let slot = self.slots.clone().try_acquire_owned().ok()?;
         Some(SessionAuthority {
             sender: self.sender.clone(),
-            slot: Some(slot),
+            slot: Mutex::new(Some(slot)),
         })
     }
 }
@@ -104,13 +104,15 @@ impl SessionAuthority {
         let binding = self.redeem_inner(ticket).await?;
         let authority = Self {
             sender: self.sender.clone(),
-            slot: Some(self.slot.take()?),
+            slot: Mutex::new(Some(self.slot.get_mut().ok()?.take()?)),
         };
         super::login_attempt::BoundSession::from_redeemed(authority, binding).await
     }
 
     pub(super) async fn redeem_inner(&mut self, ticket: &[u8]) -> Option<Arc<Binding>> {
-        self.slot.as_ref()?;
+        if self.slot.lock().ok()?.is_none() {
+            return None;
+        }
         let ticket: [u8; 43] = ticket.try_into().ok()?;
         let (reply, result) = oneshot::channel();
         let until = Instant::now().checked_add(REQUEST_LIMIT)?;
@@ -121,7 +123,7 @@ impl SessionAuthority {
         }
     }
     pub(super) async fn live_inner(&self, binding: &Arc<Binding>) -> bool {
-        if self.slot.is_none() {
+        if !self.slot.lock().is_ok_and(|slot| slot.is_some()) {
             return false;
         }
         let (reply, result) = oneshot::channel();
@@ -140,6 +142,13 @@ impl SessionAuthority {
             return false;
         }
         matches!(tokio::time::timeout_at(tokio::time::Instant::from_std(until), result).await, Ok(Ok(true)) if Instant::now() < until)
+    }
+
+    pub(super) fn close(&self) {
+        match self.slot.lock() {
+            Ok(mut slot) => drop(slot.take()),
+            Err(poisoned) => drop(poisoned.into_inner().take()),
+        }
     }
 }
 

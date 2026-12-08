@@ -29,6 +29,7 @@ pub struct BoundSession {
     correlation: uuid::Uuid,
     attempt_active: AtomicBool,
     closed: AtomicBool,
+    live_active: AtomicBool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
@@ -57,15 +58,16 @@ impl Drop for AttemptSlot<'_> {
 }
 
 struct LiveCheck<'a> {
-    closed: &'a AtomicBool,
+    session: &'a BoundSession,
     completed: bool,
 }
 
 impl Drop for LiveCheck<'_> {
     fn drop(&mut self) {
         if !self.completed {
-            self.closed.store(true, Ordering::Release);
+            self.session.close();
         }
+        self.session.live_active.store(false, Ordering::Release);
     }
 }
 
@@ -108,12 +110,21 @@ impl BoundSession {
             correlation: uuid::Uuid::new_v4(),
             attempt_active: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            live_active: AtomicBool::new(false),
         })
     }
 
     pub(super) async fn live(&self) -> bool {
+        if self
+            .live_active
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            self.close();
+            return false;
+        }
         let mut check = LiveCheck {
-            closed: &self.closed,
+            session: self,
             completed: false,
         };
         let live = !self.closed.load(Ordering::Acquire)
@@ -123,6 +134,11 @@ impl BoundSession {
             && !self.closed.load(Ordering::Acquire);
         check.completed = live;
         live
+    }
+
+    pub(super) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.authority.close();
     }
 
     pub(super) async fn attempt(&self, input: &str, lifetime: Duration) -> Option<Attempt<'_>> {
@@ -443,6 +459,26 @@ mod tests {
         assert!(!session.live().await);
         assert!(!attempt.confirm(id, uri).await);
         assert!(!attempt.consume(uri).await);
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn concurrent_liveness_checks_fail_closed_without_queueing_more_work() {
+        let (worker, db, dir) = fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let release = super::super::broker_database::tests::stall(&worker);
+        let first = session.live();
+        let second = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert!(!session.live().await);
+            release.send(()).unwrap();
+        };
+        let (live, ()) = tokio::join!(first, second);
+        assert!(!live);
+        assert!(!session.live().await);
         drop(session);
         drop(worker);
         drop(db);
