@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The browser bridge's `endpoint_fixture` is compiled only for tests. It binds
+an ephemeral IPv4 loopback socket, accepts exactly one configured Origin,
+redeems one synthetic ticket and monitors synthetic revocation in its listener.
+Each WebSocket is owned by a bounded, timed child task; shutdown aborts and
+joins the children. It neither contacts a broker nor forwards grid traffic.
+Production browser admission remains disabled.
+
 The test-only `outbound_policy` prototype is disconnected from the broker and
 production builds. It tests destination filtering, pinned outbound HTTP, TLS and
 resolver cancellation. The human reports that the exact source at `867a9f292`

@@ -48,6 +48,8 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 [dev-dependencies]
 aurora-account-authority = { version = "0.1.0", path = "../aurora-account-authority" }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rcgen = "0.14.10"
 # the bundle test (sim_tls.rs): the DER validity and the fingerprint of the

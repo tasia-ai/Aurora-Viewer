@@ -43,6 +43,10 @@ mod outbound_policy;
 #[cfg(test)]
 mod loopback_policy;
 
+// Synthetic authority and endpoint, unavailable in production builds.
+#[cfg(test)]
+mod endpoint_fixture;
+
 const MIN_PACKET: usize = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
