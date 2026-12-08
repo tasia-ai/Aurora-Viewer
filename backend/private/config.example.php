@@ -56,8 +56,11 @@ return [
     // 'account' => [
     //     'data_dir' => '/absolute/private/path/account-data',
     //     'allow_registration' => true,
-    //     'allowed_origins' => ['https://viewer.tasiaviewer.work'],
-    //     'viewer_url' => 'https://viewer.tasiaviewer.work/',
+    //     'allowed_origins' => [
+    //         'https://web.tasiaviewer.work',
+    //         'https://webapi.tasiaviewer.work',
+    //     ],
+    //     'viewer_url' => 'https://web.tasiaviewer.work/',
     //     'cookie_name' => 'tasia_account',
     //     'cookie_secure' => true,
     //     'cookie_samesite' => 'Lax',

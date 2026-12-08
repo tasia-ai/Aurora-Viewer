@@ -17,7 +17,7 @@ The renderer is only started after a live session, so the offline preview is
 never shown as if it were a grid session.
 
 - The service base defaults to `/viewerauth/` on the page's own origin. Change
-  it with `<meta name="tasia-viewerauth" content="https://api.tasiaviewer.work/viewerauth/">`
+  it with `<meta name="tasia-viewerauth" content="https://webapi.tasiaviewer.work/viewerauth/">`
   or a `?viewerauth=` query parameter; the value must be an absolute HTTP(S)
   URL or an absolute path.
 - "Sign in" opens the account page with `?return=<this page>`. The account page
