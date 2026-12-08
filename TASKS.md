@@ -2,7 +2,9 @@
 - 🔧 Browser login authorization prerequisite: a test-only grant model checks
   deadlines and bounded canonical URIs. Its unsealed synthetic session trait
   does not establish authority or session-generation and attempt binding.
-  Broker-owned authorization, request transport, in-flight revocation,
+  The human reports five tests passed on Debian 13 as non-root using the
+  checksum-verified standalone bundle for `90540154b`. A broker-owned concrete
+  authority, session-generation- and attempt-bound consent, request transport, in-flight revocation,
   deployment configuration and egress controls remain unimplemented; no
   outbound service is enabled.
 - 🔧 Browser WebSocket fixture: test-only IPv4 loopback endpoint with exact Origin, bounded sockets and frames, one-use synthetic authority and listener-owned revocation cleanup. The human reports nine tests passed on Debian 13 as non-root using the checksum-verified standalone bundle for `47d9d8d06`. Real authentication, grid relay and a deployable production endpoint remain separate work.
