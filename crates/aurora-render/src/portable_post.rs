@@ -40,7 +40,7 @@ fn depth_descriptor(width: u32, height: u32) -> wgpu::TextureDescriptor<'static>
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: crate::renderer::DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     }
 }
@@ -246,7 +246,7 @@ mod tests {
         assert_eq!((desc.size.width, desc.size.height, desc.size.depth_or_array_layers), (800, 600, 1));
         assert_eq!(desc.format, crate::renderer::DEPTH_FORMAT);
         assert_eq!(desc.sample_count, 1);
-        assert_eq!(desc.usage, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        assert_eq!(desc.usage, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
     }
 
     #[test]

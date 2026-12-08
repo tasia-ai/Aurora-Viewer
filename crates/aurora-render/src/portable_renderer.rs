@@ -77,6 +77,8 @@ pub struct PortableRenderer<'window> {
     plaza_material: Option<crate::portable_opaque::PlazaMaterial>,
     plaza_draws: Option<PlazaDraws>,
     camera_ready: bool,
+    ao_projection: Option<glam::Mat4>,
+    offline_ao: Option<OfflineAo>,
     demo_lighting: Option<crate::portable_demo_lighting::DemoLighting>,
     // The producer retains the initial journal until a consumer is ready.
     #[cfg(target_arch = "wasm32")]
@@ -201,6 +203,8 @@ impl<'window> PortableRenderer<'window> {
             plaza_material: None,
             plaza_draws: None,
             camera_ready: false,
+            ao_projection: None,
+            offline_ao: None,
             demo_lighting: None,
             #[cfg(target_arch = "wasm32")]
             producer,
@@ -211,6 +215,7 @@ impl<'window> PortableRenderer<'window> {
     /// Upload converted offline plaza geometry on this renderer's device.
     /// This retains buffers only; it does not bind or draw them.
     pub async fn upload_plaza_geometry(&mut self, vertices: &[crate::types::Vertex], indices: &[u32]) -> Result<(), String> {
+        self.offline_ao = None;
         if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
             return Err("plaza upload requires the offline opaque renderer".into());
         }
@@ -246,6 +251,7 @@ impl<'window> PortableRenderer<'window> {
     /// A mesh alone is not a terrain material: it is not drawn until the
     /// desktop terrain textures and composition bindings are available.
     pub async fn upload_offline_terrain_geometry(&mut self, vertices: &[crate::types::Vertex], indices: &[u32]) -> Result<(), String> {
+        self.offline_ao = None;
         if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
             return Err("terrain upload requires the offline opaque renderer".into());
         }
@@ -281,17 +287,21 @@ impl<'window> PortableRenderer<'window> {
     pub async fn upload_offline_camera(
         &mut self, view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3, sun: glam::Vec3,
     ) -> Result<(), String> {
+        self.offline_ao = None;
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("camera upload requires the offline opaque renderer".into());
         };
         self.camera_ready = false;
+        self.ao_projection = None;
         scene.upload_camera(&self.device, &self.queue, view, projection, eye, sun).await?;
         self.camera_ready = true;
+        self.ao_projection = Some(projection);
         Ok(())
     }
 
     /// Upload the plaza's built-in blank material; arbitrary assets are not accepted.
     pub async fn upload_plaza_material(&mut self) -> Result<(), String> {
+        self.offline_ao = None;
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("plaza material requires the offline opaque renderer".into());
         };
@@ -302,6 +312,7 @@ impl<'window> PortableRenderer<'window> {
 
     /// Upload only the offline demo's bounded opaque face records.
     pub async fn upload_plaza_draws(&mut self, draws: &[PlazaFace]) -> Result<(), String> {
+        self.offline_ao = None;
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("plaza draws require the offline opaque renderer".into());
         };
@@ -466,6 +477,7 @@ impl<'window> PortableRenderer<'window> {
     /// Allocate first, then configure. Invalid sizes or allocation failures
     /// retain the old resources; a failed configuration disables all targets.
     pub async fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
+        self.offline_ao = None;
         let targets = self.post.targets(&self.device, width, height, &self.sampler, &self.uniform).await?;
         let mut config = self.config.clone();
         config.width = width;
@@ -502,6 +514,133 @@ impl<'window> PortableRenderer<'window> {
         lighting.require_spatial_resources()?;
         self.demo_lighting = Some(lighting);
         Ok(())
+    }
+
+    /// Produce GTAO for the explicitly limited plaza geometry, not a complete
+    /// world-lighting frame. No presentation or terrain readiness is implied.
+    pub async fn produce_offline_plaza_ao(&mut self, quality: u8, generation: u64) -> Result<(), String> {
+        let previous = self.offline_ao.take();
+        let SceneKind::OfflineOpaque(scene) = &self.scene else {
+            return Err("offline AO requires the offline renderer".into());
+        };
+        let projection = self.ao_projection.ok_or("offline AO camera is missing")?;
+        validate_ao_projection(projection, quality)?;
+        let targets = self.targets.as_ref().ok_or("surface targets unavailable")?;
+        let geometry = self.plaza_buffers.as_ref().ok_or("plaza geometry is missing")?;
+        let material = self.plaza_material.as_ref().ok_or("plaza material is missing")?;
+        let draws = self.plaza_draws.as_ref().ok_or("plaza faces are missing")?;
+        // Never expose an earlier frame if allocation, encoding or submission fails.
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let (gtao, mut ao) = match previous {
+            Some(previous) if previous.width == self.config.width && previous.height == self.config.height
+                && previous.quality == quality => (previous._gtao, previous.targets),
+            _ => {
+                let gtao = crate::gtao::Gtao::new(&self.device);
+                let ao = gtao.targets(&self.device, &targets.depth_view, None, self.config.width, self.config.height, quality);
+                (gtao, ao)
+            }
+        };
+        gtao.write(&self.queue, &mut ao, projection, glam::Mat4::IDENTITY, 0.0,
+            crate::gtao::Frame { index: generation, temporal: false, previous_camera: false }, None, None, false);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("offline plaza AO") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offline plaza AO depth"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.scene_view, depth_slice: None, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(OFFLINE_REVERSE_DEPTH_CLEAR), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&scene.pipeline);
+            pass.set_bind_group(0, &scene.frame_bind_group, &[]);
+            pass.set_bind_group(1, &draws.bind_group, &[]);
+            pass.set_bind_group(2, &material.bind_group, &[]);
+            pass.set_vertex_buffer(0, geometry.vertex.slice(..));
+            pass.set_index_buffer(geometry.index.slice(..), wgpu::IndexFormat::Uint32);
+            for (i, face) in draws.faces.iter().enumerate() {
+                pass.draw_indexed(face.first_index..face.first_index + face.index_count, 0, i as u32..i as u32 + 1);
+            }
+        }
+        gtao.encode(&mut encoder, &ao, false);
+        self.queue.submit(Some(encoder.finish()));
+        let invalid = validation.pop().await;
+        let out_of_memory = oom.pop().await;
+        if invalid.or(out_of_memory).is_some() {
+            return Err("offline AO GPU allocation or encoding failed".into());
+        }
+        self.offline_ao = Some(OfflineAo { _gtao: gtao, targets: ao, width: self.config.width, height: self.config.height, quality, generation });
+        Ok(())
+    }
+
+    /// Only the exact produced frame may consume this texture.
+    pub(crate) fn offline_plaza_ao(&self, width: u32, height: u32, generation: u64) -> Option<&wgpu::TextureView> {
+        self.offline_ao.as_ref().filter(|ao| ao_frame_matches((ao.width, ao.height, ao.generation), (width, height, generation)))
+            .map(|ao| &ao.targets.result)
+    }
+}
+
+struct OfflineAo {
+    _gtao: crate::gtao::Gtao,
+    targets: crate::gtao::Targets,
+    width: u32,
+    height: u32,
+    quality: u8,
+    generation: u64,
+}
+
+fn ao_frame_matches(produced: (u32, u32, u64), requested: (u32, u32, u64)) -> bool {
+    produced.0 != 0 && produced.1 != 0 && produced == requested
+}
+
+fn validate_ao_projection(projection: glam::Mat4, quality: u8) -> Result<(), String> {
+    // GTAO reconstructs view depth from the native reversed perspective matrix.
+    if quality > 3 || !projection.is_finite() || projection.x_axis.x == 0.0 || projection.y_axis.y == 0.0
+        || projection.w_axis.z <= 0.0 || projection.z_axis.z < 0.0 || projection.z_axis.w != -1.0
+        || projection.x_axis.w != 0.0 || projection.y_axis.w != 0.0 || projection.w_axis.w != 0.0
+        || projection.x_axis.z != 0.0 || projection.y_axis.z != 0.0
+    {
+        return Err("unsupported offline AO projection or quality".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod offline_ao_tests {
+    use super::*;
+
+    #[test]
+    fn ao_requires_native_reversed_perspective_and_supported_quality() {
+        let projection = glam::Mat4::from_cols_array(&[
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, -1.0,
+            0.0, 0.0, 0.1, 0.0,
+        ]);
+        assert!(validate_ao_projection(projection, 0).is_ok());
+        assert!(validate_ao_projection(projection, 3).is_ok());
+        assert!(validate_ao_projection(projection, 4).is_err());
+        assert!(validate_ao_projection(glam::Mat4::IDENTITY, 1).is_err());
+        let mut bad = projection;
+        bad.w_axis.z = f32::NAN;
+        assert!(validate_ao_projection(bad, 1).is_err());
+        bad = projection;
+        bad.w_axis.z = -0.1;
+        assert!(validate_ao_projection(bad, 1).is_err());
+    }
+
+    #[test]
+    fn ao_result_is_bound_to_its_exact_frame_and_size() {
+        assert!(ao_frame_matches((800, 600, 7), (800, 600, 7)));
+        assert!(!ao_frame_matches((800, 600, 7), (800, 600, 8)));
+        assert!(!ao_frame_matches((800, 600, 7), (600, 800, 7)));
+        assert!(!ao_frame_matches((0, 600, 7), (0, 600, 7)));
     }
 }
 

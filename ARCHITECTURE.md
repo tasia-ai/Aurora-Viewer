@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The browser offline plaza can explicitly produce a same-device, full-size
+GTAO texture through the native GTAO pipelines and quality settings, using
+its own reverse-depth draw. The result is scoped to plaza geometry and an
+exact size and generation, and is invalidated on source changes or resize.
+This producer does not supply terrain, shadows or indirect light, and no
+terrain shader consumes the texture yet; the incomplete scene remains gated.
+
 `world/eep_sky_params.rs` converts selected EEP sky frames to renderer sky
 parameters for both native environments and the browser offline selector.
 Browser startup supplies its selected demo frame; effect choices and spatial

@@ -1,4 +1,8 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser offline plaza AO producer: same-device native GTAO pipelines and
+  depth-derived normals produce a generation-scoped plaza-only texture. Terrain,
+  spatial shadows and indirect light are not connected; the full scene remains
+  gated. GPU/browser validation and human visual validation remain outstanding.
 - 🔧 Browser demo lighting: an explicit spatial producer frame validates its dimensions, generation, sample count and finite per-fragment values against the effect state. Terrain submission remains fail-closed: GPU producer bindings, real terrain material and draw integration are not connected or tested yet.
 - 🔧 Browser offline EEP lighting handoff: the selected demo EEP sky now uses the native `Environment::from_eep` sky-parameter conversion, including interpolation inputs and cloud scrolling. Renderer effect state and spatial resources are not connected; the existing guard remains in place. Tests were added but not run locally.
 - 🔧 Browser EEP selector extraction: shared pure slot precedence, local fixed-half sampling and frame blending are used by the native selector and exposed to browser code, with unit tests. Browser renderer integration and validation remain pending; no local builds or tests were run.
