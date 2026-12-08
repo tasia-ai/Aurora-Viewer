@@ -33,8 +33,10 @@ limit are separate controls; expired rows are cleaned for that session only.
 They do not limit distributed attempts across multiple accounts or active
 connections.
 The Linux-only `browser_bridge::broker_transport` is a disconnected stream
-building block: it authenticates an already accepted Unix stream against one
-non-root UID using kernel peer identity and bounds each frame and its deadline.
+building block: it checks an already accepted Unix stream against one dedicated
+non-root UID using the kernel's connection-time peer identity and bounds each
+frame and its deadline. This does not authenticate an executable or a current
+writer after descriptor passing; no unrelated process may share that UID.
 It neither creates a listener nor establishes socket-directory permissions,
 limits concurrent connections, redeems tickets or revalidates sessions. Those
 are mandatory responsibilities of a future broker; this is not deployable.

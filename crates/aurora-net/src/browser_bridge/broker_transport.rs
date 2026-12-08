@@ -3,7 +3,10 @@
 //! This does not create or accept a listener, redeem tickets, or authorize a
 //! viewer session. A future caller must provision and verify the private
 //! socket path and restrict concurrency before handing over an accepted stream.
-//! See Linux unix(7) SO_PEERCRED and Tokio UnixStream::peer_cred.
+//! SO_PEERCRED identifies the connection-time UID, not an executable or the
+//! current writer after descriptor passing. The UID must be dedicated to the
+//! bridge and inaccessible to other workloads. See Linux unix(7) and Tokio
+//! UnixStream::peer_cred.
 
 use std::{io, time::Duration};
 use tokio::{
@@ -15,15 +18,17 @@ use tokio::{
 /// Bound the complete frame, not just individual reads, to prevent slow peers.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// An authenticated local process, not an authenticated account or session.
+/// A stream with a checked connection-time UID, not an authenticated executable,
+/// current writer, account or session.
 /// It intentionally does not implement Debug or expose its socket.
 pub struct Peer {
     stream: UnixStream,
 }
 
 impl Peer {
-    /// Only a configured non-root service UID may use this transport. Failure
-    /// closes the supplied stream; no filesystem permissions are implied.
+    /// Only a configured, dedicated non-root service UID may use this
+    /// transport. Failure closes the stream; no filesystem permissions or
+    /// executable identity are implied.
     pub fn authenticate(stream: UnixStream, expected_uid: u32) -> io::Result<Self> {
         if expected_uid == 0 || stream.peer_cred()?.uid() != expected_uid {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "peer rejected"));
@@ -68,13 +73,11 @@ impl Peer {
 mod tests {
     use super::*;
 
-    fn pair() -> Option<(Peer, UnixStream)> {
+    fn pair() -> (Peer, UnixStream) {
         let (a, b) = UnixStream::pair().expect("local pair");
         let uid = a.peer_cred().expect("peer identity").uid();
-        if uid == 0 {
-            return None;
-        }
-        Some((Peer::authenticate(a, uid).expect("authorized peer"), b))
+        assert_ne!(uid, 0, "run broker transport tests as a dedicated non-root test user");
+        (Peer::authenticate(a, uid).expect("authorized peer"), b)
     }
 
     #[tokio::test]
@@ -87,7 +90,7 @@ mod tests {
 
     #[tokio::test]
     async fn exchanges_bounded_synthetic_frames() {
-        let Some((peer, mut client)) = pair() else { return };
+        let (peer, mut client) = pair();
         client.write_all(&[0, 3, 1, 2, 3]).await.expect("write");
         let (peer, frame) = peer.receive().await.expect("receive");
         assert_eq!(frame, [1, 2, 3]);
@@ -100,7 +103,7 @@ mod tests {
     #[tokio::test]
     async fn refuses_oversized_empty_and_incomplete_frames() {
         for bytes in [&[0, 0][..], &[1, 1][..], &[0, 2, 1][..]] {
-            let Some((peer, mut client)) = pair() else { return };
+            let (peer, mut client) = pair();
             client.write_all(bytes).await.expect("write");
             client.shutdown().await.expect("shutdown");
             assert!(peer.receive().await.is_err());
@@ -109,7 +112,65 @@ mod tests {
 
     #[tokio::test]
     async fn idle_peer_times_out() {
-        let Some((peer, _client)) = pair() else { return };
+        let (peer, _client) = pair();
         assert!(matches!(peer.receive().await, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn partial_frame_deadline_closes_the_stream() {
+        let (peer, mut client) = pair();
+        client.write_all(&[0, 3, 1]).await.expect("partial frame");
+        assert!(matches!(peer.receive().await, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+        let mut byte = [0];
+        assert_eq!(client.read(&mut byte).await.expect("closed stream"), 0);
+    }
+
+    #[tokio::test]
+    async fn cancelled_read_closes_the_stream() {
+        let (peer, mut client) = pair();
+        client.write_all(&[0]).await.expect("partial prefix");
+        assert!(timeout(Duration::from_millis(30), peer.receive()).await.is_err());
+        let mut byte = [0];
+        assert_eq!(client.read(&mut byte).await.expect("closed stream"), 0);
+    }
+
+    #[tokio::test]
+    async fn complete_boundary_frames_pass_and_bad_sends_close() {
+        let (peer, mut client) = pair();
+        client.write_all(&[0, 1, 7]).await.expect("minimum frame");
+        let (peer, data) = peer.receive().await.expect("minimum");
+        assert_eq!(data, [7]);
+        let mut maximum = vec![1, 0];
+        maximum.extend_from_slice(&[42; 256]);
+        client.write_all(&maximum).await.expect("maximum frame");
+        let (peer, data) = peer.receive().await.expect("maximum");
+        assert_eq!(data, [42; 256]);
+        assert!(peer.send(&[0; 257]).await.is_err());
+        let mut byte = [0];
+        assert_eq!(client.read(&mut byte).await.expect("closed stream"), 0);
+    }
+
+    #[tokio::test]
+    async fn pathname_listener_authenticates_the_connecting_uid() {
+        use std::{fs, os::unix::fs::DirBuilderExt, time::SystemTime};
+        use tokio::net::UnixListener;
+
+        let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock").as_nanos();
+        let dir = std::env::temp_dir().join(format!("aurora-broker-test-{}-{unique}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).expect("private temporary directory");
+        let socket = dir.join("s");
+        let listener = UnixListener::bind(&socket).expect("local pathname listener");
+        let (client, accepted) = tokio::join!(UnixStream::connect(&socket), listener.accept());
+        let mut client = client.expect("connect");
+        let (stream, _) = accepted.expect("accept");
+        let uid = stream.peer_cred().expect("peer identity").uid();
+        assert_ne!(uid, 0, "run broker transport tests as a dedicated non-root test user");
+        let peer = Peer::authenticate(stream, uid).expect("authorized peer");
+        client.write_all(&[0, 1, 9]).await.expect("write");
+        let (_peer, data) = peer.receive().await.expect("receive");
+        assert_eq!(data, [9]);
+        drop(listener);
+        fs::remove_file(socket).expect("remove socket");
+        fs::remove_dir(dir).expect("remove temporary directory");
     }
 }

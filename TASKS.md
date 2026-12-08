@@ -10,7 +10,9 @@
   deployment.
   A Linux-only stream foundation now checks a configured non-root peer UID and
   bounds frame length and elapsed read/write time; it does not bind or accept
-  sockets. Linux socket-pair tests are added but cannot run on the Windows agent.
+  sockets. The UID is the connection-time identity, not proof of executable or
+  current writer, and must be dedicated. Linux pathname and socket-pair tests
+  require a non-root test user and cannot run on the Windows agent.
   A future broker must verify socket-directory ownership and permissions and
   enforce concurrent-connection limits before accepting streams.
   The isolated PHP run reported a locked write after the subprocess race; the
