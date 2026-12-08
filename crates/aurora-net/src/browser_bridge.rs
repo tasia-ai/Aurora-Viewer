@@ -59,6 +59,11 @@ mod loopback_policy;
 #[cfg(test)]
 mod endpoint_fixture;
 
+// Explicitly offline-only until a separately authenticated UI consent boundary
+// and deployment policy exist. This listener never grants network authority.
+#[cfg(all(test, target_os = "linux"))]
+mod broker_websocket_fixture;
+
 const MIN_PACKET: usize = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
