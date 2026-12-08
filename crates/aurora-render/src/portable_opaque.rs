@@ -306,6 +306,7 @@ fn camera_frame(view: glam::Mat4, projection: glam::Mat4, eye: glam::Vec3, sun: 
 pub(crate) struct OfflineOpaque {
     pub(crate) layouts: [wgpu::BindGroupLayout; 3],
     pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) terrain_depth_pipeline: wgpu::RenderPipeline,
     frame_buffer: wgpu::Buffer,
     pub(crate) frame_bind_group: wgpu::BindGroup,
 }
@@ -443,12 +444,39 @@ impl OfflineOpaque {
             multiview_mask: None,
             cache: None,
         });
+        // Terrain vertices are already in world space. Reuse the exact camera
+        // buffer of the plaza, without requiring the incomplete terrain material.
+        let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("offline terrain AO depth"),
+            bind_group_layouts: &[Some(&layouts[0])],
+            immediate_size: 0,
+        });
+        let depth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("offline terrain AO depth"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/portable_terrain_depth.wgsl").into()),
+        });
+        let terrain_depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("offline terrain AO depth"),
+            layout: Some(&depth_layout),
+            vertex: wgpu::VertexState {
+                module: &depth_shader,
+                entry_point: Some("vs_terrain_depth"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vertex_layout())],
+            },
+            fragment: None,
+            primitive: Default::default(),
+            depth_stencil: Some(depth_state()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let invalid = validation.pop().await;
         let out_of_memory = oom.pop().await;
         if let Some(error) = invalid.or(out_of_memory) {
             return Err(format!("offline opaque initialization failed: {error}"));
         }
-        Ok(Self { layouts, pipeline, frame_buffer, frame_bind_group })
+        Ok(Self { layouts, pipeline, terrain_depth_pipeline, frame_buffer, frame_bind_group })
     }
 
     pub(crate) async fn upload_camera(

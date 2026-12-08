@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 Portable offline GTAO terrain depth: the uploaded terrain mesh joins plaza depth with the same camera and reverse-Z depth before GTAO; this does not enable terrain presentation or complete world lighting. GPU validation remains pending.
 - 🔧 Browser offline plaza AO producer: same-device native GTAO pipelines and
   depth-derived normals produce a generation-scoped plaza-only texture. Terrain,
   spatial shadows and indirect light are not connected; the full scene remains

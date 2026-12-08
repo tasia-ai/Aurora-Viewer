@@ -257,6 +257,7 @@ impl<'window> PortableRenderer<'window> {
         }
         let (vertex_size, index_size) = plaza_buffer_sizes(vertices.len(), indices.len(), self.device.limits().max_buffer_size)?;
         validate_plaza_indices(vertices.len(), indices)?;
+        terrain_index_count(indices.len())?;
         let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let vertex = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -516,18 +517,19 @@ impl<'window> PortableRenderer<'window> {
         Ok(())
     }
 
-    /// Produce GTAO for the explicitly limited plaza geometry, not a complete
+    /// Produce GTAO for the plaza and uploaded terrain, not a complete
     /// world-lighting frame. No presentation or terrain readiness is implied.
     pub async fn produce_offline_plaza_ao(&mut self, quality: u8, generation: u64) -> Result<(), String> {
         let previous = self.offline_ao.take();
         let SceneKind::OfflineOpaque(scene) = &self.scene else {
             return Err("offline AO requires the offline renderer".into());
         };
-        require_ao_geometry_support(self.terrain_buffers.is_some())?;
         let projection = self.ao_projection.ok_or("offline AO camera is missing")?;
         validate_ao_projection(projection, quality)?;
         let targets = self.targets.as_ref().ok_or("surface targets unavailable")?;
         let geometry = self.plaza_buffers.as_ref().ok_or("plaza geometry is missing")?;
+        let terrain = self.terrain_buffers.as_ref();
+        let terrain_count = terrain.map(|mesh| terrain_index_count(mesh.index_count)).transpose()?;
         let material = self.plaza_material.as_ref().ok_or("plaza material is missing")?;
         let draws = self.plaza_draws.as_ref().ok_or("plaza faces are missing")?;
         // Never expose an earlier frame if allocation, encoding or submission fails.
@@ -569,6 +571,23 @@ impl<'window> PortableRenderer<'window> {
                 pass.draw_indexed(face.first_index..face.first_index + face.index_count, 0, i as u32..i as u32 + 1);
             }
         }
+        if let (Some(terrain), Some(count)) = (terrain, terrain_count) {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offline terrain AO depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&scene.terrain_depth_pipeline);
+            pass.set_bind_group(0, &scene.frame_bind_group, &[]);
+            pass.set_vertex_buffer(0, terrain.vertex.slice(..));
+            pass.set_index_buffer(terrain.index.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..count, 0, 0..1);
+        }
         gtao.encode(&mut encoder, &ao, false);
         self.queue.submit(Some(encoder.finish()));
         let invalid = validation.pop().await;
@@ -600,11 +619,8 @@ fn ao_frame_matches(produced: (u32, u32, u64), requested: (u32, u32, u64)) -> bo
     produced.0 != 0 && produced.1 != 0 && produced == requested
 }
 
-fn require_ao_geometry_support(has_terrain: bool) -> Result<(), String> {
-    if has_terrain {
-        return Err("offline AO terrain depth is not connected".into());
-    }
-    Ok(())
+fn terrain_index_count(count: usize) -> Result<u32, String> {
+    u32::try_from(count).map_err(|_| "terrain index count exceeds draw limit".into())
 }
 
 fn validate_ao_projection(projection: glam::Mat4, quality: u8) -> Result<(), String> {
@@ -652,12 +668,11 @@ mod offline_ao_tests {
     }
 
     #[test]
-    fn plaza_only_ao_rejects_an_uploaded_terrain() {
-        assert!(require_ao_geometry_support(false).is_ok());
-        assert_eq!(
-            require_ao_geometry_support(true).unwrap_err(),
-            "offline AO terrain depth is not connected"
-        );
+    fn terrain_draw_count_is_not_truncated() {
+        assert_eq!(terrain_index_count(6).unwrap(), 6);
+        if let Some(over) = (u32::MAX as usize).checked_add(1) {
+            assert!(terrain_index_count(over).is_err());
+        }
     }
 }
 
