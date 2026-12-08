@@ -11,12 +11,17 @@ Closing or cancelling an active check wakes queued checks and fails closed.
 A successful
 check is only a point-in-time observation: close or revocation can race it,
 so it is not transport authorization. There is no connected browser service.
+The human reports that the checksum-verified standalone bundle for `702fa4241`,
+using the workspace lockfile, passed 34 tests on Debian 13 as non-root.
+Independent re-review accepted it as a disconnected component. Production egress
+and in-flight, action-boundary revocation remain unimplemented.
 
 For `5f59d6911`, the human reports 36 standalone source tests passed on Linux
 as non-root, resolving transitive dependencies without the workspace lockfile.
 Independent review found no blocker for disconnected groundwork, not production
-readiness. Attempt exclusive borrowing conflicts with heartbeat handling; a real
-control path and its authorization and revocation integration remain absent.
+readiness. At that commit, attempt exclusive borrowing conflicted with heartbeat
+handling; the subsequent groundwork above allows concurrent liveness checks. A
+real control path and its authorization and revocation integration remain absent.
 
 The private account broker transfers a redeemed binding and its admission slot
 into one connection-owned `login_attempt::BoundSession`. The broker heartbeat
@@ -31,7 +36,7 @@ production egress: authenticated UI and transport integration, request-lifetime
 revocation binding and egress policy remain missing.
 
 The disconnected broker's `login_attempt` owns a redeemed database binding and
-its bounded session slot. Its exclusively borrowed attempts have unique
+its bounded session slot. Its attempts have unique
 random session and attempt correlations, deadlines and exact canonical destinations.
 HTTP consent belongs to one warned attempt and is discarded on use or drop;
 the warning and confirmation transitions are terminal on failure or cancellation,

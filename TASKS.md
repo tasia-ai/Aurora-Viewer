@@ -2,9 +2,14 @@
 - 🔧 Broker session login groundwork (`5f59d6911`): the human reports 36
   standalone source tests passed on Linux as non-root, with transitive
   dependencies resolved without the workspace lockfile. Independent review
-  found no blocker for disconnected groundwork; attempt exclusive borrowing
-  conflicts with heartbeat handling, and no real control path exists. This is
-  not production-ready or a validated locked-workspace build.
+  found no blocker for disconnected groundwork. At that commit, attempt
+  exclusive borrowing conflicted with heartbeat handling; subsequent work allows
+  concurrent liveness checks. No real control path exists.
+- 🔧 Broker concurrent liveness groundwork (`702fa4241`): the human reports 34
+  tests passed on Debian 13 as non-root using a checksum-verified standalone
+  bundle and the workspace lockfile. Independent re-review accepted the
+  disconnected component. Production egress and in-flight action-boundary
+  revocation remain pending; this is not a full workspace build.
 - 🔧 Private browser broker login groundwork: the connection's redeemed account binding and admission slot move into one private handle used for heartbeat liveness and borrowed login attempts. No browser control channel, UI or grid egress is implemented; Linux validation remains pending.
 - 🔧 Browser broker login authorization: a redeemed account binding owns its
   session slot and transient, bounded, one-shot attempts with random session
