@@ -698,6 +698,7 @@ dependencies = [
 name = "aurora-net"
 version = "0.1.0"
 dependencies = [
+ "aurora-account-authority",
  "aurora-assets",
  "aurora-i18n",
  "aurora-llsd",
@@ -714,6 +715,7 @@ dependencies = [
  "quinn",
  "rcgen",
  "reqwest",
+ "rusqlite",
  "rustls",
  "rustls-webpki",
  "serde",

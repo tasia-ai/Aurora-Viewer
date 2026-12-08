@@ -1,8 +1,8 @@
-//! Disconnected broker session loop: no listener, database or production authority.
+//! Disconnected broker session loop: no listener or public service.
 //!
 //! A checked connection-time UID is not an executable or current-writer
 //! identity. The caller must enforce a dedicated UID, socket permissions and
-//! connection limits; no real backend is provided here.
+//! connection limits. A database worker is available separately.
 
 use super::{broker_protocol, broker_transport::Peer};
 use std::{future::Future, io, time::Duration};
@@ -19,8 +19,8 @@ const MAX_HEARTBEATS: usize = 16;
 /// authority must not detach side effects: it must either confirm cancellation
 /// and rollback, or make its only late commit consume the ticket without
 /// creating a grant, connection, or other authority. A late success is always
-/// discarded. This interface cannot enforce that contract and has no real
-/// implementation; it must not be used for deployment until independently
+/// discarded. This interface cannot enforce that contract; it must not be used
+/// for deployment until independently
 /// verified with commit/timeout race tests.
 pub trait Authority: Send {
     type Session: Send + Sync;
@@ -66,7 +66,18 @@ async fn run_inner<A: Authority>(peer: Peer, authority: &mut A) -> io::Result<()
     }
     let mut peer = peer.send(&[1]).await?;
     for _ in 0..MAX_HEARTBEATS {
-        let (next, frame) = peer.receive().await?;
+        let receiving = peer.receive();
+        tokio::pin!(receiving);
+        let (next, frame) = loop {
+            tokio::select! {
+                frame = &mut receiving => break frame?,
+                () = tokio::time::sleep(Duration::from_secs(1)) => {
+                    if !timeout(AUTHORITY_TIMEOUT, authority.live(&session)).await.unwrap_or(false) {
+                        return Err(rejected());
+                    }
+                }
+            }
+        };
         if !broker_protocol::heartbeat(&frame) || !timeout(AUTHORITY_TIMEOUT, authority.live(&session)).await.unwrap_or(false) {
             return Err(rejected());
         }
@@ -149,6 +160,82 @@ mod tests {
     async fn request(client: &mut UnixStream, data: &[u8]) {
         client.write_all(&(data.len() as u16).to_be_bytes()).await.expect("length");
         client.write_all(data).await.expect("synthetic message");
+    }
+
+    #[tokio::test]
+    async fn sqlite_session_admits_then_closes_after_revocation_without_heartbeat() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let authority = worker.session().expect("slot");
+        let (peer, mut client) = pair();
+        let client_work = async {
+            let mut frame = vec![1];
+            frame.extend_from_slice(&[b'a'; 43]);
+            request(&mut client, &frame).await;
+            let mut reply = [0; 3];
+            client.read_exact(&mut reply).await.expect("admission");
+            assert_eq!(reply, [0, 1, 1]);
+            db.execute("DELETE FROM sessions", []).expect("revoke");
+            let mut byte = [0];
+            assert_eq!(
+                timeout(Duration::from_secs(3), client.read(&mut byte))
+                    .await
+                    .expect("close deadline")
+                    .expect("closed"),
+                0
+            );
+        };
+        let (result, ()) = tokio::join!(run(peer, authority), client_work);
+        assert!(result.is_err());
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn sqlite_session_deadline_closes_and_late_work_cannot_admit() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let release = super::super::broker_database::tests::stall(&worker);
+        let authority = worker.session().expect("slot");
+        let (peer, mut client) = pair();
+        let client_work = async {
+            let mut frame = vec![1];
+            frame.extend_from_slice(&[b'a'; 43]);
+            request(&mut client, &frame).await;
+            let mut byte = [0];
+            assert_eq!(
+                timeout(Duration::from_secs(3), client.read(&mut byte))
+                    .await
+                    .expect("deadline")
+                    .expect("closed"),
+                0
+            );
+        };
+        let (result, ()) = tokio::join!(run(peer, authority), client_work);
+        assert!(result.is_err());
+        release.send(()).expect("release");
+        let mut retry = worker.session().expect("retry slot");
+        assert!(
+            timeout(Duration::from_secs(3), retry.redeem(&[b'a'; 43]))
+                .await
+                .expect("retry deadline")
+                .is_some()
+        );
+        drop(retry);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn sqlite_session_slots_bound_concurrent_connections() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let sessions: Vec<_> = (0..32).map(|_| worker.session().expect("slot")).collect();
+        assert!(worker.session().is_none());
+        drop(sessions);
+        assert!(worker.session().is_some());
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

@@ -15,6 +15,9 @@ pub mod broker_transport;
 #[cfg(target_os = "linux")]
 pub mod broker_session;
 
+#[cfg(any(target_os = "linux", test))]
+pub mod broker_database;
+
 // This direct-child-only prototype is unavailable in non-test builds. A
 // process group alone cannot contain descendants that create a new session.
 #[cfg(all(target_os = "linux", test))]

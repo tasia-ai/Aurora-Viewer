@@ -33,7 +33,12 @@ tokio = { version = "1.53.2", features = ["full"] }
 uuid = { version = "1.27.0", features = ["v4", "serde"] }
 webpki-root-certs = "1.0.12"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+aurora-account-authority = { version = "0.1.0", path = "../aurora-account-authority" }
+
 [dev-dependencies]
+aurora-account-authority = { version = "0.1.0", path = "../aurora-account-authority" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 rcgen = "0.14.10"
 # the bundle test (sim_tls.rs): the DER validity and the fingerprint of the
 # certificates shipped in lindenlab.pem

@@ -33,8 +33,8 @@ session expiry and idle timeout without refreshing it. It returns a
 point-in-time result only, is not an IPC endpoint, and the binding must remain
 inside the account-side trust boundary.
 The disconnected `aurora-account-authority` crate provides synchronous SQLite
-redemption and opaque binding revalidation. It is not connected to the async
-broker; safe cancellation, runtime isolation and Linux validation remain open.
+redemption and opaque binding revalidation. A worker adapter connects it to
+the session loop; safe cancellation and runtime isolation remain open.
 It rejects connections in a transaction, replaces their busy handler with a
 bounded timeout and discards results past its deadline. This does not interrupt
 arbitrary SQLite work or make cancellation safe.
@@ -45,11 +45,17 @@ connections.
 The disconnected Linux broker session loop admits only through an injected
 authority, revalidates before admission and each heartbeat, and closes on
 silence, errors, revocation or its finite lifetime and heartbeat count. It
-has a deny-all authority but no database adapter or listener; the real bridge
-must close its own active connection on broker loss and enforce socket and
-concurrency policy. Authority implementations must not block the runtime or
+has a deny-all authority and a bounded database-worker adapter but no listener;
+the real bridge must close its own active connection on broker loss and enforce
+socket and concurrency policy. Authority implementations must not block the runtime or
 detach side effects. Cancellation cannot guarantee a database rollback; a late
 commit may only consume the ticket and must not create an authorization.
+The adapter caps pending work and session handles and revalidates idle sessions.
+It must run in the account security boundary, never in the bridge process. A
+stalled SQLite call can strand its one thread; do not restart it in a loop.
+The standalone Linux integration suite passed with synthetic data; independent
+review and deployment validation remain pending. There is no hard cancellation
+or listener.
 The direct-child worker supervisor prototype is compiled for tests only and is
 disabled in normal builds: descendants can escape, and failed cleanup can hang.
 Containment, bounded failure reporting, cancellation-safe transaction handling
@@ -59,9 +65,8 @@ building block: it checks an already accepted Unix stream against one dedicated
 non-root UID using the kernel's connection-time peer identity and bounds each
 frame and its deadline. This does not authenticate an executable or a current
 writer after descriptor passing; no unrelated process may share that UID.
-It neither creates a listener nor establishes socket-directory permissions,
-limits concurrent connections, redeems tickets or revalidates sessions. Those
-are mandatory responsibilities of a future broker; this is not deployable.
+It neither creates a listener nor establishes socket-directory permissions.
+Those are mandatory responsibilities of a future broker; this is not deployable.
 
 The explicitly opted-in browser limited terrain preview supplies its selected
 sky separately from the full demo lighting readiness check. It cannot enable

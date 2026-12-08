@@ -1,4 +1,9 @@
 # Aurora Viewer — task tracking
+- 🔧 Broker SQLite worker integration: bounded queue and session slots,
+  periodic revalidation and fail-closed deadline handling. The standalone
+  Debian 13 suite passed 27 tests, with 5 disabled-supervisor tests ignored;
+  Windows worker tests passed. Independent review, deployment, socket policy
+  and cancellation of a stuck SQLite call remain open.
 - 🔧 Disconnected Rust SQLite ticket authority: immediate transactional
   redemption and opaque binding revalidation. Broker integration, cancellation
   races, Linux validation and independent security review remain open.
