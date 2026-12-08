@@ -6,6 +6,11 @@ redeems one synthetic ticket and monitors synthetic revocation in its listener.
 Each WebSocket is owned by a bounded, timed child task; shutdown aborts and
 joins the children. It neither contacts a broker nor forwards grid traffic.
 Production browser admission remains disabled.
+The fixture accepts only `https://viewer.example` as its configured Origin;
+there is no insecure or localhost-origin exception. Origin is not authentication.
+Revocation is asynchronously observed: an admission reply already in flight
+may arrive after the flag changes, and an idle connection closes on the next
+listener check. The fixture accepts no subsequent application payloads.
 
 The test-only `outbound_policy` prototype is disconnected from the broker and
 production builds. It tests destination filtering, pinned outbound HTTP, TLS and
