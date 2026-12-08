@@ -41,15 +41,13 @@ authority, revalidates before admission and each heartbeat, and closes on
 silence, errors, revocation or its finite lifetime and heartbeat count. It
 has a deny-all authority but no database adapter or listener; the real bridge
 must close its own active connection on broker loss and enforce socket and
-concurrency policy. Authority implementations must not block the runtime.
-The disconnected Linux worker supervisor holds each child until wait/reap,
-limits worker count and lifetime, and requests termination when a session drops
-its pipe guard or the supervisor shuts down. Its executable and script paths
-must come from trusted configuration; the owning broker must await shutdown
-before stopping the runtime. Forced process/runtime termination and unrecoverable
-OS wait failures are not covered by this graceful lifecycle.
-The cap is per supervisor instance, so an eventual broker must own exactly one
-supervisor and separately cap accepted connections.
+concurrency policy. Authority implementations must not block the runtime or
+detach side effects. Cancellation cannot guarantee a database rollback; a late
+commit may only consume the ticket and must not create an authorization.
+The direct-child worker supervisor prototype is compiled for tests only and is
+disabled in normal builds: descendants can escape, and failed cleanup can hang.
+Containment, bounded failure reporting, cancellation-safe transaction handling
+and Linux validation are prerequisites for any replacement.
 The Linux-only `browser_bridge::broker_transport` is a disconnected stream
 building block: it checks an already accepted Unix stream against one dedicated
 non-root UID using the kernel's connection-time peer identity and bounds each

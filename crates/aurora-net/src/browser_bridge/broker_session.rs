@@ -15,6 +15,13 @@ const MAX_HEARTBEATS: usize = 16;
 /// Implementations must atomically redeem once, avoid blocking the runtime,
 /// and fail closed on all errors.
 /// A session handle stays inside this connection and is never sent or logged.
+/// Dropping a timed-out future does not roll back external work. A production
+/// authority must not detach side effects: it must either confirm cancellation
+/// and rollback, or make its only late commit consume the ticket without
+/// creating a grant, connection, or other authority. A late success is always
+/// discarded. This interface cannot enforce that contract and has no real
+/// implementation; it must not be used for deployment until independently
+/// verified with commit/timeout race tests.
 pub trait Authority: Send {
     type Session: Send + Sync;
 
@@ -91,6 +98,27 @@ mod tests {
         type Session = ();
 
         async fn redeem(&mut self, _: &[u8]) -> Option<()> {
+            std::future::pending().await
+        }
+
+        async fn live(&mut self, _: &()) -> bool {
+            false
+        }
+    }
+
+    // Deliberately violates the production contract to prove that a late side
+    // effect can still happen after the transport has rejected the request.
+    struct LateCommit(Option<tokio::sync::oneshot::Sender<()>>);
+    impl Authority for LateCommit {
+        type Session = ();
+
+        async fn redeem(&mut self, _: &[u8]) -> Option<()> {
+            if let Some(done) = self.0.take() {
+                tokio::spawn(async move {
+                    tokio::time::sleep(AUTHORITY_TIMEOUT + Duration::from_millis(100)).await;
+                    let _ = done.send(());
+                });
+            }
             std::future::pending().await
         }
 
@@ -184,5 +212,26 @@ mod tests {
         };
         let (server, ()) = tokio::join!(run(peer, Stalled), client_work);
         assert!(server.is_err());
+    }
+
+    #[tokio::test]
+    async fn timeout_rejects_even_when_detached_side_effect_finishes_later() {
+        let (peer, mut client) = pair();
+        let (done, committed) = tokio::sync::oneshot::channel();
+        let client_work = async {
+            let mut frame = vec![1];
+            frame.extend_from_slice(&[b'x'; 43]);
+            request(&mut client, &frame).await;
+            let mut byte = [0];
+            assert_eq!(client.read(&mut byte).await.expect("closed without admission"), 0);
+        };
+        let (server, ()) = tokio::join!(run(peer, LateCommit(Some(done))), client_work);
+        assert!(server.is_err());
+        assert!(
+            timeout(Duration::from_secs(3), committed)
+                .await
+                .expect("late side effect observed")
+                .is_ok()
+        );
     }
 }

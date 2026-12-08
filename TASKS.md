@@ -12,11 +12,12 @@
   helper for an already redeemed binding; PHP tests are added but not run here.
   No IPC adapter, broker-owned binding lifecycle, or bridge disconnect path
   exists yet, and a database check is not an authorization lease.
-  A disconnected Linux worker supervisor now retains child ownership across
-  pipe-guard cancellation, caps workers and lifetime, and awaits reaping on
-  orderly shutdown. It clears the child environment and sends no data via
-  arguments or logs. Linux synthetic worker tests are added but not run here;
-  no production worker, socket listener or deployment is configured.
+  The direct-child Linux worker supervisor prototype is disabled in normal
+  builds: descendants can escape and a failed kill can leave cleanup waiting.
+  Process containment and bounded failure signaling remain open. Dropping a
+  timed-out authority future cannot undo a late database commit; a late commit
+  may consume a ticket but must never grant authorization. A synthetic Linux
+  timeout/late-side-effect test is added but not run here.
   The attempted Windows workspace test ran out of disk while compiling the
   viewer; this task's incremental build cache was removed to recover space.
   A Linux-only stream foundation now checks a configured non-root peer UID and

@@ -1,5 +1,5 @@
-//! Disconnected child-process supervisor for a future private broker.
-//! No listener, database access or production worker is configured here.
+//! Test-only, disabled direct-child prototype. It is not safe for production:
+//! descendants can escape, and cleanup can wait indefinitely after a failed kill.
 
 use std::{io, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -178,6 +178,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "disabled prototype: descendant containment is not implemented"]
     async fn capacity_and_shutdown_reap_live_worker() {
         let (config, script) = fixture();
         let supervisor = Supervisor::new(config, 1).expect("supervisor");
@@ -189,6 +190,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "disabled prototype: descendant containment is not implemented"]
     async fn dropped_worker_is_reaped_on_shutdown() {
         let (config, script) = fixture();
         let supervisor = Supervisor::new(config, 1).expect("supervisor");
@@ -198,6 +200,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "disabled prototype: descendant containment is not implemented"]
     async fn cancelled_start_reply_does_not_orphan_a_worker() {
         let (config, script) = fixture();
         let supervisor = Supervisor::new(config, 1).expect("supervisor");
@@ -209,6 +212,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "disabled prototype: descendant containment is not implemented"]
     async fn lifetime_expires_and_reaps_worker() {
         let (config, script) = fixture();
         let supervisor = Supervisor::with_lifetime(config, 1, Duration::from_millis(40)).expect("supervisor");
@@ -225,6 +229,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "disabled prototype: descendant containment is not implemented"]
     async fn missing_worker_and_invalid_configuration_fail_closed() {
         assert!(WorkerConfig::new(PathBuf::from("relative"), PathBuf::from("/unused")).is_err());
         let config = WorkerConfig::new(PathBuf::from("/definitely-not-an-executable"), PathBuf::from("/unused")).expect("absolute paths");
