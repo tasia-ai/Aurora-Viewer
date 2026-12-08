@@ -1,7 +1,7 @@
 //! Tiny XML-RPC codec mapping values to/from LLSD (used by login).
 
-use aurora_llsd::xml::{self, Element};
-use aurora_llsd::{Llsd, Map};
+use crate::xml::{self, Element};
+use crate::{Llsd, Map};
 use base64::Engine as _;
 
 fn write_value(v: &Llsd, out: &mut String) {
@@ -148,7 +148,7 @@ pub fn parse_response(body: &[u8]) -> Result<Llsd, XmlRpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aurora_llsd::llsd_map;
+    use crate::llsd_map;
 
     #[test]
     fn roundtrip() {

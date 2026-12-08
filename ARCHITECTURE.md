@@ -6,6 +6,10 @@ and response inspection are exercised offline; this is not a network gateway.
 The browser grid selection scaffold collects no grid password and cannot log in.
 The account security commit is integrated alongside the scaffold, but security
 review and deployment validation remain incomplete.
+`aurora-llsd::xmlrpc` owns the shared native XML-RPC codec; `aurora-net`
+re-exports it under its original path and the browser can compile the same
+codec. Login response interpretation and the timed fixture connector still
+belong to `aurora-net` and are not yet exposed in the browser.
 
 The explicitly opted-in browser limited terrain preview supplies its selected
 sky separately from the full demo lighting readiness check. It cannot enable

@@ -167,6 +167,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn browser_uses_shared_native_xmlrpc_response_codec() {
+        let response = b"<methodResponse><params><param><value><struct>\
+            <member><name>login</name><value><string>false</string></value></member>\
+            </struct></value></param></params></methodResponse>";
+        let parsed = aurora_llsd::xmlrpc::parse_response(response).expect("synthetic response");
+        assert_eq!(parsed["login"].as_str(), "false");
+        assert!(aurora_llsd::xmlrpc::parse_response(b"not xml").is_err());
+    }
+
+    #[test]
     fn browser_entry_uses_the_viewer_calculator() {
         browser_input_clear();
         for byte in b"2*3+1" {

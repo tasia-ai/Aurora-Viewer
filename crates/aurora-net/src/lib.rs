@@ -70,7 +70,7 @@ pub mod url_floater;
 pub mod user_info;
 pub mod viewer_stats;
 pub mod voice_moderation;
-pub mod xmlrpc;
+pub use aurora_llsd::xmlrpc;
 
 pub use fetch::{FetchRequest, FetchResult, Fetcher, Lane};
 pub use login::{LoginRequest, LoginResponse, StartLocation};

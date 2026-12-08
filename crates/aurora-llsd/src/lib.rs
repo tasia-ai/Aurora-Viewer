@@ -7,6 +7,7 @@ pub mod binary;
 pub mod notation;
 pub mod xml;
 mod xml_llsd;
+pub mod xmlrpc;
 
 use std::collections::BTreeMap;
 use uuid::Uuid;
