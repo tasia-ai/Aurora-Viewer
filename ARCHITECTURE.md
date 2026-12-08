@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The Linux-only `browser_bridge::broker_client` owns a private broker control
+connection, verifies its dedicated non-root peer UID and bounds framed I/O.
+Its consuming operations close authority on cancellation or error, retain one
+connection-local attempt and service heartbeats during pending control. Idle
+callers must heartbeat at least once per second. Confirmation is an untrusted
+assertion until authenticated UI exists; this client provides no grid relay.
+
 The disconnected private broker accepts a bounded, connection-local control
 protocol for one HTTP login warning at a time: create, cancel and confirm use
 a random attempt identifier, and confirmation repeats the exact canonical
