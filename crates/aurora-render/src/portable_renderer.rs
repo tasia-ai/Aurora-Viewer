@@ -509,6 +509,19 @@ impl<'window> PortableRenderer<'window> {
         let _draws = prepared.map_err(|error| format!("portable scene preparation failed: {error:?}"))?;
         Err("portable scene not ready: frame globals, terrain, sky, water and submission are not connected".into())
     }
+    /// Compute the native cascade transforms for an offline shadow producer.
+    /// This does not create or enable the still-missing shadow resources.
+    pub fn offline_shadow_transforms(
+        &self,
+        lighting: &crate::portable_demo_lighting::DemoLighting,
+        camera: crate::shadow_transforms::ShadowCamera,
+    ) -> Result<([glam::Mat4; 3], [f32; 3]), &'static str> {
+        if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {
+            return Err("shadow transforms require the offline renderer");
+        }
+        Ok(lighting.shadow_transforms(camera))
+    }
+
     /// Retain the supplied environment without enabling the incomplete terrain pass.
     pub fn set_demo_lighting(&mut self, lighting: crate::portable_demo_lighting::DemoLighting) -> Result<(), &'static str> {
         if !matches!(&self.scene, SceneKind::OfflineOpaque(_)) {

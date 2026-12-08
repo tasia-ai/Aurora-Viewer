@@ -57,6 +57,12 @@ pub struct DemoLighting {
 }
 
 impl DemoLighting {
+    /// Fit the native shadow cascades for the offline camera. This does not
+    /// create a shadow map or make incomplete effect resources available.
+    pub fn shadow_transforms(&self, camera: crate::shadow_transforms::ShadowCamera) -> ([glam::Mat4; 3], [f32; 3]) {
+        crate::shadow_transforms::cascade_matrices(camera)
+    }
+
     /// The desktop renderer's default sky, without inventing effect settings.
     pub fn desktop_default() -> Self {
         Self { sky: SkyParams::default(), effects: EffectState::default() }

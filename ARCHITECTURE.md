@@ -1,5 +1,9 @@
 # Aurora Viewer architecture
 
+`aurora-render::shadow_transforms` shares the native directional cascade fitting
+and texel snapping with the offline lighting handoff. Transform availability
+does not imply that the browser has a shadow-map producer or spatial lighting.
+
 The browser offline plaza can explicitly produce a same-device, full-size
 GTAO texture through the native GTAO pipelines and quality settings, using
 its own reverse-depth draw. The result is scoped to plaza geometry and an

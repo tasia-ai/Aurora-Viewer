@@ -95,6 +95,7 @@ mod rt_shadows;
 pub mod second_view;
 mod selection;
 pub mod shadow_cull;
+pub mod shadow_transforms;
 mod shadow_merge;
 mod shutter;
 mod soft_shadows;

@@ -4790,14 +4790,8 @@ impl Impostors {
     }
 }
 
-/// Orthographic projection with reverse Z (1 at `near`, 0 at `far`), framing
-/// a square of half size `half` (impostor pictures).
-/// World point the shadow texel grid of a cascade is anchored on: its
-/// center rounded down to a lattice of the cascade radius (see
-/// `cascade_matrices`).
-fn shadow_anchor(center: Vec3, radius: f32) -> Vec3 {
-    (center / radius).floor() * radius
-}
+#[cfg(test)]
+use crate::shadow_transforms::shadow_anchor;
 
 /// The projection of the whole image a frame draws with `proj`: the
 /// photo's when the frame draws one of its tiles (`FrameParams::photo_tile`),
@@ -9342,54 +9336,18 @@ impl Backend {
     // ---------------------------------------------------------------- frame
 
     fn cascade_matrices(&self, f: &FrameParams) -> ([Mat4; CASCADES], [f32; CASCADES]) {
-        let far = f.far.min(f.shadow_distance).max(16.0);
-        let splits = [far * 0.08, far * 0.3, far];
-        // the whole photo's proportions when a frame draws one of its tiles
-        // (the render size is the tile's): cascades fitted to a tile, centred
-        // on the view axis and as narrow as the tile, left the receivers of
-        // the tiles off that axis outside them
-        let aspect = (self.config.width as f32 * f.photo_tile.x_axis.x) / (self.config.height.max(1) as f32 * f.photo_tile.y_axis.y);
-        let inv_view = f.view.inverse();
-        let light_dir = -f.sun_dir.normalize_or(Vec3::Z);
-        let mut out = [Mat4::IDENTITY; CASCADES];
-        let mut near = f.near;
-        for (i, &split) in splits.iter().enumerate() {
-            // frustum slice corners in view space
-            let th = (f.fov_y * 0.5).tan();
-            let mut corners = Vec::with_capacity(8);
-            for &d in &[near, split] {
-                let h = d * th;
-                let w = h * aspect;
-                for &(sx, sy) in &[(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    corners.push(inv_view.transform_point3(Vec3::new(sx * w, sy * h, -d)));
-                }
-            }
-            let center = corners.iter().fold(Vec3::ZERO, |a, c| a + *c) / 8.0;
-            let radius = corners.iter().map(|c| c.distance(center)).fold(0.0f32, f32::max).max(1.0);
-            let radius = (radius * 16.0).ceil() / 16.0;
-            let up = if light_dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
-            let eye = center - light_dir * (radius + crate::shadow_cull::CASCADE_DEPTH_PAD);
-            let mut view = glam::camera::rh::view::look_at_mat4(eye, center, up);
-            // snap to texel grid to avoid shimmering when the camera moves.
-            // The grid is anchored on a world point near the cascade (its
-            // center rounded to a lattice of the cascade's radius), not on
-            // the region origin: the grid turns with the sun around its
-            // anchor, and from ~200 m away it swept the shadows by up to
-            // ~12 texels a second near the camera (visible jumps as the EEP
-            // sun moves); from the cell it is 20-80 times slower, a slow
-            // glide like Firestorm (which does not snap). The anchor only
-            // changes when the camera crosses a cell.
-            let texel = 2.0 * radius / self.shadow_size as f32;
-            let anchor = shadow_anchor(center, radius);
-            let origin = view.transform_point3(anchor);
-            let snapped = Vec3::new((origin.x / texel).round() * texel, (origin.y / texel).round() * texel, origin.z);
-            view = Mat4::from_translation(snapped - origin) * view;
-            let depth = radius * 2.0 + 2.0 * crate::shadow_cull::CASCADE_DEPTH_PAD;
-            let proj = glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.1, depth);
-            out[i] = proj * view;
-            near = split;
-        }
-        (out, splits)
+        crate::shadow_transforms::cascade_matrices(crate::shadow_transforms::ShadowCamera {
+            view: f.view,
+            near: f.near,
+            far: f.far,
+            shadow_distance: f.shadow_distance,
+            fov_y: f.fov_y,
+            photo_tile: f.photo_tile,
+            width: self.config.width,
+            height: self.config.height,
+            sun_dir: f.sun_dir,
+            shadow_size: self.shadow_size,
+        })
     }
 
     /// Fill the uniform block for a camera (main view or a reflection).
