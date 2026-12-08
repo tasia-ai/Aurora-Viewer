@@ -80,6 +80,10 @@ putenv('TASIA_ACCOUNT_DATA_DIR=' . $dir);
 require dirname(__DIR__) . '/private/account/auth.php';
 
 try {
+    same(false, tasia_account_registration_enabled([]), 'registration defaults to disabled');
+    same(false, tasia_account_registration_enabled(['allow_registration' => false]), 'registration can be disabled explicitly');
+    same(false, tasia_account_registration_enabled(['allow_registration' => 'true']), 'only a boolean true enables registration');
+    same(true, tasia_account_registration_enabled(['allow_registration' => true]), 'registration can be explicitly enabled');
     /* Names ------------------------------------------------------------------ */
     same('alice', tasia_account_normalize_username('  Alice '), 'a name is trimmed and lowercased');
     same('a.b_c-1', tasia_account_normalize_username('a.b_c-1'), 'dots, dashes and underscores are allowed');
@@ -94,12 +98,15 @@ try {
     same('longenough', tasia_account_validate_password('longenough'), 'a password of eight characters is accepted');
     fails(fn () => tasia_account_validate_password('short'), 'password_invalid', 'a short password is refused');
     fails(fn () => tasia_account_validate_password(str_repeat('x', 257)), 'password_invalid', 'a very long password is refused');
+    same(str_repeat('x', 72), tasia_account_validate_password(str_repeat('x', 72)), '72 bytes are accepted');
+    fails(fn () => tasia_account_validate_password(str_repeat('x', 73)), 'password_invalid', '73 bytes are refused');
+    fails(fn () => tasia_account_validate_password(str_repeat('é', 37)), 'password_invalid', 'the password limit counts UTF-8 bytes');
     fails(fn () => tasia_account_validate_password("abc\0def"), 'password_invalid', 'a NUL byte is refused');
     fails(fn () => tasia_account_validate_password(null), 'password_invalid', 'a non-string password is refused');
 
     /* Display names ---------------------------------------------------------- */
     same('Alice', tasia_account_normalize_display('  Alice  ', 'fallback'), 'a display name is trimmed');
-    same("Alice Bob", tasia_account_normalize_display("Alice\n\tBob", 'fallback'), 'control characters are removed');
+    same("AliceBob", tasia_account_normalize_display("Alice\n\tBob", 'fallback'), 'control characters are removed');
     same('fallback', tasia_account_normalize_display('   ', 'fallback'), 'a blank display name falls back');
     same('fallback', tasia_account_normalize_display([], 'fallback'), 'a non-string display name falls back');
     $long = str_repeat('é', 80);
@@ -132,10 +139,13 @@ try {
     );
 
     /* Return URL after sign-in ---------------------------------------------- */
-    same('https://viewer.example/', tasia_account_url_origin('https://viewer.example/play?x=1'), 'a return origin is extracted');
+    same('https://viewer.example', tasia_account_url_origin('https://viewer.example/play?x=1'), 'a return origin is extracted');
     same('http://localhost:8080', tasia_account_url_origin('http://localhost:8080/'), 'an origin keeps its port');
     same('', tasia_account_url_origin('javascript:alert(1)'), 'a non-HTTP origin is rejected');
     same('', tasia_account_url_origin('/relative/path'), 'a relative return is rejected');
+    same('', tasia_account_url_origin('https://api.example\\@evil.example/'), 'backslash authority ambiguity is rejected');
+    same('', tasia_account_url_origin('https://user@api.example/'), 'userinfo is rejected even on an allowed host');
+    same('', tasia_account_url_origin("https://api.example/\tpath"), 'browser-stripped controls are rejected');
 
     $_SERVER['HTTP_HOST'] = 'api.example';
     $_SERVER['HTTPS'] = 'on';
@@ -145,10 +155,29 @@ try {
     same('', tasia_account_return_url(), 'a foreign return is dropped (no viewer URL configured)');
     $_GET['return'] = 'javascript:alert(1)';
     same('', tasia_account_return_url(), 'a script return is dropped');
+    $_GET['return'] = 'https://api.example\\@evil.example/';
+    same('', tasia_account_return_url(), 'a backslash return is dropped');
+    $_GET['return'] = 'https://user@api.example/';
+    same('', tasia_account_return_url(), 'a return with userinfo is dropped');
     unset($_GET['return']);
 
     /* Accounts --------------------------------------------------------------- */
     $db = tasia_account_db();
+    $dummy = tasia_account_dummy_hash();
+    $dummyInfo = password_get_info($dummy);
+    same('bcrypt', $dummyInfo['algoName'], 'the dummy hash uses bcrypt');
+    same(10, $dummyInfo['options']['cost'] ?? null, 'the dummy hash uses the default bcrypt cost');
+    $dummyProbe = crypt('dummy probe', $dummy);
+    ok(strlen($dummy) === 60 && strlen($dummyProbe) === 60
+        && str_starts_with($dummyProbe, '$2y$10$')
+        && $dummyProbe !== crypt('another probe', $dummy), 'the dummy hash invokes bcrypt');
+    ok(password_verify('dummy probe', $dummyProbe), 'the bcrypt probe verifies successfully');
+    $db->exec("CREATE TRIGGER test_session_failure BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+    fails(fn () => tasia_account_register($db, 'rollback', 'long password'), 'account_storage_unavailable', 'session failure aborts registration');
+    same(null, tasia_account_find_user($db, 'rollback'), 'a failed initial session leaves no account');
+    $db->exec('DROP TRIGGER test_session_failure');
+    $registered = tasia_account_register($db, 'registered', 'long password');
+    ok(tasia_account_session($db, $registered['token']) !== null, 'registration commits a live initial session');
     $user = tasia_account_create_user($db, 'Alice', 'correct horse battery', 'Alice A.');
     same('alice', $user['username'], 'the account name is normalized');
     same('Alice A.', $user['display_name'], 'the display name is kept');
@@ -168,13 +197,20 @@ try {
     fails(fn () => tasia_account_authenticate($db, 'unknown', 'correct horse battery', '10.0.0.1'), 'invalid_credentials', 'an unknown name answers like a wrong password');
 
     for ($i = 0; $i < 10; $i++) {
-        try {
-            tasia_account_authenticate($db, 'ratelimit', 'wrong password', '10.0.0.2');
-        } catch (RuntimeException $e) {
-            same('invalid_credentials', $e->getMessage(), 'the first failures are plain credential errors');
-        }
+        fails(
+            fn () => tasia_account_authenticate($db, 'ratelimit', 'wrong password', '10.0.0.2'),
+            'invalid_credentials',
+            'the first failures are plain credential errors'
+        );
     }
     fails(fn () => tasia_account_authenticate($db, 'ratelimit', 'wrong password', '10.0.0.2'), 'rate_limited', 'the eleventh attempt is rate-limited');
+    fails(fn () => tasia_account_authenticate($db, 'ratelimit', 'wrong password', '10.0.0.9'), 'invalid_credentials', 'another address is not locked out by a targeted name');
+    fails(fn () => tasia_account_authenticate($db, 'anothername', 'wrong password', '10.0.0.2'), 'rate_limited', 'address limit applies across names');
+    $registrationKey = hash('sha256', 'register|test');
+    for ($i = 0; $i < TASIA_ACCOUNT_MAX_FAILURES; $i++) {
+        tasia_account_reserve_attempt($db, [$registrationKey]);
+    }
+    fails(fn () => tasia_account_reserve_attempt($db, [$registrationKey]), 'rate_limited', 'successful registrations consume the quota');
 
     /* Sessions --------------------------------------------------------------- */
     $session = tasia_account_issue_session($db, $user['id']);
@@ -195,6 +231,12 @@ try {
 
     tasia_account_destroy_session($db, $session['token']);
     same(null, tasia_account_session($db, $session['token']), 'a destroyed session is invalid');
+    fails(fn () => tasia_account_update_session_data($db, $live, ['profile' => ['revoked' => true]]), 'session_invalid', 'a revoked session cannot update data');
+    same([], json_decode(json_encode(tasia_account_data($db, $user['id'])['profile']), true), 'the revoked write changed nothing');
+    $writeSession = tasia_account_issue_session($db, $user['id']);
+    $writeLive = tasia_account_session($db, $writeSession['token']);
+    $written = tasia_account_update_session_data($db, $writeLive, ['profile' => ['active' => true]]);
+    same(['active' => true], json_decode(json_encode($written['profile']), true), 'a live session can update data');
 
     for ($i = 0; $i < 25; $i++) {
         tasia_account_issue_session($db, $user['id']);
@@ -205,7 +247,7 @@ try {
 
     /* Users data ------------------------------------------------------------- */
     $data = tasia_account_data($db, $user['id']);
-    same([], json_decode(json_encode($data['profile']), true), 'a new profile is empty');
+    same(['active' => true], json_decode(json_encode($data['profile']), true), 'the live profile update persists');
     same([], json_decode(json_encode($data['settings']), true), 'new settings are empty');
     same([], $data['grids'], 'a new account has no saved grid');
 
@@ -228,20 +270,50 @@ try {
     fails(fn () => tasia_account_update_data($db, $user, ['grids' => 'nope']), 'grids_invalid', 'an invalid grid list is refused');
 
     /* Password change -------------------------------------------------------- */
+    tasia_account_destroy_sessions($db, $user['id']);
+    $changeSession = tasia_account_issue_session($db, $user['id']);
+    $beforeChange = tasia_account_session($db, $changeSession['token']);
+    ok(is_array($beforeChange), 'the session is live before the password changes');
     fails(
-        fn () => tasia_account_change_password($db, $user['id'], 'wrong', 'a new passphrase'),
+        fn () => tasia_account_change_password($db, $beforeChange, 'wrong', 'a new passphrase'),
         'wrong_password',
         'the current password is required'
     );
-    tasia_account_change_password($db, $user['id'], 'correct horse battery', 'a new passphrase');
+    $oldHash = $authed['password_hash'];
+    $revokedToken = tasia_account_issue_session($db, $user['id']);
+    $revoked = tasia_account_session($db, $revokedToken['token']);
+    tasia_account_destroy_session($db, $revokedToken['token']);
+    fails(fn () => tasia_account_change_password($db, $revoked, 'correct horse battery', 'a new passphrase'), 'session_invalid', 'a revoked initiating session cannot change the password');
+    $db->exec("CREATE TRIGGER test_change_session_failure BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+    fails(fn () => tasia_account_change_password($db, $beforeChange, 'correct horse battery', 'a new passphrase'), 'account_storage_unavailable', 'replacement session failure aborts password change');
+    $db->exec('DROP TRIGGER test_change_session_failure');
+    same($oldHash, tasia_account_find_user($db, 'alice')['password_hash'], 'failed replacement leaves the old password hash intact');
+    ok(tasia_account_session($db, $changeSession['token']) !== null, 'failed replacement preserves the initiating session');
+    $freshSession = tasia_account_change_password($db, $beforeChange, 'correct horse battery', 'a new passphrase');
+    fails(fn () => tasia_account_update_session_data($db, $beforeChange, ['profile' => ['stale' => true]]), 'session_invalid', 'password change revokes a previously read session before a write');
+    fails(fn () => tasia_account_issue_session($db, $user['id'], $oldHash), 'invalid_credentials', 'stale authentication cannot issue a session');
+    ok(tasia_account_session($db, $freshSession['token']) !== null, 'password change commits a live replacement session');
     fails(fn () => tasia_account_authenticate($db, 'alice', 'correct horse battery', '10.0.0.3'), 'invalid_credentials', 'the old password stops working');
     $again = tasia_account_authenticate($db, 'alice', 'a new passphrase', '10.0.0.3');
     same($user['id'], $again['id'], 'the new password works');
+
+    tasia_account_clear_failures($db, hash('sha256', 'password-change|' . $user['id']));
+    for ($i = 0; $i < TASIA_ACCOUNT_MAX_FAILURES; $i++) {
+        fails(fn () => tasia_account_change_password($db, $freshSession, 'wrong', 'a new passphrase'), 'wrong_password', 'password verification consumes quota');
+    }
+    fails(fn () => tasia_account_change_password($db, $freshSession, 'wrong', 'a new passphrase'), 'rate_limited', 'password verification is throttled');
 
     tasia_account_destroy_sessions($db, $user['id']);
     $left = $db->prepare('SELECT COUNT(*) FROM sessions WHERE user_id = ?');
     $left->execute([$user['id']]);
     same(0, (int) $left->fetchColumn(), 'a password change can end every session');
+
+    $_GET['return'] = 'https://api.example/</script><script>alert(1)</script>';
+    ob_start();
+    include dirname(__DIR__) . '/public/viewerauth/index.php';
+    $page = (string) ob_get_clean();
+    ok(!str_contains($page, '</script><script>alert(1)</script>'), 'return URL cannot break out of the inline script');
+    ok(str_contains($page, '\\u003C/script\\u003E'), 'the script JSON escapes HTML tag delimiters');
 } finally {
     remove_tree($dir);
 }

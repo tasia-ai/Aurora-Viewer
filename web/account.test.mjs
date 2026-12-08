@@ -14,11 +14,13 @@ assert.equal(resolveViewerauthBase("", "", page), "https://viewer.example/viewer
 assert.equal(resolveViewerauthBase("https://api.example/viewerauth", "", page), "https://api.example/viewerauth/");
 assert.equal(
   resolveViewerauthBase("https://api.example/viewerauth/", "?viewerauth=https%3A%2F%2Fauth.example%2Fviewerauth", page),
-  "https://auth.example/viewerauth/"
+  "https://api.example/viewerauth/"
 );
 assert.equal(resolveViewerauthBase("javascript:alert(1)", "", page), "https://viewer.example/viewerauth/");
 assert.equal(resolveViewerauthBase("/custom/", "", page), "https://viewer.example/custom/");
-assert.equal(resolveViewerauthBase("", "?viewerauth=%2Frel%2F", page), "https://viewer.example/rel/");
+assert.equal(resolveViewerauthBase("", "?viewerauth=%2Frel%2F", page), "https://viewer.example/viewerauth/");
+assert.equal(resolveViewerauthBase("http://api.example/viewerauth/", "", page), "https://viewer.example/viewerauth/");
+assert.equal(resolveViewerauthBase("https://user:pass@api.example/", "", page), "https://viewer.example/viewerauth/");
 
 // The account page URL carries the page to return to.
 const signIn = signInUrl("https://api.example/viewerauth/", page);

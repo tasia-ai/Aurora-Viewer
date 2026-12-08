@@ -18,7 +18,7 @@ try {
     $session = tasia_account_require_session($db);
     tasia_account_require_csrf($session);
     $body = tasia_account_json_body();
-    tasia_account_update_data($db, $session['user'], $body);
+    tasia_account_update_session_data($db, $session, $body);
     tasia_account_respond(200, tasia_account_session_payload($db, $session));
 } catch (Throwable $e) {
     tasia_account_error($e);

@@ -55,7 +55,7 @@ return [
     // credential in this section: the accounts are the database's own.
     // 'account' => [
     //     'data_dir' => '/absolute/private/path/account-data',
-    //     'allow_registration' => true,
+    //     'allow_registration' => false, // public registration requires explicit true
     //     'allowed_origins' => [
     //         'https://web.tasiaviewer.work',
     //         'https://webapi.tasiaviewer.work',

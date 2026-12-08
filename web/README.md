@@ -5,8 +5,8 @@ asynchronously against the page canvas. Unsupported adapters and device features
 fail closed. Initialization alone is not a scene frame: scene submission,
 viewer UI and grid connections are not connected. Build `aurora-browser` for
 `wasm32-unknown-unknown`, then run `wasm-bindgen --target web --out-dir web`
-on the resulting `aurora_browser.wasm` and serve `web` over HTTP. This path
-has not yet been built or run.
+on the resulting `aurora_browser.wasm` and serve `web` over HTTP. A local dev
+bundle has been generated; the account-gated flow has not been validated end to end.
 
 ## Tasia account gate
 
@@ -18,14 +18,14 @@ never shown as if it were a grid session.
 
 - The service base defaults to `/viewerauth/` on the page's own origin. Change
   it with `<meta name="tasia-viewerauth" content="https://webapi.tasiaviewer.work/viewerauth/">`
-  or a `?viewerauth=` query parameter; the value must be an absolute HTTP(S)
-  URL or an absolute path.
+  at deployment time. A query parameter cannot replace the configured service;
+  HTTPS pages reject HTTP account endpoints.
 - "Sign in" opens the account page with `?return=<this page>`. The account page
   only redirects to a return URL on its own origin or in `allowed_origins`
   (`backend/private/config.php`); anyone else falls back to `viewer_url`.
-- A cross-origin service needs `allowed_origins`, a cookie on the shared domain
-  (`cookie_domain`), and a `SameSite`/`Secure` choice that the deployment's
-  HTTPS allows. Until then, host the viewer on the account service's origin.
+- A cross-origin service needs `allowed_origins` and a compatible
+  `SameSite`/`Secure` cookie policy. Same-site subdomains can use a host-only
+  API cookie; a shared-domain cookie is not required.
 - The grid login and the transport bridge are not connected. The preview says
   so, and the account summary only lists the grids saved in the user's data.
 

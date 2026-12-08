@@ -8,7 +8,7 @@
  */
 declare(strict_types=1);
 
-require __DIR__ . '/../../private/account/auth.php';
+require_once __DIR__ . '/../../private/account/auth.php';
 
 header('Content-Type: text/html; charset=utf-8');
 header('Cache-Control: no-store');
@@ -40,7 +40,7 @@ try {
     $storageError = 'The account service is not available right now.';
 }
 $viewer = tasia_account_return_url();
-$allowRegistration = tasia_account_setting('allow_registration', true) === true;
+$allowRegistration = tasia_account_registration_enabled();
 $csrf = $session === null ? '' : (string) $session['csrf'];
 $username = $session === null ? '' : (string) $session['user']['username'];
 $display = $session === null ? '' : (string) $session['user']['display_name'];
@@ -248,7 +248,7 @@ $signedIn = $session !== null;
             <button class="primary" type="submit">Create account</button>
             <p class="error" id="register_error" role="alert" hidden></p>
           </form>
-          <p class="note">At least 8 characters. A short passphrase is fine.</p>
+          <p class="note">Use 8 to 72 bytes (UTF-8); a short passphrase is fine.</p>
         <?php endif; ?>
       <?php endif; ?>
     </section>
@@ -257,15 +257,15 @@ $signedIn = $session !== null;
 
   <script>
     (() => {
-      const csrf = <?= json_encode($csrf, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
-      const viewerUrl = <?= json_encode($viewer, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
+      const csrf = <?= json_encode($csrf, JSON_HEX_TAG | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
+      const viewerUrl = <?= json_encode($viewer, JSON_HEX_TAG | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
 
       const messages = {
         invalid_credentials: 'Wrong account name or password.',
         rate_limited: 'Too many attempts. Wait a few minutes and try again.',
         username_taken: 'That account name is already taken.',
         username_invalid: 'Use 3 to 32 characters: letters, digits, dot, dash or underscore, starting with a letter or digit.',
-        password_invalid: 'The password must be at least 8 characters.',
+        password_invalid: 'The password must be 8 to 72 UTF-8 bytes.',
         display_name_invalid: 'Enter a display name.',
         registration_disabled: 'Creating accounts is closed right now.',
         session_invalid: 'Your session ended. Sign in again.',

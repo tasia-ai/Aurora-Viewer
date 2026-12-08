@@ -6,13 +6,12 @@ const HTTP = /^https?:$/;
 /**
  * Base URL of the Tasia account service (`/viewerauth/`).
  *
- * Order: the `viewerauth` query parameter, the page's
- * `<meta name="tasia-viewerauth">`, then the default `/viewerauth/` on the
- * page's own origin. The result always ends with a slash.
+ * The deployment-controlled meta tag selects the service; an absent or invalid
+ * value falls back to the page's origin. Never accept a URL from a page link:
+ * it could direct the sign-in button to an attacker-controlled service.
  */
 export function resolveViewerauthBase(metaContent, search, href) {
-  const fromQuery = new URLSearchParams(search || "").get("viewerauth");
-  for (const candidate of [fromQuery, metaContent, "/viewerauth/"]) {
+  for (const candidate of [metaContent, "/viewerauth/"]) {
     if (typeof candidate !== "string") continue;
     const value = candidate.trim();
     if (value === "") continue;
@@ -23,6 +22,8 @@ export function resolveViewerauthBase(metaContent, search, href) {
       continue;
     }
     if (!HTTP.test(url.protocol)) continue;
+    if (new URL(href).protocol === "https:" && url.protocol !== "https:") continue;
+    if (url.username || url.password) continue;
     if (!url.pathname.endsWith("/")) url.pathname += "/";
     url.search = "";
     url.hash = "";

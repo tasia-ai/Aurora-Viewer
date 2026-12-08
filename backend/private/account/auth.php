@@ -13,7 +13,7 @@
  *   and the cookie is HttpOnly (Secure on HTTPS, SameSite Lax by default);
  * - state-changing requests need a same-origin (or configured) Origin and the
  *   per-session CSRF header;
- * - failed logins are rate-limited per account name and client address, and
+ * - login attempts are rate-limited per client address and name/address pair, and
  *   an unknown name still costs a password hash so it cannot be told apart by
  *   timing.
  */
@@ -25,7 +25,8 @@ const TASIA_ACCOUNT_USERNAME_MIN = 3;
 const TASIA_ACCOUNT_USERNAME_MAX = 32;
 const TASIA_ACCOUNT_DISPLAY_MAX = 48;
 const TASIA_ACCOUNT_PASSWORD_MIN = 8;
-const TASIA_ACCOUNT_PASSWORD_MAX = 256;
+// PASSWORD_DEFAULT currently uses bcrypt, which only processes 72 bytes.
+const TASIA_ACCOUNT_PASSWORD_MAX = 72;
 const TASIA_ACCOUNT_MAX_PROFILE = 8192;
 const TASIA_ACCOUNT_MAX_SETTINGS = 32768;
 const TASIA_ACCOUNT_MAX_GRIDS = 50;
@@ -37,6 +38,13 @@ const TASIA_ACCOUNT_IDLE_SECONDS = 604800;
 const TASIA_ACCOUNT_MAX_SESSIONS = 20;
 const TASIA_ACCOUNT_MAX_FAILURES = 10;
 const TASIA_ACCOUNT_FAILURE_SECONDS = 900;
+
+/** Only an explicit boolean opt-in enables public registration. */
+function tasia_account_registration_enabled(?array $settings = null): bool
+{
+    $settings = $settings ?? tasia_account_settings();
+    return ($settings['allow_registration'] ?? false) === true;
+}
 
 /** Names the service keeps for itself; a user may not take them. */
 const TASIA_ACCOUNT_RESERVED = ['admin', 'administrator', 'root', 'system', 'support', 'moderator', 'tasia'];
@@ -198,7 +206,15 @@ function tasia_account_find_user(PDO $db, string $username): ?array
     return is_array($row) ? $row : null;
 }
 
-function tasia_account_create_user(PDO $db, mixed $username, mixed $password, mixed $display = null): array
+function tasia_account_create_user(PDO $db, mixed $username, mixed $password, mixed $display = null, ?string &$createdHash = null): array
+{
+    $prepared = tasia_account_prepare_user($username, $password, $display);
+    $createdHash = $prepared['password_hash'];
+    return tasia_account_insert_user($db, $prepared);
+}
+
+/** Hash outside a write transaction so registration does not block other writes. */
+function tasia_account_prepare_user(mixed $username, mixed $password, mixed $display): array
 {
     $name = tasia_account_normalize_username($username);
     if ($name === null) {
@@ -210,8 +226,22 @@ function tasia_account_create_user(PDO $db, mixed $username, mixed $password, mi
     if (!is_string($hash) || $hash === '') {
         throw new RuntimeException('account_storage_unavailable');
     }
-    $now = time();
-    $id = bin2hex(random_bytes(16));
+    return [
+        'id' => bin2hex(random_bytes(16)),
+        'username' => $name,
+        'display_name' => $label,
+        'password_hash' => $hash,
+        'created_at' => time(),
+    ];
+}
+
+function tasia_account_insert_user(PDO $db, array $prepared): array
+{
+    $id = $prepared['id'];
+    $name = $prepared['username'];
+    $label = $prepared['display_name'];
+    $hash = $prepared['password_hash'];
+    $now = $prepared['created_at'];
     try {
         $stmt = $db->prepare(
             'INSERT INTO users (id, username, display_name, password_hash, created_at, updated_at)
@@ -236,14 +266,7 @@ function tasia_account_create_user(PDO $db, mixed $username, mixed $password, mi
 /** A valid hash for names that do not exist, so the timing does not differ. */
 function tasia_account_dummy_hash(): string
 {
-    static $hash = null;
-    if (!is_string($hash)) {
-        $hash = password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT);
-        if (!is_string($hash)) {
-            throw new RuntimeException('account_storage_unavailable');
-        }
-    }
-    return $hash;
+    return '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2uheWG/igi.';
 }
 
 function tasia_account_rate_key(string $username, string $client): string
@@ -285,6 +308,29 @@ function tasia_account_clear_failures(PDO $db, string $key): void
     $db->prepare('DELETE FROM login_failures WHERE key = ?')->execute([$key]);
 }
 
+/** Reserve an attempt atomically, including successful attempts. */
+function tasia_account_reserve_attempt(PDO $db, array $keys): void
+{
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        foreach ($keys as $key) {
+            if (tasia_account_rate_blocked($db, $key)) {
+                throw new RuntimeException('rate_limited');
+            }
+        }
+        foreach ($keys as $key) {
+            tasia_account_record_failure($db, $key);
+        }
+        $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        $db->exec('ROLLBACK');
+        if ($e instanceof PDOException) {
+            throw new RuntimeException('account_storage_unavailable');
+        }
+        throw $e;
+    }
+}
+
 /** The address a failure bucket is keyed by. */
 function tasia_account_client_id(): string
 {
@@ -296,10 +342,9 @@ function tasia_account_client_id(): string
 function tasia_account_authenticate(PDO $db, mixed $username, mixed $password, string $client = ''): array
 {
     $name = tasia_account_normalize_username($username);
-    $key = tasia_account_rate_key($name ?? (is_scalar($username) ? (string) $username : ''), $client);
-    if (tasia_account_rate_blocked($db, $key)) {
-        throw new RuntimeException('rate_limited');
-    }
+    $nameKey = tasia_account_rate_key($name ?? 'invalid', $client);
+    $clientKey = hash('sha256', 'login-client|' . $client);
+    tasia_account_reserve_attempt($db, [$nameKey, $clientKey]);
     $secret = is_string($password) ? $password : '';
     $user = $name === null ? null : tasia_account_find_user($db, $name);
     $hash = is_array($user) ? (string) $user['password_hash'] : tasia_account_dummy_hash();
@@ -309,27 +354,25 @@ function tasia_account_authenticate(PDO $db, mixed $username, mixed $password, s
         && !str_contains($secret, "\0")
         && is_array($user);
     if (!$valid) {
-        tasia_account_record_failure($db, $key);
         throw new RuntimeException('invalid_credentials');
-    }
-    $db->prepare('DELETE FROM login_failures WHERE key = ?')->execute([$key]);
-    if (password_needs_rehash($hash, PASSWORD_DEFAULT)) {
-        $rehash = password_hash($secret, PASSWORD_DEFAULT);
-        if (is_string($rehash)) {
-            $db->prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
-                ->execute([$rehash, time(), $user['id']]);
-        }
     }
     return $user;
 }
 
-function tasia_account_change_password(PDO $db, string $userId, mixed $current, mixed $next): void
+function tasia_account_change_password(PDO $db, array $session, mixed $current, mixed $next): array
 {
+    $userId = (string) ($session['user']['id'] ?? '');
+    if ($userId === '') {
+        throw new RuntimeException('session_invalid');
+    }
+    tasia_account_reserve_attempt($db, [hash('sha256', 'password-change|' . $userId)]);
     $stmt = $db->prepare('SELECT password_hash FROM users WHERE id = ?');
     $stmt->execute([$userId]);
     $hash = $stmt->fetchColumn();
     $secret = is_string($current) ? $current : '';
-    if (!is_string($hash) || $secret === '' || !password_verify($secret, $hash)) {
+    if (!is_string($hash) || strlen($secret) < TASIA_ACCOUNT_PASSWORD_MIN
+        || strlen($secret) > TASIA_ACCOUNT_PASSWORD_MAX || str_contains($secret, "\0")
+        || !password_verify($secret, $hash)) {
         throw new RuntimeException('wrong_password');
     }
     $fresh = tasia_account_validate_password($next);
@@ -337,8 +380,30 @@ function tasia_account_change_password(PDO $db, string $userId, mixed $current, 
     if (!is_string($newHash)) {
         throw new RuntimeException('account_storage_unavailable');
     }
-    $db->prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
-        ->execute([$newHash, time(), $userId]);
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $live = tasia_account_session($db, $session['token'] ?? null);
+        if ($live === null || $live['user']['id'] !== $userId
+            || !is_string($session['csrf'] ?? null) || !hash_equals($live['csrf'], $session['csrf'])) {
+            throw new RuntimeException('session_invalid');
+        }
+        $update = $db->prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?');
+        $update->execute([$newHash, time(), $userId, $hash]);
+        if ($update->rowCount() !== 1) {
+            throw new RuntimeException('wrong_password');
+        }
+        tasia_account_destroy_sessions($db, $userId);
+        $replacement = tasia_account_issue_session_locked($db, $userId, $newHash);
+        $replacement['user'] = $live['user'];
+        $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        $db->exec('ROLLBACK');
+        if ($e instanceof PDOException) {
+            throw new RuntimeException('account_storage_unavailable');
+        }
+        throw $e;
+    }
+    return $replacement;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -356,35 +421,73 @@ function tasia_account_token_hash(string $token): string
 }
 
 /** A new session for the account; older ones beyond the cap are dropped. */
-function tasia_account_issue_session(PDO $db, string $userId): array
+function tasia_account_issue_session(PDO $db, string $userId, ?string $expectedHash = null): array
+{
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $session = tasia_account_issue_session_locked($db, $userId, $expectedHash);
+        $db->exec('COMMIT');
+        return $session;
+    } catch (Throwable $e) {
+        $db->exec('ROLLBACK');
+        if ($e instanceof RuntimeException && $e->getMessage() === 'invalid_credentials') {
+            throw $e;
+        }
+        throw new RuntimeException('account_storage_unavailable');
+    }
+}
+
+/** Caller holds an immediate write transaction. */
+function tasia_account_issue_session_locked(PDO $db, string $userId, ?string $expectedHash = null): array
 {
     $token = tasia_account_base64url(32);
     $csrf = tasia_account_base64url(32);
     $now = time();
     $expires = $now + TASIA_ACCOUNT_SESSION_SECONDS;
-    $db->beginTransaction();
-    try {
-        $db->prepare('DELETE FROM sessions WHERE expires_at <= ? OR seen_at <= ?')
-            ->execute([$now, $now - TASIA_ACCOUNT_IDLE_SECONDS]);
-        $count = $db->prepare('SELECT COUNT(*) FROM sessions WHERE user_id = ?');
-        $count->execute([$userId]);
-        $drop = (int) $count->fetchColumn() - TASIA_ACCOUNT_MAX_SESSIONS + 1;
-        if ($drop > 0) {
-            $db->prepare(
-                'DELETE FROM sessions WHERE token_hash IN (
-                    SELECT token_hash FROM sessions WHERE user_id = ? ORDER BY seen_at ASC LIMIT ' . $drop . ')'
-            )->execute([$userId]);
+    if ($expectedHash !== null) {
+        $check = $db->prepare('SELECT password_hash FROM users WHERE id = ?');
+        $check->execute([$userId]);
+        $actual = $check->fetchColumn();
+        if (!is_string($actual) || !hash_equals($expectedHash, $actual)) {
+            throw new RuntimeException('invalid_credentials');
         }
-        $db->prepare(
-            'INSERT INTO sessions (token_hash, user_id, csrf, created_at, seen_at, expires_at)
-             VALUES (?, ?, ?, ?, ?, ?)'
-        )->execute([tasia_account_token_hash($token), $userId, $csrf, $now, $now, $expires]);
-        $db->commit();
-    } catch (Throwable $e) {
-        $db->rollBack();
-        throw new RuntimeException('account_storage_unavailable');
     }
+    $db->prepare('DELETE FROM sessions WHERE expires_at <= ? OR seen_at <= ?')
+        ->execute([$now, $now - TASIA_ACCOUNT_IDLE_SECONDS]);
+    $count = $db->prepare('SELECT COUNT(*) FROM sessions WHERE user_id = ?');
+    $count->execute([$userId]);
+    $drop = (int) $count->fetchColumn() - TASIA_ACCOUNT_MAX_SESSIONS + 1;
+    if ($drop > 0) {
+        $db->prepare(
+            'DELETE FROM sessions WHERE token_hash IN (
+                SELECT token_hash FROM sessions WHERE user_id = ? ORDER BY seen_at ASC LIMIT ' . $drop . ')'
+        )->execute([$userId]);
+    }
+    $db->prepare(
+        'INSERT INTO sessions (token_hash, user_id, csrf, created_at, seen_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)'
+    )->execute([tasia_account_token_hash($token), $userId, $csrf, $now, $now, $expires]);
     return ['token' => $token, 'csrf' => $csrf, 'expires_at' => $expires];
+}
+
+/** Commit the account and its first session together. */
+function tasia_account_register(PDO $db, mixed $username, mixed $password, mixed $display = null): array
+{
+    $prepared = tasia_account_prepare_user($username, $password, $display);
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $user = tasia_account_insert_user($db, $prepared);
+        $session = tasia_account_issue_session_locked($db, $user['id'], $prepared['password_hash']);
+        $session['user'] = $user;
+        $db->exec('COMMIT');
+        return $session;
+    } catch (Throwable $e) {
+        $db->exec('ROLLBACK');
+        if ($e instanceof PDOException) {
+            throw new RuntimeException('account_storage_unavailable');
+        }
+        throw $e;
+    }
 }
 
 function tasia_account_session(PDO $db, mixed $token): ?array
@@ -497,6 +600,25 @@ function tasia_account_update_data(PDO $db, array $user, array $patch): array
     return tasia_account_data($db, (string) $user['id']);
 }
 
+/** Recheck revocation and expiry under the same write lock as the update. */
+function tasia_account_update_session_data(PDO $db, array $session, array $patch): array
+{
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $live = tasia_account_session($db, $session['token'] ?? null);
+        if ($live === null || ($live['user']['id'] ?? null) !== ($session['user']['id'] ?? null)
+            || !is_string($session['csrf'] ?? null) || !hash_equals($live['csrf'], $session['csrf'])) {
+            throw new RuntimeException('session_invalid');
+        }
+        $data = tasia_account_update_data($db, $live['user'], $patch);
+        $db->exec('COMMIT');
+        return $data;
+    } catch (Throwable $e) {
+        $db->exec('ROLLBACK');
+        throw $e;
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* HTTP                                                                      */
 /* ------------------------------------------------------------------------- */
@@ -519,7 +641,7 @@ function tasia_account_allowed_origins(): array
 function tasia_account_viewer_url(): string
 {
     $url = tasia_account_setting('viewer_url', '');
-    if (!is_string($url) || preg_match('~^https?://[^/]+~', $url) !== 1) {
+    if (!is_string($url) || tasia_account_url_origin($url) === '') {
         return '';
     }
     return $url;
@@ -528,8 +650,13 @@ function tasia_account_viewer_url(): string
 /** The origin of an absolute http(s) URL, or '' when it is not one. */
 function tasia_account_url_origin(string $url): string
 {
+    // Browsers interpret backslashes and some control characters differently
+    // from parse_url. Never allow userinfo to obscure the actual authority.
+    if (str_contains($url, '\\') || preg_match('/[\x00-\x20\x7f]/', $url) === 1) {
+        return '';
+    }
     $parts = parse_url($url);
-    if (!is_array($parts)) {
+    if (!is_array($parts) || isset($parts['user']) || isset($parts['pass'])) {
         return '';
     }
     $scheme = strtolower((string) ($parts['scheme'] ?? ''));

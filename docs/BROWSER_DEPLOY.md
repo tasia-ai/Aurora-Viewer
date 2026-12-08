@@ -75,7 +75,11 @@ server {
     index index.html;
 
     # Modules need a JavaScript MIME type; wasm-bindgen needs application/wasm.
-    types { text/javascript mjs; application/wasm wasm; }
+    types {
+        include mime.types;
+        text/javascript mjs;
+        application/wasm wasm;
+    }
 
     location / {
         try_files $uri $uri/ =404;
@@ -129,7 +133,7 @@ Create `backend/private/config.php` outside the web root:
 ```php
 'account' => [
     'data_dir' => '/srv/tasia/account-data',
-    'allow_registration' => true,
+    'allow_registration' => false, // explicitly set true to enable public registration
     'allowed_origins' => [
         'https://web.tasiaviewer.work',
         'https://webapi.tasiaviewer.work',   // guards the origin check
@@ -148,6 +152,32 @@ Requirements: PHP 8.0+ with `pdo_sqlite`. The service answers `503` when the
 extension is missing or the data directory is unusable; it never falls back to
 an unlocked file.
 
+Public registration is disabled when `allow_registration` is missing, false,
+or not the boolean `true`. Setting it to `false` hides the registration tab and
+the registration endpoint refuses requests; existing accounts can still sign in.
+Set it to `true` only when public sign-up is intended. This is a change from
+the previous missing-setting default of enabled.
+
+### Outstanding account security risk
+
+The login throttle counts attempts per client address and per name/address
+pair, including successes. It deliberately does not lock a username globally:
+an attacker can otherwise deny its owner access. Consequently, distributed
+password guessing and credential stuffing against one account remain possible.
+Disabling registration does **not** protect existing accounts from login
+attacks. Shared addresses can also exhaust their common quota. `REMOTE_ADDR`
+must represent the actual client as established by a correctly configured
+trusted proxy; otherwise clients may share one quota or the deployment may
+trust spoofed addresses.
+
+Before public exposure, operators should use a trusted access gateway or
+network restriction for the account service where feasible, monitor abuse
+without logging passwords or session tokens, and require unique, strong
+passwords. Gateway controls must remain accessible to legitimate users; they
+are deployment controls, not a distributed-attack fix in this service. The
+account service has not completed a security review and must not be presented
+as fully protected against distributed attacks.
+
 Point the page at the API host in `web/index.html`:
 
 ```html
@@ -155,8 +185,8 @@ Point the page at the API host in `web/index.html`:
 ```
 
 `allowed_origins` must contain the exact page origin, and the page's `return`
-URL is only honoured for the service origin or an allowed origin. No open
-redirect is possible.
+URL is only honoured for the service origin or an allowed origin, with
+backslashes, userinfo and control characters rejected.
 
 ## Verify
 

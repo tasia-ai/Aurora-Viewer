@@ -124,19 +124,29 @@ the web root.
 
 Security contract:
 
+- public registration is disabled unless `account.allow_registration` is the
+  boolean `true`; disabling it does not prevent attacks on existing accounts;
 - passwords are stored only as `password_hash()` output; no submitted password
   is logged, returned or written anywhere;
 - session tokens are 32 random bytes; only their SHA-256 is stored, and the
   cookie is `HttpOnly` (`Secure` on HTTPS, `SameSite=Lax` by default);
 - state-changing requests need a same-origin (or `allowed_origins`) `Origin`
   and the per-session `X-Tasia-CSRF` header;
-- failed logins are rate-limited per account name and client address; an
-  unknown name still costs a password hash so it cannot be told apart by
-  timing;
+- login attempts, including successes, are rate-limited per client address
+  and per name/address pair; an unknown name verifies a precomputed bcrypt hash.
+  Shared addresses share a quota, and distributed attempts remain possible;
 - an account name is 3–32 characters of `a-z0-9._-`, starting with a letter or
-  digit; a password is 8–256 characters (length only, no composition puzzle);
+  digit; a password is 8–72 bytes (length only, no composition puzzle);
 - `profile` and `settings` are opaque JSON objects, `grids` is a list of
   `{name, uri}` with `http`/`https` URIs. Unknown fields are refused.
+
+The account service has not completed a security review. Distributed
+credential stuffing and password guessing against one account are not bounded
+by the application; there is no global username lockout because it would allow
+targeted denial of service. Restrict access through a trusted gateway or
+network where feasible, monitor abuse without logging credentials, and use
+strong unique passwords. Configure trusted proxies so `REMOTE_ADDR` is the
+actual client address. See [browser deployment](../docs/BROWSER_DEPLOY.md).
 
 The private configuration (`backend/private/config.php`) may add an `account`
 section; see `config.example.php`. The SQLite database, its WAL and its shared

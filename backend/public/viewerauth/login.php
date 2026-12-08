@@ -21,7 +21,7 @@ try {
         $body['password'] ?? null,
         tasia_account_client_id()
     );
-    $session = tasia_account_issue_session($db, $user['id']);
+    $session = tasia_account_issue_session($db, $user['id'], $user['password_hash']);
     $session['user'] = tasia_account_public_user($user);
     tasia_account_set_cookie($session['token'], $session['expires_at']);
     tasia_account_respond(200, tasia_account_session_payload($db, $session));
