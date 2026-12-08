@@ -2,7 +2,11 @@
 //! The exclusive session owns its database slot and opaque redeemed binding.
 //! An attempt borrows that session, so it cannot outlive or migrate between
 //! connections. Dropping either discards warning and consent. The caller must
-//! still enforce revocation throughout any future network operation.
+//! still enforce revocation throughout any future network operation. Warning
+//! and confirmation are caller assertions, not authenticated user actions.
+//! `consume` returns only a point-in-time boolean, never egress authority.
+//! This disconnected model must not be wired to transport until an authenticated
+//! UI/action path, egress policy and in-flight revocation exist.
 
 use super::broker_database::SessionAuthority;
 use aurora_account_authority::Binding;
@@ -18,14 +22,20 @@ pub(super) struct BoundSession {
     authority: SessionAuthority,
     binding: Arc<Binding>,
     deadline: Instant,
-    next: u64,
+    correlation: uuid::Uuid,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub(super) struct Correlation {
+    session: uuid::Uuid,
+    attempt: uuid::Uuid,
 }
 
 pub(super) struct Attempt<'a> {
     session: &'a mut BoundSession,
     uri: reqwest::Url,
     expires: Instant,
-    id: u64,
+    id: Correlation,
     warned: bool,
     consent: bool,
 }
@@ -59,7 +69,7 @@ impl BoundSession {
             authority,
             binding,
             deadline,
-            next: 0,
+            correlation: uuid::Uuid::new_v4(),
         })
     }
 
@@ -73,8 +83,10 @@ impl BoundSession {
         }
         let uri = canonical(input)?;
         let expires = Instant::now().checked_add(lifetime)?.min(self.deadline);
-        let id = self.next.checked_add(1)?;
-        self.next = id;
+        let id = Correlation {
+            session: self.correlation,
+            attempt: uuid::Uuid::new_v4(),
+        };
         if !self.live().await || Instant::now() >= expires {
             return None;
         }
@@ -99,9 +111,8 @@ impl Attempt<'_> {
         Some(self.uri.as_str())
     }
 
-    /// The caller invokes this only for an explicit affirmative user action
-    /// responding to this attempt's displayed warning.
-    pub(super) async fn confirm(&mut self, id: u64, displayed_uri: &str) -> bool {
+    /// An assertion by the caller, not proof of an authenticated user action.
+    pub(super) async fn confirm(&mut self, id: Correlation, displayed_uri: &str) -> bool {
         self.consent = false;
         if !self.warned
             || id != self.id
@@ -117,7 +128,7 @@ impl Attempt<'_> {
         true
     }
 
-    pub(super) fn id(&self) -> u64 {
+    pub(super) fn id(&self) -> Correlation {
         self.id
     }
 
@@ -147,7 +158,16 @@ mod tests {
         let id = a.id();
         assert!(!a.confirm(id, "http://example.invalid/login?q=1").await);
         assert_eq!(a.warning().await, Some("http://example.invalid/login?q=1"));
-        assert!(!a.confirm(id + 1, "http://example.invalid/login?q=1").await);
+        assert!(
+            !a.confirm(
+                Correlation {
+                    session: id.session,
+                    attempt: uuid::Uuid::new_v4()
+                },
+                "http://example.invalid/login?q=1"
+            )
+            .await
+        );
         assert!(a.confirm(id, "http://example.invalid/login?q=1").await);
         assert!(a.consume("http://example.invalid/login?q=1").await);
         let b = session
@@ -160,6 +180,45 @@ mod tests {
         drop(worker);
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn cross_session_and_stale_confirmations_do_not_transfer() {
+        let (worker1, db1, dir1) = fixture();
+        let (worker2, db2, dir2) = fixture();
+        let mut s1 = worker1.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        let mut s2 = worker2.session().unwrap().bind_login(&[b'a'; 43]).await.unwrap();
+        let uri = "http://example.invalid/login";
+        let mut a = s1.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        let old = a.id();
+        assert!(a.warning().await.is_some());
+        let mut b = s2.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        let other = b.id();
+        assert_ne!(old.session, other.session);
+        assert!(b.warning().await.is_some());
+        assert!(!b.confirm(old, uri).await);
+        assert!(b.confirm(other, uri).await);
+        assert!(b.consume(uri).await);
+        assert!(a.confirm(old, uri).await);
+        assert!(a.consume(uri).await);
+        let mut next = s1.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        assert_eq!(next.id().session, old.session);
+        assert_ne!(next.id().attempt, old.attempt);
+        assert!(next.warning().await.is_some());
+        assert!(!next.confirm(old, uri).await);
+        let current = next.id();
+        assert!(next.confirm(current, uri).await);
+        // A replay of even the current action does not re-confirm it.
+        assert!(!next.confirm(current, uri).await);
+        assert!(!next.consume(uri).await);
+        drop(s1);
+        drop(s2);
+        drop(worker1);
+        drop(worker2);
+        drop(db1);
+        drop(db2);
+        let _ = std::fs::remove_dir_all(dir1);
+        let _ = std::fs::remove_dir_all(dir2);
     }
 
     #[tokio::test]
