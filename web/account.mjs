@@ -109,10 +109,10 @@ async function askSession() {
     return;
   }
   if (!response.ok) {
-    let code = "request_failed";
+    let code = response.status === 429 ? "rate_limited" : "request_failed";
     try {
       const body = await response.json();
-      if (body && typeof body.error === "string") code = body.error;
+      if (response.status !== 429 && body && typeof body.error === "string") code = body.error;
     } catch {
       // not JSON
     }

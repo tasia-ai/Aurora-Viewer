@@ -41,6 +41,7 @@ try {
 }
 $viewer = tasia_account_return_url();
 $allowRegistration = tasia_account_registration_enabled();
+$allowLogin = tasia_account_login_enabled();
 $csrf = $session === null ? '' : (string) $session['csrf'];
 $username = $session === null ? '' : (string) $session['user']['username'];
 $display = $session === null ? '' : (string) $session['user']['display_name'];
@@ -222,6 +223,7 @@ $signedIn = $session !== null;
           <?php endif; ?>
         </div>
 
+        <?php if ($allowLogin): ?>
         <form id="login-form" class="panel" method="post" action="login.php" novalidate>
           <label for="login_user">Account name</label>
           <input id="login_user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required autofocus>
@@ -233,6 +235,9 @@ $signedIn = $session !== null;
           <button class="primary" type="submit">Sign in</button>
           <p class="error" id="login_error" role="alert" hidden></p>
         </form>
+        <?php else: ?>
+        <div id="login-form" class="panel" role="status">Account sign-in is currently disabled by the service operator.</div>
+        <?php endif; ?>
 
         <?php if ($allowRegistration): ?>
           <form id="register-form" class="panel" method="post" action="register.php" novalidate hidden>
@@ -268,6 +273,7 @@ $signedIn = $session !== null;
         password_invalid: 'The password must be 8 to 72 UTF-8 bytes.',
         display_name_invalid: 'Enter a display name.',
         registration_disabled: 'Creating accounts is closed right now.',
+        login_disabled: 'Account sign-in is currently disabled by the service operator.',
         session_invalid: 'Your session ended. Sign in again.',
         csrf_invalid: 'Your session changed. Reload the page.',
         origin_required: 'Use this page from the Tasia site.',
@@ -287,7 +293,8 @@ $signedIn = $session !== null;
         let payload = {};
         try { payload = await response.json(); } catch (ignored) { /* not JSON */ }
         if (!response.ok) {
-          throw new Error(typeof payload.error === 'string' ? payload.error : 'request_failed');
+          throw new Error(response.status === 429 ? 'rate_limited' :
+            (typeof payload.error === 'string' ? payload.error : 'request_failed'));
         }
         return payload;
       };
@@ -331,7 +338,7 @@ $signedIn = $session !== null;
       const remember = (input) => { try { if (input) localStorage.setItem('tasia.account.username', input.value.trim().toLowerCase()); } catch (e) { /* private mode */ } };
 
       const loginForm = document.getElementById('login-form');
-      if (loginForm) {
+      if (loginForm && loginForm.tagName === 'FORM') {
         loginForm.addEventListener('submit', async (event) => {
           event.preventDefault();
           const button = loginForm.querySelector('button[type="submit"]');

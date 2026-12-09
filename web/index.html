@@ -46,7 +46,7 @@
         <input id="grid-uri" type="url" placeholder="https://grid.example/" aria-describedby="grid-uri-status">
         <p id="grid-uri-status" role="status"></p>
         <div id="grid-http-warning" hidden>
-          <p>HTTP is unencrypted: anyone on the network could see or change data. A future connection must ask for your explicit consent for this exact grid URI.</p>
+          <p>HTTP is unencrypted: anyone on the network could see or change data. No connection is attempted here. A future connection would require a separate explicit consent for its exact destination; this acknowledgement does not authorize it.</p>
           <label><input id="grid-http-consent" type="checkbox"> I acknowledge the HTTP risk for this grid URI</label>
         </div>
         <p>Changing the URI clears this acknowledgement. It is not saved and does not enable login.</p>

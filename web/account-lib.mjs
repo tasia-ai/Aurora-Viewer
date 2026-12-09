@@ -68,6 +68,7 @@ const MESSAGES = {
   rate_limited: "Too many attempts. Wait a few minutes and try again.",
   username_taken: "That account name is already taken.",
   registration_disabled: "Creating accounts is closed right now.",
+  login_disabled: "Account sign-in is currently disabled by the service operator.",
   session_invalid: "Your session ended. Sign in again.",
   csrf_invalid: "Your session changed. Reload the page.",
   origin_required: "Open the viewer from the Tasia site.",
