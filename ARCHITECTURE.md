@@ -43,6 +43,31 @@ in-flight revocation, IPv4 and IPv6 egress firewall, global and per-session rate
 and memory caps, sensitive URI logging policy and cancellation guarantees remain
 unresolved. No trusted production consent mint or runtime caller exists.
 
+The private `aurora-net` browser bridge `login_ingress` is disconnected and
+never started by default. It owns only a loopback listener and accepts one
+bounded login message per connection, without granting egress authority. A
+single-slot asynchronous channel bounds handoff; stopping joins the connection
+tasks. A queued or received request survives disconnect and shutdown until its
+consumer drops it. Each carries a connection-owned cancellation signal: a
+future consumer must fail closed on loss and observe it during work, but
+observation is asynchronous and cannot revoke a delivered request or undo its
+side effects. Origin is a browser restriction, not authentication. This is not a
+deployable login service: account admission, authenticated consent and
+revocation must be integrated before any real use. Tungstenite 0.30 eagerly
+allocates its configured 1 KiB read buffer, and buffers frames and fragmented
+messages subject to the 8 KiB frame and assembled-message limits; handshake,
+parser, allocator and kernel buffers are additional. These are payload and
+concurrency limits, not a byte-exact process memory cap or a promise of zero
+allocation before rejecting oversized input.
+Tungstenite 0.30 traces unmasked frame payloads and debugs close reasons, so
+this component refuses production connections unless `log` has a compile-time
+maximum below debug;
+runtime filters are insufficient because they can change concurrently. The
+current build has not established that compile-time guarantee. Synthetic tests
+alone bypass this gate. Parsed owned request fields are zeroized on drop;
+tungstenite buffers, parser failures, reallocations and other copies cannot be
+promised erased. Do not enable real requests without resolving these limits.
+
 The human reports that all 11 assertions of the `8124758a3` synthetic account
 browser lifecycle harness passed in Chromium/in-app: account gate, warning,
 socket close, hide/show, stale check, fresh revalidation and pending logout.

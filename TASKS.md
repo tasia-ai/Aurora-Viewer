@@ -10,6 +10,7 @@
   Trusted consent, bound authorization and revocation, IPv4/IPv6 egress
   firewall, global and per-session rate/memory caps, sensitive URI logging
   policy and cancellation guarantees remain unresolved.
+- 🔧 Private browser login ingress: bounded, loopback-only disconnected component; tungstenite logs frame contents and close reasons, so production refuses connections unless debug and trace are compiled out. Authentication, consent, revocation, secret-copy handling and human validation remain outstanding. No production listener is started. The isolated Windows harness passed nine synthetic tests; Linux validation remains pending because its test host was unavailable. Full workspace Clippy remains pending: attempts failed on memory allocation and then disk space.
 - 🔧 Synthetic account browser lifecycle harness (`8124758a3`): the human
   reports all 11 assertions passed in Chromium/in-app, including account gate,
   warning, socket close, hide/show, stale check, fresh revalidation and logout

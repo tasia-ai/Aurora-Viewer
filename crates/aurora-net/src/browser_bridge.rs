@@ -52,6 +52,11 @@ mod login_grant;
 #[allow(dead_code)]
 mod login_attempt;
 
+// Private and disconnected: nothing starts this ingress in a production build.
+#[cfg(any(test, all(target_os = "linux", feature = "account-broker-service")))]
+#[allow(dead_code)]
+mod login_ingress;
+
 // Offline policy only; no browser endpoint is enabled.
 #[cfg(test)]
 mod loopback_policy;
