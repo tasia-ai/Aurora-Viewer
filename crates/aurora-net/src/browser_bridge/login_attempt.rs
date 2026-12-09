@@ -83,7 +83,7 @@ enum ConsentState {
     Rejected,
 }
 
-fn canonical(input: &str) -> Option<reqwest::Url> {
+pub(super) fn canonical(input: &str) -> Option<reqwest::Url> {
     if input.len() > MAX_URI {
         return None;
     }

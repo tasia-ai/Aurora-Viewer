@@ -285,6 +285,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mismatched_warning_at_final_budget_is_protocol_failure_and_closes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (_, db, dir) = broker_database::tests::fixture();
+        let socket = dir.join("mismatched-warning.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut len = [0; 2];
+            stream.read_exact(&mut len).await.unwrap();
+            let mut admission = vec![0; usize::from(u16::from_be_bytes(len))];
+            stream.read_exact(&mut admission).await.unwrap();
+            assert_eq!(admission[0], 1);
+            stream.write_all(&[0, 1, 1]).await.unwrap();
+            stream.read_exact(&mut len).await.unwrap();
+            let mut request = vec![0; usize::from(u16::from_be_bytes(len))];
+            stream.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, b"\x03http://example.invalid/login?q=1");
+            let mut reply = vec![3];
+            reply.extend_from_slice(&[7; 16]);
+            reply.push(1);
+            reply.extend_from_slice(b"http://example.invalid/login?q=2");
+            stream.write_all(&(reply.len() as u16).to_be_bytes()).await.unwrap();
+            stream.write_all(&reply).await.unwrap();
+            let mut byte = [0; 1];
+            assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
+        });
+        let mut client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
+        let loss = client.loss_signal();
+        client.sent = 14;
+        let error = client
+            .create("http://EXAMPLE.invalid:80/login?q=1")
+            .await
+            .err()
+            .expect("warning mismatch");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!error.get_ref().is_some_and(|inner| inner.is::<ReauthenticationRequired>()));
+        timeout(Duration::from_secs(3), loss.wait()).await.unwrap();
+        timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn malformed_destinations_never_reach_the_broker() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for uri in [
+            "http://user@example.invalid/login",
+            "http://example.invalid/login#fragment",
+            "not a url",
+        ] {
+            let (_, db, dir) = broker_database::tests::fixture();
+            let socket = dir.join("invalid-destination.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+            assert_ne!(uid, 0);
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut len = [0; 2];
+                stream.read_exact(&mut len).await.unwrap();
+                let mut admission = vec![0; usize::from(u16::from_be_bytes(len))];
+                stream.read_exact(&mut admission).await.unwrap();
+                assert_eq!(admission[0], 1);
+                stream.write_all(&[0, 1, 1]).await.unwrap();
+                let mut byte = [0; 1];
+                assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
+            });
+            let client = Client::connect(&socket, uid, &[b'x'; 43]).await.unwrap();
+            let loss = client.loss_signal();
+            assert_eq!(client.create(uri).await.err().unwrap().kind(), io::ErrorKind::InvalidData);
+            timeout(Duration::from_secs(3), loss.wait()).await.unwrap();
+            timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test]
     async fn malformed_final_heartbeat_is_protocol_failure() {
         malformed_final_reply(vec![2, 0], false).await;
     }
@@ -446,6 +525,8 @@ impl Client {
     /// Request a warning. The returned text is untrusted broker data, not a
     /// user confirmation; it must not be logged.
     pub async fn create(mut self, url: &str) -> io::Result<Self> {
+        let url = super::login_attempt::canonical(url).ok_or_else(rejected)?;
+        let url = url.as_str();
         if self.attempt.is_some() || !super::broker_frame::allowed(1 + url.len()) {
             return Err(rejected());
         }
