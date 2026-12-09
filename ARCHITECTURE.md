@@ -1,5 +1,14 @@
 # Aurora Viewer architecture
 
+The test-only `aurora-net::browser_bridge::udp_relay_fixture` uses bound IPv4
+loopback sockets, a fixed source and destination, LLUDP framing checks and
+packet, byte, buffer and time limits. Invalid and untrusted-source datagrams
+consume the budgets; the first datagram beyond a budget is received but not
+forwarded. It observes the existing session close signal, not independent
+database revocation; cancellation may race a send and cannot retract one already
+started. Socket addresses and framing authenticate neither peers nor bodies.
+The fixture does not test a browser transport and no production service invokes it.
+
 The opt-in `aurora-net` feature `browser-lludp-validation` exposes a disconnected
 browser bridge adapter that bounds QUIC records and parses their unchanged
 datagrams with `aurora_msg`. It owns no transport or circuit and does not

@@ -69,6 +69,10 @@ mod loopback_policy;
 #[cfg(test)]
 mod endpoint_fixture;
 
+// Real sockets, but only synthetic IPv4 loopback fixtures, never a service.
+#[cfg(test)]
+mod udp_relay_fixture;
+
 // Explicitly offline-only until a separately authenticated UI consent boundary
 // and deployment policy exist. This listener never grants network authority.
 #[cfg(all(test, target_os = "linux"))]
