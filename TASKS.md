@@ -1,4 +1,10 @@
 # Aurora Viewer — task tracking
+- 🔧 Synthetic account browser lifecycle harness (`8124758a3`): the human
+  reports all 11 assertions passed in Chromium/in-app, including account gate,
+  warning, socket close, hide/show, stale check, fresh revalidation and logout
+  pending. Fetch, WebSocket and visibility were synthetic; rendering was
+  unavailable without Wasm. This does not validate real transport, native tab
+  visibility, rendering or an account service.
 - 🔧 Experimental browser account bridge control (offline integration): fixed deployment WSS opt-in, live-session CSRF ticket, canonical HTTP warning and explicit one-attempt assertion through the existing control client. Bounded single-flight account revalidation suspends controls; peer disconnect clears the warning. Synthetic tests only; trusted consent, real transport lifecycle and grid login remain unavailable. Issuance remains disabled by default.
   The human reports 25 Node tests passed and independent re-review accepted
   the disconnected synthetic assertion. The UI is disabled by default;

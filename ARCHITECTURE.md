@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The human reports that all 11 assertions of the `8124758a3` synthetic account
+browser lifecycle harness passed in Chromium/in-app: account gate, warning,
+socket close, hide/show, stale check, fresh revalidation and pending logout.
+Fetch, WebSocket and visibility were synthetic and the renderer unavailable
+without Wasm. This does not validate real transport, native tab visibility,
+rendering or an account service.
+
 The human reports that 25 Node tests passed for the experimental browser
 account bridge UI and independent re-review accepted its disconnected
 synthetic assertion. The UI is disabled by default; production authenticated
