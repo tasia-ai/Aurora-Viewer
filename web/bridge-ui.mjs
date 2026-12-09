@@ -10,7 +10,7 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
   const destination = root.querySelector("#bridge-destination");
   const status = root.querySelector("#bridge-status");
   const input = document.getElementById("grid-uri");
-  let generation = 0, client = null, abort = null, warning = null, enabled = true, expiry = null;
+  let generation = 0, client = null, abort = null, warning = null, enabled = true, expiry = null, owner = null;
   let address;
   try {
     const url = new URL(endpoint);
@@ -27,6 +27,7 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
     abort = null;
     client?.logout();
     client = null;
+    owner = null;
     warning = null;
     destination.textContent = "";
     status.textContent = "";
@@ -47,6 +48,7 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
     close();
     const session = getSession();
     if (!session?.csrf) { status.textContent = "A live account session is required."; return; }
+    owner = session;
     const uri = input.value;
     const id = generation;
     abort = new AbortController();
@@ -59,19 +61,25 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
         headers: { "Content-Type": "application/json", "X-Tasia-CSRF": session.csrf },
         body: "{}", signal: abort.signal,
       });
+      if (id !== generation || getSession() !== session) { if (id === generation) close(); return; }
       if (!response.ok) throw new Error();
       const payload = await response.json();
-      if (id !== generation || getSession() !== session) return;
+      if (id !== generation || getSession() !== session) { if (id === generation) close(); return; }
       const connected = await ControlClient.connect(address, payload.ticket, {
         signal: abort.signal,
         onClose: () => {
           if (id === generation) {
+            const sameSession = getSession() === session;
             close();
-            status.textContent = "Control connection closed.";
+            if (sameSession) status.textContent = "Control connection closed.";
           }
         },
       });
-      if (id !== generation || getSession() !== session) { connected.close(); return; }
+      if (id !== generation || getSession() !== session) {
+        if (id === generation) close();
+        connected.close();
+        return;
+      }
       client = connected;
       // Start before sending the attempt: shorter than the broker's 20 s
       // lifetime even when its reply is delayed. Never extend on response.
@@ -91,20 +99,34 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
       confirm.hidden = false;
       status.textContent = "HTTP is unencrypted. Confirm only this exact destination.";
     } catch {
-      if (id === generation) { close(); status.textContent = "Control unavailable or cancelled."; }
+      if (id === generation) {
+        const sameSession = getSession() === session;
+        close();
+        if (sameSession) status.textContent = "Control unavailable or cancelled.";
+      }
     }
   });
   confirm.addEventListener("click", async () => {
-    if (!enabled || !client || warning === null || !getSession()) return;
+    if (!enabled || !client || warning === null) return;
+    if (getSession() !== owner) { close(); return; }
     const id = generation, shown = warning, session = getSession();
     warning = null;
     confirm.hidden = true;
     try {
       await client.confirm(shown);
       if (id === generation && getSession() !== session) { close(); return; }
-      if (id === generation) status.textContent = "Assertion sent. This is not trusted consent or a grid login.";
+      if (id === generation) {
+        // A completed assertion has no further control action: close now and
+        // retain only its result message, not the preparation timer or socket.
+        close();
+        status.textContent = "Assertion sent. This is not trusted consent or a grid login.";
+      }
     } catch {
-      if (id === generation) { close(); status.textContent = "Control unavailable or cancelled."; }
+      if (id === generation) {
+        const sameSession = getSession() === session;
+        close();
+        if (sameSession) status.textContent = "Control unavailable or cancelled.";
+      }
     }
   });
   return { close, setEnabled };

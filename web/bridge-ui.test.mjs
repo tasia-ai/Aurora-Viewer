@@ -27,8 +27,9 @@ function fixture(endpoint = "wss://broker.invalid/control", timers = {}) {
   elements["grid-uri"].value = "http://EXAMPLE.invalid:80/login?x=1";
   let session = { csrf: "synthetic" }, requests = [];
   const bridge = installBridge(root, { base: "https://account.invalid/", endpoint,
-    getSession: () => session, ...timers,
+    getSession: () => session,
     fetcher: async (url, options) => { requests.push({ url, options }); return { ok: true, json: async () => ({ ticket: "a".repeat(43) }) }; },
+    ...timers,
   });
   return { elements, root, requests, bridge, lose: () => { session = null; } };
 }
@@ -137,4 +138,41 @@ test("prepared state expires on its original bounded timer and clears on edit", 
   stale();
   assert.equal(f.elements["bridge-status"].textContent, "");
   assert.equal(pending.size, 0);
+});
+test("completed HTTP assertion closes control and cancels its preparation timer", async () => {
+  const pending = new Map();
+  const timers = { schedule: fn => { pending.set(1, fn); return 1; }, unschedule: id => pending.delete(id) };
+  const f = fixture(undefined, timers), socket = await warning(f);
+  const stale = pending.get(1);
+  f.elements["bridge-confirm"].click();
+  socket.reply({ type: "AssertionAccepted" }); await tick();
+  assert.equal(pending.size, 0);
+  assert.equal(socket.readyState, 3);
+  assert.equal(f.elements["bridge-cancel"].hidden, true);
+  assert.equal(f.elements["bridge-destination"].textContent, "");
+  const status = f.elements["bridge-status"].textContent;
+  assert.match(status, /not trusted consent/);
+  stale();
+  assert.equal(f.elements["bridge-status"].textContent, status);
+});
+test("session loss during ticket and admission resets the current UI", async () => {
+  let release;
+  const f = fixture(undefined, { fetcher: () => new Promise(resolve => { release = resolve; }) });
+  f.elements["bridge-start"].click();
+  f.lose();
+  release({ ok: true, json: async () => ({ ticket: "a".repeat(43) }) });
+  await tick();
+  assert.equal(f.elements["bridge-start"].disabled, false);
+  assert.equal(f.elements["bridge-cancel"].hidden, true);
+  assert.equal(f.elements["bridge-status"].textContent, "");
+
+  const g = fixture();
+  g.elements["bridge-start"].click(); await tick();
+  const socket = Socket.last;
+  socket.open(); g.lose(); socket.reply({ type: "Admitted" }); await tick();
+  assert.equal(socket.readyState, 3);
+  assert.equal(socket.frames.some(frame => frame.type === "Attempt"), false);
+  assert.equal(g.elements["bridge-start"].disabled, false);
+  assert.equal(g.elements["bridge-cancel"].hidden, true);
+  assert.equal(g.elements["bridge-status"].textContent, "");
 });
