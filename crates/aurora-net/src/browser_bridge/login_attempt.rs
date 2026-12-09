@@ -271,6 +271,19 @@ impl<'a> Attempt<'a> {
         *self.id.attempt.as_bytes()
     }
 
+    /// HTTPS preparation is only a live, local test state, not login authority.
+    pub(super) async fn prepared_https(&mut self) -> Option<&str> {
+        if self.state != ConsentState::Fresh
+            || self.uri.scheme() != "https"
+            || Instant::now() >= self.expires
+            || !self.session.live().await
+            || Instant::now() >= self.expires
+        {
+            return None;
+        }
+        Some(self.uri.as_str())
+    }
+
     /// Returns the canonical destination that must be displayed in the warning.
     pub(super) async fn warning(&mut self) -> Option<&str> {
         if self.state != ConsentState::Fresh {

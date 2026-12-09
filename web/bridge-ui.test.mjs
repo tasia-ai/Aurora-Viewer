@@ -91,3 +91,26 @@ test("suspension blocks new attempts until re-enabled", async () => {
   f.bridge.setEnabled(true);
   assert.equal(f.elements["bridge-start"].disabled, false);
 });
+test("HTTPS reaches only the disabled test state and rejects a warning reply", async () => {
+  let f = fixture();
+  f.elements["grid-uri"].value = "https://example.invalid/login";
+  f.elements["bridge-start"].click(); await tick();
+  let socket = Socket.last;
+  socket.open(); socket.reply({ type: "Admitted" }); await tick();
+  socket.reply({ type: "Prepared", url: "https://example.invalid/login" }); await tick();
+  assert.match(f.elements["bridge-status"].textContent, /testing only.*disabled/);
+  assert.equal(f.elements["bridge-confirm"].hidden, true);
+  f.bridge.close();
+  f = fixture(); f.elements["grid-uri"].value = "https://example.invalid/login";
+  f.elements["bridge-start"].click(); await tick();
+  socket = Socket.last; socket.open(); socket.reply({ type: "Admitted" }); await tick();
+  socket.reply({ type: "Warning", url: "https://example.invalid/login" }); await tick();
+  assert.equal(socket.readyState, 3);
+});
+test("HTTPS prepared destination mismatch closes the connection", async () => {
+  const f = fixture(); f.elements["grid-uri"].value = "https://example.invalid/login";
+  f.elements["bridge-start"].click(); await tick();
+  const socket = Socket.last; socket.open(); socket.reply({ type: "Admitted" }); await tick();
+  socket.reply({ type: "Prepared", url: "https://other.invalid/login" }); await tick();
+  assert.equal(socket.readyState, 3);
+});

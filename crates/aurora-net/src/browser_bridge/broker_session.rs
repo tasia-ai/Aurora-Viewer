@@ -194,7 +194,8 @@ async fn connected<S: SessionHandle>(
 
 // Wire format: create [3, UTF-8 URL], cancel [4, 16-byte attempt id],
 // confirm [5, id, exact displayed UTF-8 URL]. The create response is
-// [3, id, 1, canonical warning URL]. No URL or identifier is logged.
+// [3, id, 1, canonical HTTP warning URL] or [3, id, 2, canonical HTTPS URL].
+// The latter is a disabled test-only prepared state, never login authority.
 async fn control<'a>(
     frame: &[u8],
     bound: &'a BoundSession,
@@ -204,11 +205,17 @@ async fn control<'a>(
         let uri = std::str::from_utf8(&frame[1..]).map_err(|_| rejected())?;
         let mut created = bound.attempt(uri, Duration::from_secs(20)).await.ok_or_else(rejected)?;
         let id = created.wire_id();
-        let uri = created.warning().await.ok_or_else(rejected)?;
+        let is_http = super::login_attempt::canonical(uri).ok_or_else(rejected)?.scheme() == "http";
+        let uri = if is_http {
+            created.warning().await
+        } else {
+            created.prepared_https().await
+        }
+        .ok_or_else(rejected)?;
         let mut response = Vec::with_capacity(18 + uri.len());
         response.push(3);
         response.extend_from_slice(&id);
-        response.push(1);
+        response.push(if is_http { 1 } else { 2 });
         response.extend_from_slice(uri.as_bytes());
         if !super::broker_frame::allowed(response.len()) {
             return Err(rejected());

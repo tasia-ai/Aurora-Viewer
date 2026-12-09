@@ -370,3 +370,16 @@ the saved grids.
 Grid login URIs may be `http://` or `https://`. The bridge must accept both and
 ask the user explicitly before sending anything over plain `http`, the same rule
 the Android client follows.
+# Experimental control protocol compatibility
+
+The local fixture's unversioned create response uses discriminator 1 for an
+exact canonical HTTP warning and 2 for an exact canonical HTTPS destination.
+Its WebSocket adapter sends `Warning` and `Prepared`, respectively. A
+`Prepared` response is a disabled test-only state: no grid request, password,
+login, or trusted consent is involved. HTTP requires a separate exact warning
+assertion, which itself is not authenticated consent. An older peer may reject
+HTTPS or close on the new discriminator; mixed versions must fail closed, not
+reinterpret either response. The protocol has no version negotiation and is
+not production-ready. Session expiry, disconnect, cancellation and edits
+invalidate the attempt; production egress and authenticated consent require
+separate design and validation.

@@ -26,6 +26,7 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
     client = null;
     warning = null;
     destination.textContent = "";
+    status.textContent = "";
     confirm.hidden = true;
     cancel.hidden = true;
     start.disabled = !enabled;
@@ -70,7 +71,11 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
       if (id !== generation || getSession() !== session) { connected.close(); return; }
       client = connected;
       const shown = await client.attempt(uri);
-      if (id !== generation || getSession() !== session) return;
+      if (id !== generation || getSession() !== session) { if (id === generation) close(); return; }
+      if (shown === null) {
+        status.textContent = "HTTPS prepared for testing only. Login is disabled; no grid connection was made.";
+        return;
+      }
       warning = shown;
       destination.textContent = shown;
       confirm.hidden = false;
@@ -81,11 +86,12 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
   });
   confirm.addEventListener("click", async () => {
     if (!enabled || !client || warning === null || !getSession()) return;
-    const id = generation, shown = warning;
+    const id = generation, shown = warning, session = getSession();
     warning = null;
     confirm.hidden = true;
     try {
       await client.confirm(shown);
+      if (id === generation && getSession() !== session) { close(); return; }
       if (id === generation) status.textContent = "Assertion sent. This is not trusted consent or a grid login.";
     } catch {
       if (id === generation) { close(); status.textContent = "Control unavailable or cancelled."; }

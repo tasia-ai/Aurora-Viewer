@@ -70,6 +70,34 @@ mod tests {
 
     struct Authority(Option<broker_session::BoundSession>);
 
+    #[tokio::test]
+    async fn https_is_prepared_without_a_warning_or_confirmation() {
+        let (worker, db, dir) = broker_database::tests::fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let socket = dir.join("https-test.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            broker_session::run(Peer::authenticate(stream, uid).unwrap(), Authority(Some(session))).await
+        });
+        let client = Client::connect(&socket, uid, &[b'x'; 43])
+            .await
+            .unwrap()
+            .create("https://example.invalid/login")
+            .await
+            .unwrap();
+        assert_eq!(client.warning(), None);
+        assert_eq!(client.prepared_https(), Some("https://example.invalid/login"));
+        let client = client.cancel().await.unwrap();
+        assert!(client.prepared_https().is_none());
+        drop(client);
+        assert!(server.await.unwrap().is_err());
+        drop((worker, db));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     impl broker_session::Authority for Authority {
         type Session = broker_session::BoundSession;
 
@@ -476,7 +504,8 @@ mod tests {
 
 struct Attempt {
     id: [u8; 16],
-    warning: String,
+    warning: Option<String>,
+    destination: String,
     confirmed: bool,
 }
 
@@ -533,18 +562,22 @@ impl Client {
         let mut frame = vec![3];
         frame.extend_from_slice(url.as_bytes());
         let reply = self.exchange(&frame, 3).await?;
-        if reply.len() <= 18 || reply[17] != 1 {
+        if reply.len() <= 18 {
             return Err(rejected());
         }
         let id = reply[1..17].try_into().map_err(|_| rejected())?;
         let warning = std::str::from_utf8(&reply[18..]).map_err(|_| rejected())?.to_owned();
-        if !super::login_attempt::warning_matches(url, &warning) {
+        let is_http = url.starts_with("http://");
+        if (is_http && (reply[17] != 1 || !super::login_attempt::warning_matches(url, &warning)))
+            || (!is_http && (reply[17] != 2 || warning != url))
+        {
             return Err(rejected());
         }
         self.finish()?;
         self.attempt = Some(Attempt {
             id,
-            warning,
+            destination: url.to_owned(),
+            warning: is_http.then_some(warning),
             confirmed: false,
         });
         Ok(self)
@@ -554,15 +587,25 @@ impl Client {
         if *self.revocation().borrow() {
             None
         } else {
-            self.attempt.as_ref().map(|a| a.warning.as_str())
+            self.attempt.as_ref().and_then(|a| a.warning.as_deref())
         }
+    }
+
+    pub fn prepared_https(&self) -> Option<&str> {
+        if *self.revocation().borrow() {
+            return None;
+        }
+        self.attempt
+            .as_ref()
+            .filter(|a| a.warning.is_none())
+            .map(|a| a.destination.as_str())
     }
 
     /// Sends an assertion only. Until authenticated UI is integrated, a
     /// successful response must never be treated as proof of user consent.
     pub async fn confirm_untrusted(mut self, displayed: &str) -> io::Result<Self> {
         let attempt = self.attempt.as_ref().ok_or_else(rejected)?;
-        if attempt.confirmed || displayed != attempt.warning || !super::broker_frame::allowed(17 + displayed.len()) {
+        if attempt.confirmed || attempt.warning.as_deref() != Some(displayed) || !super::broker_frame::allowed(17 + displayed.len()) {
             return Err(rejected());
         }
         let mut frame = vec![5];

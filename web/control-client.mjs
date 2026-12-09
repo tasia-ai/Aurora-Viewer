@@ -24,10 +24,10 @@ function bounded(value) {
 // canonical URLs, not a broker-provided display label or an unparsed string.
 function warningDestination(value) {
     if (!bounded(value) || /[\u0000-\u0020\u007f\\#]/u.test(value) || /%(?:0[0-9a-f]|1[0-9a-f]|20|7f)/iu.test(value) ||
-        !/^http:\/\/[^/?#@]+(?:[/?]|$)/iu.test(value)) throw new Error("Invalid warning destination");
+        !/^https?:\/\/[^/?#@]+(?:[/?]|$)/iu.test(value)) throw new Error("Invalid warning destination");
     let url;
     try { url = new URL(value); } catch { throw new Error("Invalid warning destination"); }
-    if (url.protocol !== "http:" || !url.hostname || url.username || url.password ||
+    if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password ||
         url.hash || url.port === "0" || !bounded(url.href)) {
         throw new Error("Invalid warning destination");
     }
@@ -45,7 +45,7 @@ function parseReply(data) {
     if (!value || Array.isArray(value) || typeof value !== "object") throw new Error("Invalid reply");
     const keys = Object.keys(value).sort().join(",");
     if (keys === "type" && ["Admitted", "AssertionAccepted", "Cancelled"].includes(value.type)) return value;
-    if (keys === "type,url" && value.type === "Warning" && bounded(value.url)) return value;
+    if (keys === "type,url" && ["Warning", "Prepared"].includes(value.type) && bounded(value.url)) return value;
     throw new Error("Invalid reply");
 }
 
@@ -154,7 +154,8 @@ export class ControlClient {
         const intended = warningDestination(url);
         const generation = this.#generation;
         this.#state = "busy";
-        const reply = await this.#request({ type: "Attempt", url: intended }, "Warning");
+        const secure = new URL(intended).protocol === "https:";
+        const reply = await this.#request({ type: "Attempt", url: intended }, secure ? "Prepared" : "Warning");
         this.#checkGeneration(generation);
         let received;
         try { received = warningDestination(reply.url); } catch { this.#finish(); throw new Error("Invalid warning destination"); }
@@ -164,9 +165,9 @@ export class ControlClient {
             this.#finish();
             throw new Error("Warning destination mismatch");
         }
-        this.#warning = reply.url;
-        this.#state = "warning";
-        return reply.url;
+        this.#warning = secure ? null : reply.url;
+        this.#state = secure ? "prepared" : "warning";
+        return secure ? null : reply.url;
     }
 
     async confirm(displayed) {

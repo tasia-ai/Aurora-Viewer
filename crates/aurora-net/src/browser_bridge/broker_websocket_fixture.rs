@@ -47,6 +47,9 @@ enum Reply<'a> {
     Warning {
         url: &'a str,
     },
+    Prepared {
+        url: &'a str,
+    },
     /// This reports only a browser assertion, never authenticated consent.
     AssertionAccepted,
     Cancelled,
@@ -175,8 +178,13 @@ async fn connection(stream: TcpStream, origin: &str, broker: PathBuf, uid: u32) 
             Control::Attempt { url } => {
                 let loss = client.loss_signal();
                 client = while_live(loss, client.create(&url)).await?.ok()?;
-                let warning = client.warning()?;
-                while_live(client.loss_signal(), send(&mut socket, &Reply::Warning { url: warning })).await??;
+                let reply = match client.warning() {
+                    Some(warning) => Reply::Warning { url: warning },
+                    None => Reply::Prepared {
+                        url: client.prepared_https()?,
+                    },
+                };
+                while_live(client.loss_signal(), send(&mut socket, &reply)).await??;
             }
             Control::Confirm { displayed } => {
                 let loss = client.loss_signal();
