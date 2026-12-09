@@ -1,5 +1,20 @@
 # Aurora Viewer architecture
 
+The private `aurora-net::browser_bridge::outbound_policy` login transport is
+disabled: its owned, non-cloneable attempt has no production mint or caller.
+The pinned request keeps the canonical URI, including its opaque, potentially
+sensitive query; neither URI, body nor underlying errors may be logged. HTTP
+requires an exact canonical warning match, but that comparison is not proof of
+trusted user consent. Before connecting this building block, implement a trusted
+descriptor mint bound to the broker attempt and authenticated user action,
+independent egress firewall restrictions, admission/rate limits, and a live
+revocation source tied to the connection. Public-address filtering and DNS pinning
+are defense in depth, not a complete anti-SSRF boundary: routing, NAT and network
+policy can make apparently public destinations sensitive. Cancellation drops the
+in-flight future and discards its result; it cannot recall bytes already handed
+to the network or undo remote processing, and DNS work may continue after timeout.
+No live grid transport is enabled.
+
 The human reports that all 11 assertions of the `8124758a3` synthetic account
 browser lifecycle harness passed in Chromium/in-app: account gate, warning,
 socket close, hide/show, stale check, fresh revalidation and pending logout.

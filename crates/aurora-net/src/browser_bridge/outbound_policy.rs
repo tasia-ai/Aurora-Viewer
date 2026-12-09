@@ -1,4 +1,4 @@
-//! Test-only disconnected outbound transport. It is not a production authority.
+//! Private, disabled transport. No production code can mint an attempt.
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -20,6 +20,27 @@ enum Failure {
     Transport,
     Redirect,
     TooLarge,
+    Cancelled,
+}
+
+// Intentionally neither Clone nor serializable. No production constructor exists:
+// a future trusted mint must bind this to the broker attempt and user action.
+struct LoginAttempt {
+    candidate: Candidate,
+    #[cfg(test)]
+    loopback: Option<SocketAddr>,
+}
+
+async fn login<F>(attempt: LoginAttempt, body: Vec<u8>, cancel: F) -> Result<Vec<u8>, Failure>
+where
+    F: Future<Output = ()>,
+{
+    tokio::select! {
+        biased;
+        _ = cancel => Err(Failure::Cancelled),
+        result = tokio::time::timeout(DEADLINE, post_inner(attempt, body)) =>
+            result.map_err(|_| Failure::Transport)?,
+    }
 }
 
 async fn guarded_lookup<F>(slots: Arc<tokio::sync::Semaphore>, timeout: Duration, lookup: F) -> Result<Vec<IpAddr>, Failure>
@@ -37,17 +58,31 @@ where
         .map_err(|_| Failure::Resolution)?
 }
 
+#[cfg(test)]
 async fn post(input: &str, http_consent: Option<&str>, body: Vec<u8>) -> Result<Vec<u8>, Failure> {
-    tokio::time::timeout(DEADLINE, post_inner(input, http_consent, body))
-        .await
-        .map_err(|_| Failure::Transport)?
+    let candidate = Candidate::parse(input, http_consent).ok_or(Failure::Denied)?;
+    login(LoginAttempt { candidate, loopback: None }, body, std::future::pending()).await
 }
 
-async fn post_inner(input: &str, http_consent: Option<&str>, body: Vec<u8>) -> Result<Vec<u8>, Failure> {
+async fn post_inner(attempt: LoginAttempt, body: Vec<u8>) -> Result<Vec<u8>, Failure> {
     if body.len() > MAX_REQUEST {
         return Err(Failure::TooLarge);
     }
-    let candidate = Candidate::parse(input, http_consent).ok_or(Failure::Denied)?;
+    let candidate = attempt.candidate;
+    #[cfg(test)]
+    if let Some(peer) = attempt.loopback {
+        if !peer.ip().is_loopback() || peer.port() != candidate.port {
+            return Err(Failure::Denied);
+        }
+        return send(
+            Pin {
+                destination: candidate.url,
+                peer,
+            },
+            body,
+        )
+        .await;
+    }
     let host = candidate.url.host_str().ok_or(Failure::Denied)?.trim_matches(['[', ']']);
     let addresses: Vec<IpAddr> = if let Ok(ip) = host.parse() {
         vec![ip]
@@ -82,16 +117,26 @@ async fn post_inner(input: &str, http_consent: Option<&str>, body: Vec<u8>) -> R
 }
 
 async fn send(pin: Pin, body: Vec<u8>) -> Result<Vec<u8>, Failure> {
-    send_with_root(pin, body, None).await
+    send_inner(
+        pin,
+        body,
+        #[cfg(test)]
+        None,
+    )
+    .await
 }
 
-// Root injection is available only in this test-only module.
+#[cfg(test)]
 async fn send_with_root(pin: Pin, body: Vec<u8>, root: Option<reqwest::Certificate>) -> Result<Vec<u8>, Failure> {
+    send_inner(pin, body, root).await
+}
+
+async fn send_inner(pin: Pin, body: Vec<u8>, #[cfg(test)] root: Option<reqwest::Certificate>) -> Result<Vec<u8>, Failure> {
     if body.len() > MAX_REQUEST {
         return Err(Failure::TooLarge);
     }
     let host = pin.destination.host_str().ok_or(Failure::Denied)?.trim_matches(['[', ']']);
-    let mut builder = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .no_proxy()
         .no_gzip()
         .no_brotli()
@@ -105,9 +150,12 @@ async fn send_with_root(pin: Pin, body: Vec<u8>, root: Option<reqwest::Certifica
         .connect_timeout(DNS_DEADLINE)
         .timeout(DEADLINE)
         .resolve(host, pin.peer);
-    if let Some(root) = root {
-        builder = builder.add_root_certificate(root);
-    }
+    #[cfg(test)]
+    let builder = if let Some(root) = root {
+        builder.add_root_certificate(root)
+    } else {
+        builder
+    };
     let client = builder.build().map_err(|_| Failure::Transport)?;
     let mut response = client
         .post(pin.destination)
@@ -132,7 +180,6 @@ async fn send_with_root(pin: Pin, body: Vec<u8>, root: Option<reqwest::Certifica
     Ok(result)
 }
 
-#[derive(Debug)]
 struct Candidate {
     url: reqwest::Url,
     port: u16,
@@ -312,6 +359,45 @@ mod tests {
         assert_eq!(send(pin, b"synthetic".to_vec()).await, Ok(b"ok".to_vec()));
         let request = String::from_utf8(task.await.expect("task")).expect("utf8").to_ascii_lowercase();
         assert!(request.contains(&format!("host: fixture.invalid:{port}\r\n")));
+    }
+
+    #[tokio::test]
+    async fn owned_attempt_runs_through_loopback_injection_and_keeps_query() {
+        let (pin, task) = fixture(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+        let uri = format!("{}?opaque=synthetic", pin.destination);
+        let attempt = LoginAttempt {
+            candidate: Candidate::parse(&uri, Some(&uri)).expect("fixture URI"),
+            loopback: Some(pin.peer),
+        };
+        assert_eq!(login(attempt, Vec::new(), std::future::pending()).await, Ok(b"ok".to_vec()));
+        let request = task.await.expect("fixture");
+        assert!(request.starts_with(b"POST /login?opaque=synthetic HTTP/1.1\r\n"));
+    }
+
+    #[tokio::test]
+    async fn cancellation_before_and_after_transmission_discards_result() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("fixture");
+        let peer = listener.local_addr().expect("address");
+        let uri = format!("http://fixture.invalid:{}/login", peer.port());
+        let make = || LoginAttempt {
+            candidate: Candidate::parse(&uri, Some(&uri)).expect("fixture URI"),
+            loopback: Some(peer),
+        };
+        assert_eq!(login(make(), Vec::new(), async {}).await, Err(Failure::Cancelled));
+        assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
+
+        let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+        let request = login(make(), b"synthetic".to_vec(), async {
+            let _ = cancelled.await;
+        });
+        let server = async {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut bytes = [0; 4096];
+            assert!(stream.read(&mut bytes).await.expect("read") > 0);
+            cancel.send(()).expect("cancel");
+        };
+        let (result, ()) = tokio::join!(request, server);
+        assert_eq!(result, Err(Failure::Cancelled));
     }
 
     #[tokio::test]

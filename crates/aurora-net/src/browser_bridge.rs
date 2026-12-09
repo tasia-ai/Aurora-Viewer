@@ -38,8 +38,9 @@ mod broker_protocol;
 #[cfg(any(target_os = "linux", test))]
 mod broker_frame;
 
-// Disconnected outbound transport prototype; unavailable in production builds.
-#[cfg(test)]
+// Private, unconstructible in production until a trusted mint is implemented.
+#[cfg(any(target_os = "linux", test))]
+#[allow(dead_code)]
 mod outbound_policy;
 
 // Disconnected prototype: fake sessions must not become production authority.

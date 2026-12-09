@@ -1,4 +1,8 @@
 # Aurora Viewer — task tracking
+- 🔧 Browser login transport building block: private owned attempt, pinned HTTP
+  and cancellation remain disconnected and have no production mint. Trusted
+  consent, broker binding, live revocation, rate limits and egress firewall are
+  prerequisites to enabling it; no grid traffic is performed.
 - 🔧 Synthetic account browser lifecycle harness (`8124758a3`): the human
   reports all 11 assertions passed in Chromium/in-app, including account gate,
   warning, socket close, hide/show, stale check, fresh revalidation and logout
