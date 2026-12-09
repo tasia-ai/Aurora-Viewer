@@ -1,5 +1,6 @@
 # Aurora Viewer — task tracking
-- 🔧 Standalone synthetic browser control client: typed WebSocket admission, correlated HTTP warnings, assertion and terminal cancellation with bounded messages, generation checks, explicit budget exhaustion and opt-in loopback WS. The human reports eight synthetic Node tests passed and independent review accepted the disconnected client. Actual browser-to-Rust-fixture verification is ongoing; production authentication, consent and egress remain open.
+- 🔧 Offline browser/broker integration harness: the human reports Chromium/in-app browser testing through a localhost-only forward to the Debian synthetic fixture passed admission, warning, synthetic assertion, cancellation, one-use replay rejection and logout, followed by DONE, with no console errors. No real account or grid was used. Production consent and egress remain open; launch and cleanup are documented in `browser/OFFLINE_INTEGRATION.md`.
+- 🔧 Standalone synthetic browser control client: typed WebSocket admission, correlated HTTP warnings, assertion and terminal cancellation with bounded messages, generation checks, explicit budget exhaustion and opt-in loopback WS. The human reports eight synthetic Node tests passed and independent review accepted the disconnected client. Production authentication, consent and egress remain open.
 - 🔧 Broker WebSocket control fixture (`48e537d81`): test-only Linux fixture;
   the human reports 62 tests passed on Debian as non-root using the exact locked
   standalone source bundle. Independent review found no disconnected blocker.

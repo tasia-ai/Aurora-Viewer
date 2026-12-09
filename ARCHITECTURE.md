@@ -2,9 +2,16 @@
 
 The standalone JavaScript browser control client is disconnected from the
 viewer and production authority. The human reports eight synthetic Node tests
-passed and independent review accepted the disconnected client. Actual
-browser-to-Rust-fixture verification is ongoing; production consent and egress
-are not provided.
+passed and independent review accepted the disconnected client.
+The manual `browser/offline-integration.html` harness drives the actual browser
+control client against the ignored Linux-only Rust broker WebSocket fixture;
+`browser/OFFLINE_INTEGRATION.md` describes its loopback-only launch and cleanup.
+It uses synthetic database records and is not a production consent authority.
+The human reports that Chromium/in-app browser testing through a localhost-only
+forward to the Debian fixture passed admission, warning, synthetic assertion,
+cancellation, one-use replay rejection and logout, followed by DONE, with no
+browser console errors. No real account or grid was used. Production consent
+and egress remain unimplemented.
 
 `browser/control-client.mjs` is a standalone browser WebSocket client for the
 typed synthetic broker control fixture. It is not viewer integration or a

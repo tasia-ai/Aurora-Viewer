@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offline broker integration</title>
+<h1>Offline synthetic broker integration</h1>
+<p>Local fixture only. No account or grid is contacted. Restart the fixture before each run.</p>
+<label>Fixture port <input id="port" inputmode="numeric" autocomplete="off"></label>
+<button id="run">Run synthetic test</button>
+<pre id="result" aria-live="polite"></pre>
+<script type="module">
+import { ControlClient } from "./control-client.mjs";
+
+const output = document.querySelector("#result");
+const log = text => { output.textContent += `${text}\n`; };
+document.querySelector("#run").addEventListener("click", async event => {
+    event.target.disabled = true;
+    output.textContent = "";
+    let client;
+    try {
+        const port = document.querySelector("#port").value;
+        if (!/^[0-9]{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw new Error("Invalid port");
+        const url = `ws://127.0.0.1:${port}/`;
+        const connect = letter => ControlClient.connect(url, letter.repeat(43), { allowLoopback: true });
+        const destination = "http://example.invalid/login";
+        client = await connect("a");
+        log("PASS admission");
+        const warning = await client.attempt(destination);
+        if (warning !== destination) throw new Error("Warning mismatch");
+        log(`PASS warning: ${warning}`);
+        await client.confirm(warning);
+        log("PASS synthetic assertion (not authenticated consent)");
+        client.logout();
+        client = await connect("b");
+        await client.attempt(destination);
+        client.cancel();
+        client = null;
+        log("PASS cancellation");
+        try {
+            client = await connect("a");
+            throw new Error("Replayed ticket was accepted");
+        } catch (error) {
+            if (client) throw error;
+            log("PASS one-use replay rejected");
+        }
+        client = await connect("c");
+        client.logout();
+        client = null;
+        log("PASS logout");
+        log("DONE");
+    } catch (error) {
+        log(`FAIL: ${error.message}`);
+    } finally {
+        client?.close();
+    }
+});
+</script>

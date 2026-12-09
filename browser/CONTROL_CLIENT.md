@@ -30,7 +30,8 @@ Run the entirely synthetic in-memory transport tests with:
 node --test browser/control-client.test.mjs
 ```
 
-These are not a real-browser or Rust-fixture integration test. The browser
+These are not a real-browser or Rust-fixture integration test. For the manual
+offline integration harness, see `OFFLINE_INTEGRATION.md`. The browser
 WebSocket API buffers complete inbound messages before dispatch, so the size
 check limits parsing, not the browser's underlying network allocation. A real
 deployment would additionally need server-side size limits, endpoint trust,

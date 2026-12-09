@@ -235,6 +235,52 @@ mod tests {
         ));
     }
 
+    // Explicit, bounded offline harness: the same broker, database authority and
+    // endpoint as the socket tests, with synthetic records only.
+    #[tokio::test]
+    #[ignore]
+    async fn manual_browser_offline_harness() {
+        let (worker, db, dir) = broker_database::tests::fixture();
+        db.execute("UPDATE sessions SET expires_at=unixepoch()+300", []).unwrap();
+        db.execute("UPDATE bridge_tickets SET expires_at=unixepoch()+300", []).unwrap();
+        for byte in [b'b', b'c'] {
+            let hash: String = Sha256::digest([byte; 43]).iter().map(|b| format!("{b:02x}")).collect();
+            db.execute(
+                "INSERT INTO bridge_tickets VALUES (?1,?2,unixepoch(),unixepoch()+300)",
+                rusqlite::params![hash, "a".repeat(64)],
+            )
+            .unwrap();
+        }
+        let path = dir.join("browser.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0, "run as non-root");
+        let broker = tokio::spawn(async move {
+            let mut tasks = tokio::task::JoinSet::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                if let Some(authority) = worker.session() {
+                    tasks.spawn(async move {
+                        if let Ok(peer) = Peer::authenticate(stream, uid) {
+                            let _ = broker_session::run(peer, authority).await;
+                        }
+                    });
+                }
+            }
+        });
+        let endpoint = Endpoint::bind("http://127.0.0.1:8765", path, uid).await.unwrap();
+        println!("OFFLINE_WS_PORT={}", endpoint.address().unwrap().port());
+        println!("OFFLINE_TEMP_DIR={}", dir.display());
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(endpoint.serve(stopped));
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        let _ = stop.send(Ok(()));
+        timeout(DEADLINE, server).await.unwrap().unwrap().unwrap();
+        broker.abort();
+        let _ = broker.await;
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn real_socket_control_one_use_cross_session_and_revocation() {
         let (worker, db, dir) = broker_database::tests::fixture();
