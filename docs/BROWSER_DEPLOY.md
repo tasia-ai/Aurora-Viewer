@@ -383,3 +383,7 @@ reinterpret either response. The protocol has no version negotiation and is
 not production-ready. Session expiry, disconnect, cancellation and edits
 invalidate the attempt; production egress and authenticated consent require
 separate design and validation.
+The browser clears the test status and closes its control connection after a
+15-second timer started before the attempt request, without extending it on
+reply. Browser scheduling may delay a timer in a suspended page; the broker's
+own 20-second attempt expiry remains authoritative and does not rely on UI.

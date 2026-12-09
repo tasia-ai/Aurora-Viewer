@@ -1,6 +1,6 @@
 # Aurora Viewer — task tracking
 - 🔧 Private browser login transport groundwork: move a connection-bound attempt into a one-shot descriptor with bounded admission, live checks, cancellation and deadline; no public endpoint or runtime egress. Synthetic loopback tests include barriers around the final check; Debian execution remains pending. Authenticated UI consent and an independent network firewall remain required before activation; cancellation cannot recall sent bytes or guarantee instantaneous revocation.
-- 🔧 Experimental offline browser broker HTTPS preparation: distinguish canonical HTTPS prepared state from the separate exact HTTP warning assertion; both remain test-only and cannot log in. Node fixtures pass; Rust/Linux execution, end-to-end testing and human validation remain pending.
+- 🔧 Experimental offline browser broker HTTPS preparation: distinguish canonical HTTPS prepared state from the separate exact HTTP warning assertion; both remain test-only and cannot log in. A shorter browser timer clears stale preparation, subject to browser timer throttling. Node fixtures pass; Rust/Linux execution, end-to-end testing and human validation remain pending.
 - 🔧 Browser login transport building block: private owned attempt, pinned HTTP
   and cancellation remain disconnected and have no production mint. Trusted
   consent, broker binding, live revocation, rate limits and egress firewall are

@@ -2,14 +2,15 @@
 // trusted consent; this page does not authorize or perform a grid login.
 import { ControlClient } from "./control-client.mjs";
 
-export function installBridge(root, { base, endpoint, getSession, fetcher = fetch }) {
+export function installBridge(root, { base, endpoint, getSession, fetcher = fetch,
+  schedule = setTimeout, unschedule = clearTimeout }) {
   const start = root.querySelector("#bridge-start");
   const confirm = root.querySelector("#bridge-confirm");
   const cancel = root.querySelector("#bridge-cancel");
   const destination = root.querySelector("#bridge-destination");
   const status = root.querySelector("#bridge-status");
   const input = document.getElementById("grid-uri");
-  let generation = 0, client = null, abort = null, warning = null, enabled = true;
+  let generation = 0, client = null, abort = null, warning = null, enabled = true, expiry = null;
   let address;
   try {
     const url = new URL(endpoint);
@@ -20,6 +21,8 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
   root.hidden = false;
   function close() {
     generation++;
+    if (expiry !== null) unschedule(expiry);
+    expiry = null;
     abort?.abort();
     abort = null;
     client?.logout();
@@ -70,6 +73,13 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
       });
       if (id !== generation || getSession() !== session) { connected.close(); return; }
       client = connected;
+      // Start before sending the attempt: shorter than the broker's 20 s
+      // lifetime even when its reply is delayed. Never extend on response.
+      expiry = schedule(() => {
+        if (id !== generation) return;
+        close();
+        status.textContent = "Test preparation expired. Start again.";
+      }, 15000);
       const shown = await client.attempt(uri);
       if (id !== generation || getSession() !== session) { if (id === generation) close(); return; }
       if (shown === null) {

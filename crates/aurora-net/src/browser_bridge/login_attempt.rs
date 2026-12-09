@@ -523,6 +523,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn https_preparation_rejects_expiry_revocation_and_changed_destination() {
+        let (worker, db, dir) = fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let uri = "https://example.invalid/login";
+        let mut attempt = session.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        assert_eq!(attempt.prepared_https().await, Some(uri));
+        assert!(!attempt.consume("https://example.invalid/other").await);
+        let mut expired = session.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        expired.expires = Instant::now();
+        assert!(expired.prepared_https().await.is_none());
+        assert!(!expired.consume(uri).await);
+        let mut revoked = session.attempt(uri, Duration::from_secs(2)).await.unwrap();
+        session.close();
+        assert!(revoked.prepared_https().await.is_none());
+        assert!(!revoked.consume(uri).await);
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn exact_uri_expiry_limits_and_revocation_fail_closed() {
         let (worker, db, dir) = fixture();
         let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();

@@ -335,6 +335,13 @@ mod tests {
         assert!(request(&mut two, &confirm).await.is_none());
         assert_eq!(request(&mut one, &confirm).await.unwrap()["type"], "AssertionAccepted");
         assert_eq!(request(&mut one, r#"{"type":"Cancel"}"#).await.unwrap()["type"], "Cancelled");
+        let prepared = request(&mut one, r#"{"type":"Attempt","url":"https://EXAMPLE.invalid:443/login?q=1"}"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            prepared,
+            serde_json::json!({"type":"Prepared","url":"https://example.invalid/login?q=1"})
+        );
         let mut disconnected = connect(addr, "https://viewer.example").await.unwrap();
         assert_eq!(request(&mut disconnected, &admit('c')).await.unwrap()["type"], "Admitted");
         assert!(request(&mut disconnected, r#"{"type":"Disconnect"}"#).await.is_none());

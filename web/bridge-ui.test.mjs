@@ -20,14 +20,14 @@ class Socket extends EventTarget {
 }
 globalThis.WebSocket = Socket;
 const tick = () => new Promise(resolve => setImmediate(resolve));
-function fixture(endpoint = "wss://broker.invalid/control") {
+function fixture(endpoint = "wss://broker.invalid/control", timers = {}) {
   const elements = Object.fromEntries(["bridge-start", "bridge-confirm", "bridge-cancel", "bridge-destination", "bridge-status", "grid-uri", "grid-saved"].map(id => [id, new Element()]));
   globalThis.document = { getElementById: id => elements[id] };
   const root = { hidden: true, querySelector: id => elements[id.slice(1)] };
   elements["grid-uri"].value = "http://EXAMPLE.invalid:80/login?x=1";
   let session = { csrf: "synthetic" }, requests = [];
   const bridge = installBridge(root, { base: "https://account.invalid/", endpoint,
-    getSession: () => session,
+    getSession: () => session, ...timers,
     fetcher: async (url, options) => { requests.push({ url, options }); return { ok: true, json: async () => ({ ticket: "a".repeat(43) }) }; },
   });
   return { elements, root, requests, bridge, lose: () => { session = null; } };
@@ -113,4 +113,28 @@ test("HTTPS prepared destination mismatch closes the connection", async () => {
   const socket = Socket.last; socket.open(); socket.reply({ type: "Admitted" }); await tick();
   socket.reply({ type: "Prepared", url: "https://other.invalid/login" }); await tick();
   assert.equal(socket.readyState, 3);
+});
+test("prepared state expires on its original bounded timer and clears on edit", async () => {
+  let next = 0;
+  const pending = new Map();
+  const timers = { schedule: (fn, delay) => { assert.equal(delay, 15000); pending.set(++next, fn); return next; },
+    unschedule: id => pending.delete(id) };
+  const f = fixture(undefined, timers); f.elements["grid-uri"].value = "https://example.invalid/login";
+  f.elements["bridge-start"].click(); await tick();
+  let socket = Socket.last; socket.open(); socket.reply({ type: "Admitted" }); await tick();
+  const expiry = [...pending.values()][0];
+  socket.reply({ type: "Prepared", url: "https://example.invalid/login" }); await tick();
+  assert.equal(pending.size, 1);
+  expiry();
+  assert.equal(socket.readyState, 3);
+  assert.match(f.elements["bridge-status"].textContent, /expired/);
+  assert.equal(f.elements["bridge-confirm"].hidden, true);
+  assert.equal(pending.size, 0);
+  f.elements["bridge-start"].click(); await tick();
+  socket = Socket.last; socket.open(); socket.reply({ type: "Admitted" }); await tick();
+  const stale = [...pending.values()][0];
+  f.elements["grid-uri"].dispatchEvent(new Event("input"));
+  stale();
+  assert.equal(f.elements["bridge-status"].textContent, "");
+  assert.equal(pending.size, 0);
 });

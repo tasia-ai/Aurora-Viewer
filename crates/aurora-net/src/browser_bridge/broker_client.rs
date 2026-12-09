@@ -71,6 +71,51 @@ mod tests {
     struct Authority(Option<broker_session::BoundSession>);
 
     #[tokio::test]
+    async fn malformed_and_old_broker_create_replies_fail_closed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (request, discriminator, response) in [
+            ("https://example.invalid/login", 1, "https://example.invalid/login"),
+            ("http://example.invalid/login", 2, "http://example.invalid/login"),
+            ("https://example.invalid/login", 2, "https://other.invalid/login"),
+            ("https://example.invalid/login", 2, "http://example.invalid/login"),
+            ("https://example.invalid/login", 0, "https://example.invalid/login"),
+        ] {
+            let (_, db, dir) = broker_database::tests::fixture();
+            let path = dir.join("bad-reply.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+            assert_ne!(uid, 0);
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                for admission in [true, false] {
+                    let mut size = [0; 2];
+                    stream.read_exact(&mut size).await.unwrap();
+                    let mut frame = vec![0; usize::from(u16::from_be_bytes(size))];
+                    stream.read_exact(&mut frame).await.unwrap();
+                    let reply = if admission {
+                        vec![1]
+                    } else {
+                        let mut reply = vec![3];
+                        reply.extend_from_slice(&[7; 16]);
+                        reply.push(discriminator);
+                        reply.extend_from_slice(response.as_bytes());
+                        reply
+                    };
+                    stream.write_all(&(reply.len() as u16).to_be_bytes()).await.unwrap();
+                    stream.write_all(&reply).await.unwrap();
+                }
+                let mut byte = [0; 1];
+                let _ = stream.read(&mut byte).await;
+            });
+            let client = Client::connect(&path, uid, &[b'x'; 43]).await.unwrap();
+            assert!(client.create(request).await.is_err());
+            timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test]
     async fn https_is_prepared_without_a_warning_or_confirmation() {
         let (worker, db, dir) = broker_database::tests::fixture();
         let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
