@@ -5,9 +5,8 @@
 //! still enforce revocation throughout any future network operation. Warning
 //! and confirmation are caller assertions, not authenticated user actions.
 //! `consume` returns only a point-in-time boolean, never egress authority.
-//! The broker uses this handle for heartbeat liveness only; attempts must not
-//! authorize transport until an authenticated UI/action path, egress policy
-//! and in-flight revocation exist.
+//! The private transport descriptor remains disconnected until authenticated
+//! UI consent and independent egress enforcement exist.
 
 use super::broker_database::SessionAuthority;
 use aurora_account_authority::Binding;
@@ -50,6 +49,34 @@ pub(super) struct Attempt<'a> {
     expires: Instant,
     id: Correlation,
     state: ConsentState,
+}
+
+// Private, non-serializable and non-cloneable. This is only an intermediate
+// descriptor, not authenticated consent or permission to enable egress.
+pub(super) struct TransportDescriptor<'a> {
+    session: &'a BoundSession,
+    _slot: AttemptSlot<'a>,
+    uri: reqwest::Url,
+    expires: Instant,
+}
+
+pub(super) struct TransportGuard<'a> {
+    pub(super) session: &'a BoundSession,
+    pub(super) expires: Instant,
+    _slot: AttemptSlot<'a>,
+}
+
+impl<'a> TransportDescriptor<'a> {
+    pub(super) fn split(self) -> (reqwest::Url, TransportGuard<'a>) {
+        (
+            self.uri,
+            TransportGuard {
+                session: self.session,
+                expires: self.expires,
+                _slot: self._slot,
+            },
+        )
+    }
 }
 
 // One pending attempt per connection, including while its creation is awaiting
@@ -108,6 +135,18 @@ pub(super) fn warning_matches(input: &str, warning: &str) -> bool {
 }
 
 impl BoundSession {
+    pub(super) async fn cancelled(&self) {
+        let mut signal = self.close_signal.subscribe();
+        if *signal.borrow() {
+            return;
+        }
+        let _ = signal.changed().await;
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
     #[cfg(test)]
     pub(super) fn attempt_is_active(&self) -> bool {
         self.attempt_active.load(Ordering::Acquire)
@@ -204,7 +243,25 @@ impl BoundSession {
     }
 }
 
-impl Attempt<'_> {
+impl<'a> Attempt<'a> {
+    // The existing HTTP confirmation is an untrusted caller assertion. This
+    // conversion must never be treated as production UI consent.
+    pub(super) fn into_transport(self) -> Option<TransportDescriptor<'a>> {
+        if self.state == ConsentState::Rejected
+            || (self.uri.scheme() == "http" && self.state != ConsentState::Approved)
+            || Instant::now() >= self.expires
+            || self.session.is_closed()
+        {
+            return None;
+        }
+        Some(TransportDescriptor {
+            session: self.session,
+            _slot: self._slot,
+            uri: self.uri,
+            expires: self.expires,
+        })
+    }
+
     pub(super) fn wire_id(&self) -> [u8; 16] {
         *self.id.attempt.as_bytes()
     }

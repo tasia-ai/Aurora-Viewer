@@ -38,7 +38,7 @@ mod broker_protocol;
 #[cfg(any(target_os = "linux", test))]
 mod broker_frame;
 
-// Private, unconstructible in production until a trusted mint is implemented.
+// Private groundwork only; no broker command calls the bound operation.
 #[cfg(any(target_os = "linux", test))]
 #[allow(dead_code)]
 mod outbound_policy;

@@ -1,4 +1,4 @@
-//! Private, disabled transport. No production code can mint an attempt.
+//! Private, disconnected transport. Caller assertions are not trusted consent.
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -11,6 +11,8 @@ const DEADLINE: Duration = Duration::from_secs(15);
 const DNS_DEADLINE: Duration = Duration::from_secs(3);
 const MAX_RESOLVERS: usize = 8;
 static RESOLVERS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+const MAX_OPERATIONS: usize = 16;
+static OPERATIONS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
 
 // Deliberately carries no URL, response body, or underlying error.
 #[derive(Debug, PartialEq, Eq)]
@@ -23,8 +25,65 @@ enum Failure {
     Cancelled,
 }
 
-// Intentionally neither Clone nor serializable. No production constructor exists:
-// a future trusted mint must bind this to the broker attempt and user action.
+// No public caller or broker command invokes this component. The descriptor
+// retains the connection's single attempt slot for the whole operation.
+async fn bound_login<F>(
+    descriptor: super::login_attempt::TransportDescriptor<'_>,
+    body: Vec<u8>,
+    cancel: F,
+    #[cfg(test)] loopback: Option<SocketAddr>,
+) -> Result<Vec<u8>, Failure>
+where
+    F: Future<Output = ()>,
+{
+    let _admission = OPERATIONS
+        .get_or_init(|| tokio::sync::Semaphore::new(MAX_OPERATIONS))
+        .try_acquire()
+        .map_err(|_| Failure::Denied)?;
+    let (url, guard) = descriptor.split();
+    let port = url.port().unwrap_or(if url.scheme() == "https" { 443 } else { 80 });
+    let attempt = LoginAttempt {
+        candidate: Candidate { url, port },
+        #[cfg(test)]
+        loopback,
+    };
+    let deadline = guard.expires.min(std::time::Instant::now() + DEADLINE);
+    let work = async {
+        // A live check is awaited immediately before dispatch; it is not an
+        // atomic guarantee against revocation immediately afterwards.
+        if !guard.session.live().await || std::time::Instant::now() >= deadline || guard.session.is_closed() {
+            return Err(Failure::Denied);
+        }
+        let mut revalidate = tokio::time::interval(Duration::from_secs(1));
+        revalidate.tick().await;
+        let request = post_inner(attempt, body);
+        tokio::pin!(request);
+        loop {
+            tokio::select! {
+                biased;
+                _ = revalidate.tick() => {
+                    if !guard.session.live().await { return Err(Failure::Cancelled); }
+                }
+                result = &mut request => return result,
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = cancel => Err(Failure::Cancelled),
+        _ = guard.session.cancelled() => Err(Failure::Cancelled),
+        result = tokio::time::timeout_at(deadline.into(), work) => {
+            if guard.session.is_closed() || std::time::Instant::now() >= deadline {
+                Err(Failure::Cancelled)
+            } else {
+                result.map_err(|_| Failure::Cancelled)?
+            }
+        }
+    }
+}
+
+// Intentionally neither Clone nor serializable. The bound operation constructs
+// this only from a consumed session descriptor; it has no runtime caller.
 struct LoginAttempt {
     candidate: Candidate,
     #[cfg(test)]
@@ -263,6 +322,105 @@ fn public_v4(ip: Ipv4Addr) -> bool {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn bound_operation_moves_confirmed_attempt_and_preserves_exact_target() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let (pin, server) = fixture(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+        let uri = format!("{}?opaque=synthetic", pin.destination);
+        let mut attempt = session.attempt(&uri, Duration::from_secs(5)).await.unwrap();
+        let id = attempt.id();
+        assert_eq!(attempt.warning().await, Some(uri.as_str()));
+        assert!(attempt.confirm(id, &uri).await);
+        let descriptor = attempt.into_transport().unwrap();
+        assert!(session.attempt(&uri, Duration::from_secs(1)).await.is_none());
+        assert_eq!(
+            bound_login(descriptor, b"synthetic".to_vec(), std::future::pending(), Some(pin.peer)).await,
+            Ok(b"ok".to_vec())
+        );
+        assert!(server.await.unwrap().starts_with(b"POST /login?opaque=synthetic HTTP/1.1\r\n"));
+        assert!(!session.attempt_is_active());
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn bound_operation_rejects_revocation_and_discards_cancelled_response() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = listener.local_addr().unwrap();
+        let uri = format!("http://fixture.invalid:{}/login", peer.port());
+        let mut attempt = session.attempt(&uri, Duration::from_secs(5)).await.unwrap();
+        let id = attempt.id();
+        assert!(attempt.warning().await.is_some());
+        assert!(attempt.confirm(id, &uri).await);
+        let descriptor = attempt.into_transport().unwrap();
+        let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+        let request = bound_login(
+            descriptor,
+            Vec::new(),
+            async {
+                let _ = cancelled.await;
+            },
+            Some(peer),
+        );
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 1024];
+            assert!(stream.read(&mut bytes).await.unwrap() > 0);
+            cancel.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(request, server);
+        assert_eq!(result, Err(Failure::Cancelled));
+        let mut attempt = session.attempt(&uri, Duration::from_secs(5)).await.unwrap();
+        let id = attempt.id();
+        assert!(attempt.warning().await.is_some());
+        assert!(attempt.confirm(id, &uri).await);
+        let descriptor = attempt.into_transport().unwrap();
+        db.execute("DELETE FROM sessions", []).unwrap();
+        assert_eq!(
+            bound_login(descriptor, Vec::new(), std::future::pending(), Some(peer)).await,
+            Err(Failure::Denied)
+        );
+        assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn bound_operation_requires_assertion_and_connection_close_cancels() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = listener.local_addr().unwrap();
+        let uri = format!("http://fixture.invalid:{}/login", peer.port());
+        let attempt = session.attempt(&uri, Duration::from_secs(5)).await.unwrap();
+        assert!(attempt.into_transport().is_none());
+        let mut attempt = session.attempt(&uri, Duration::from_secs(5)).await.unwrap();
+        let id = attempt.id();
+        assert!(attempt.warning().await.is_some());
+        assert!(attempt.confirm(id, &uri).await);
+        let request = bound_login(attempt.into_transport().unwrap(), Vec::new(), std::future::pending(), Some(peer));
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 1024];
+            assert!(stream.read(&mut bytes).await.unwrap() > 0);
+            session.close();
+        };
+        let (result, ()) = tokio::join!(request, server);
+        assert_eq!(result, Err(Failure::Cancelled));
+        assert!(!session.attempt_is_active());
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn ip(s: &str) -> IpAddr {
         s.parse().expect("test IP")

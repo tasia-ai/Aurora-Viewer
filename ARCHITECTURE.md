@@ -1,11 +1,24 @@
 # Aurora Viewer architecture
 
+The private bound login operation moves an attempt and its exact canonical URI
+into a non-cloneable, non-deserializable transport descriptor. It retains the
+connection's single attempt slot, admits at most 16 operations globally, awaits
+session liveness before dispatch and races the pinned request against connection
+closure, broker cancellation and the attempt deadline. Periodic database checks
+observe revocation while the request runs; observation is not instantaneous.
+Cancellation discards the result but cannot recall bytes already sent or undo
+remote processing. No URI, query, body or underlying transport error is logged.
+The existing HTTP confirmation is an untrusted caller assertion, **not**
+authenticated user consent. There is no public operation or runtime caller;
+authenticated UI consent and independent IPv4/IPv6 firewall enforcement remain
+mandatory before activation. Loopback injection exists only in synthetic tests.
+
 The private `aurora-net::browser_bridge::outbound_policy` login transport is
-disabled: its owned, non-cloneable attempt has no production mint or caller.
+disabled: its owned, non-cloneable attempt has no runtime caller.
 The pinned request keeps the canonical URI, including its opaque, potentially
 sensitive query; neither URI, body nor underlying errors may be logged. HTTP
 requires an exact canonical warning match, but that comparison is not proof of
-trusted user consent. Before connecting this building block, implement a trusted
+trusted user consent. Before activating this building block, implement a trusted
 descriptor mint bound to the broker attempt and authenticated user action,
 independent egress firewall restrictions, admission/rate limits, and a live
 revocation source tied to the connection. Public-address filtering and DNS pinning
@@ -19,7 +32,7 @@ passed 11 tests on Debian 13 as non-root; independent review found no blocker
 for disconnected groundwork. A trusted consent and authorization binding,
 in-flight revocation, IPv4 and IPv6 egress firewall, global and per-session rate
 and memory caps, sensitive URI logging policy and cancellation guarantees remain
-unresolved. No production mint or caller exists.
+unresolved. No trusted production consent mint or runtime caller exists.
 
 The human reports that all 11 assertions of the `8124758a3` synthetic account
 browser lifecycle harness passed in Chromium/in-app: account gate, warning,
