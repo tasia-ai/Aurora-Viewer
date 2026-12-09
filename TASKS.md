@@ -1,5 +1,5 @@
 # Aurora Viewer — task tracking
-- 🔧 Private browser login transport groundwork: move a connection-bound attempt into a one-shot descriptor with bounded admission, live checks, cancellation and deadline; no public endpoint or runtime egress. Synthetic loopback tests only. Authenticated UI consent and an independent network firewall remain required before activation; cancellation cannot recall sent bytes.
+- 🔧 Private browser login transport groundwork: move a connection-bound attempt into a one-shot descriptor with bounded admission, live checks, cancellation and deadline; no public endpoint or runtime egress. Synthetic loopback tests include barriers around the final check; Debian execution remains pending. Authenticated UI consent and an independent network firewall remain required before activation; cancellation cannot recall sent bytes or guarantee instantaneous revocation.
 - 🔧 Browser login transport building block: private owned attempt, pinned HTTP
   and cancellation remain disconnected and have no production mint. Trusted
   consent, broker binding, live revocation, rate limits and egress firewall are

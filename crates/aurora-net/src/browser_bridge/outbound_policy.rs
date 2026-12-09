@@ -36,6 +36,31 @@ async fn bound_login<F>(
 where
     F: Future<Output = ()>,
 {
+    bound_login_inner(
+        descriptor,
+        body,
+        cancel,
+        #[cfg(test)]
+        loopback,
+        #[cfg(test)]
+        None,
+    )
+    .await
+}
+
+#[cfg(test)]
+type FinalCheckHook = tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>;
+
+async fn bound_login_inner<F>(
+    descriptor: super::login_attempt::TransportDescriptor<'_>,
+    body: Vec<u8>,
+    cancel: F,
+    #[cfg(test)] loopback: Option<SocketAddr>,
+    #[cfg(test)] final_check_hook: Option<FinalCheckHook>,
+) -> Result<Vec<u8>, Failure>
+where
+    F: Future<Output = ()>,
+{
     let _admission = OPERATIONS
         .get_or_init(|| tokio::sync::Semaphore::new(MAX_OPERATIONS))
         .try_acquire()
@@ -66,6 +91,12 @@ where
                 }
                 result = &mut request => {
                     let result = result?;
+                    #[cfg(test)]
+                    if let Some(hook) = final_check_hook {
+                        let (resume, wait) = tokio::sync::oneshot::channel();
+                        hook.send(resume).map_err(|_| Failure::Cancelled)?;
+                        wait.await.map_err(|_| Failure::Cancelled)?;
+                    }
                     if !guard.session.live().await {
                         return Err(Failure::Cancelled);
                     }
@@ -457,6 +488,76 @@ mod tests {
         drop(worker);
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn final_check_is_observed_and_cancellable_after_complete_response() {
+        for mode in 0..3 {
+            let (worker, db, dir) = super::super::broker_database::tests::fixture();
+            let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+            let (pin, server) = fixture(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+            let uri = pin.destination.as_str();
+            let mut attempt = session.attempt(uri, Duration::from_secs(5)).await.unwrap();
+            let id = attempt.id();
+            assert!(attempt.warning().await.is_some());
+            assert!(attempt.confirm(id, uri).await);
+            if mode == 2 {
+                attempt.set_test_expiry(std::time::Instant::now() + Duration::from_millis(800));
+            }
+            let (hook, reached) = tokio::sync::oneshot::channel();
+            let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+            let (finished, observed) = tokio::sync::oneshot::channel();
+            let operation = async {
+                let result = bound_login_inner(
+                    attempt.into_transport().unwrap(),
+                    Vec::new(),
+                    async {
+                        let _ = cancelled.await;
+                    },
+                    Some(pin.peer),
+                    Some(hook),
+                )
+                .await;
+                let _ = finished.send(());
+                result
+            };
+            let control = async {
+                // This hook runs only after the complete successful HTTP body
+                // is read, and before the final database liveness check.
+                let resume = reached.await.expect("response reached final check");
+                server.await.expect("fixture response sent");
+                if mode == 0 {
+                    db.execute("DELETE FROM sessions", []).unwrap();
+                    resume.send(()).unwrap();
+                    observed.await.unwrap();
+                } else {
+                    let release = super::super::broker_database::tests::stall(&worker);
+                    resume.send(()).unwrap();
+                    tokio::time::timeout(Duration::from_millis(500), async {
+                        while session.live_requests_in_flight() == 0 {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .expect("final check is waiting for database");
+                    if mode == 1 {
+                        cancel.send(()).unwrap();
+                    }
+                    tokio::time::timeout(Duration::from_secs(2), observed)
+                        .await
+                        .expect("operation finishes while database stalled")
+                        .unwrap();
+                    release.send(()).unwrap();
+                }
+            };
+            let (result, ()) = tokio::join!(operation, control);
+            assert_eq!(result, Err(Failure::Cancelled));
+            assert!(!session.attempt_is_active());
+            drop(session);
+            drop(worker);
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     fn ip(s: &str) -> IpAddr {

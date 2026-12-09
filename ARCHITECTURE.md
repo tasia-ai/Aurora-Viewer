@@ -7,6 +7,9 @@ session liveness before dispatch and races the pinned request against connection
 closure, broker cancellation and the attempt deadline. Periodic database checks
 observe revocation while the request runs and a fresh check precedes releasing a
 successful response; neither observation is atomic with revocation.
+Test-only barriers place revocation immediately before that final check and
+exercise cancellation and expiry while it is stalled; the check remains a
+point-in-time observation, not instantaneous revocation.
 Cancellation discards the result but cannot recall bytes already sent or undo
 remote processing. No URI, query, body or underlying transport error is logged.
 The existing HTTP confirmation is an untrusted caller assertion, **not**

@@ -244,6 +244,11 @@ impl BoundSession {
 }
 
 impl<'a> Attempt<'a> {
+    #[cfg(test)]
+    pub(super) fn set_test_expiry(&mut self, expires: Instant) {
+        self.expires = expires.min(self.expires);
+    }
+
     // The existing HTTP confirmation is an untrusted caller assertion. This
     // conversion must never be treated as production UI consent.
     pub(super) fn into_transport(self) -> Option<TransportDescriptor<'a>> {
