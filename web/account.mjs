@@ -13,6 +13,7 @@ import {
   gridNames,
 } from "./account-lib.mjs";
 import { installGridLogin } from "./grid-login.mjs";
+import { installBridge } from "./bridge-ui.mjs";
 
 const meta = document.querySelector('meta[name="tasia-viewerauth"]');
 let base = "";
@@ -33,8 +34,13 @@ const signOut = document.getElementById("account-signout");
 
 let session = null;
 let started = false;
+let bridge = null;
+let sessionCheck = 0;
 
 function setGate(message) {
+  sessionCheck++;
+  bridge?.close();
+  session = null;
   if (gate) gate.hidden = false;
   if (app) app.hidden = true;
   if (gateStatus && message) gateStatus.textContent = message;
@@ -56,6 +62,12 @@ function showSignedIn(current) {
   started = true;
   const gridLogin = document.getElementById("grid-login");
   if (gridLogin) installGridLogin(gridLogin, current.grids);
+  const bridgeRoot = document.getElementById("bridge-control");
+  if (bridgeRoot) bridge = installBridge(bridgeRoot, {
+    base,
+    endpoint: document.querySelector('meta[name="tasia-bridge-wss"]')?.content || "",
+    getSession: () => session,
+  });
   // The renderer is the offline plaza preview: no grid, no assets, no login
   // beyond this page. A grid session arrives with the transport bridge later.
   import("./viewer.mjs").catch((error) => {
@@ -111,6 +123,8 @@ async function askSession() {
 
 async function signOutNow() {
   if (!session) return;
+  bridge?.close();
+  sessionCheck++;
   if (signOut) signOut.disabled = true;
   try {
     const response = await fetch(new URL("logout.php", base), {
@@ -134,6 +148,29 @@ async function signOutNow() {
 }
 
 if (signOut) signOut.addEventListener("click", signOutNow);
+// A hidden tab cannot keep an experimental control connection alive. Recheck
+// the server session when it returns; polling also detects loss in an open tab.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) bridge?.close();
+  else checkLiveSession();
+});
+async function checkLiveSession() {
+  const current = session;
+  if (!current) return;
+  const check = ++sessionCheck;
+  try {
+    const response = await fetch(new URL("session.php", base), {
+      credentials: "include", cache: "no-store", headers: { Accept: "application/json" },
+    });
+    if (!response.ok) throw new Error();
+    const fresh = normalizeSession(await response.json());
+    if (check !== sessionCheck || session !== current) return;
+    if (fresh.username !== current.username || fresh.csrf !== current.csrf) throw new Error();
+  } catch {
+    if (check === sessionCheck && session === current) setGate("Your account session could not be verified. Sign in again.");
+  }
+}
+setInterval(checkLiveSession, 30000);
 if (base === "") {
   setGate("This page must be served over HTTP to reach the Tasia account.");
   if (signInLink) signInLink.hidden = true;

@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="tasia-viewerauth" content="/viewerauth/">
+  <!-- Deployment opt-in only: fixed trusted wss URL, empty disables control. -->
+  <meta name="tasia-bridge-wss" content="">
   <title>Tasia Viewer browser startup</title>
   <link rel="stylesheet" href="probe.css">
 </head>
@@ -50,6 +52,15 @@
         <p>Changing the URI clears this acknowledgement. It is not saved and does not enable login.</p>
         <button type="submit" disabled>Grid login unavailable</button>
       </form>
+      <section id="bridge-control" hidden>
+        <h2>Experimental bridge control</h2>
+        <p>No grid login or password collection occurs. Browser assertions alone do not establish trusted consent.</p>
+        <button id="bridge-start" type="button">Prepare HTTP destination warning</button>
+        <p id="bridge-status" role="status"></p>
+        <p id="bridge-destination"></p>
+        <button id="bridge-confirm" type="button" hidden>Confirm this exact destination</button>
+        <button id="bridge-cancel" type="button" hidden>Cancel</button>
+      </section>
       <canvas id="viewer-canvas" width="960" height="540"></canvas>
       <p id="renderer-status" role="status">Loading renderer…</p>
       <form id="calculator">

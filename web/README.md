@@ -76,3 +76,13 @@ field, transport, or submission path. HTTP displays a per-URI risk acknowledgeme
 which is cleared on any edit or selection and is never persisted. It does not
 authorize or perform a connection; a future secure bridge must enforce fresh,
 explicit per-grid HTTP consent before sending anything.
+
+# Experimental bridge control
+
+The account page leaves `tasia-bridge-wss` empty by default. A deployment may
+set it to one fixed trusted WSS endpoint; URL query overrides are not used.
+The account service also leaves ticket issuance disabled by default. This is
+an experimental assertion fixture, not a grid login or trusted consent system.
+It collects no grid password. Account revalidation is periodic, so server-side
+session loss can take up to the next check to be detected. The web server must
+serve `browser/control-client.mjs` beside the `web` directory.

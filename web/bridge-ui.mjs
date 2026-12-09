@@ -1,0 +1,81 @@
+// Experimental control assertions only. The broker must independently establish
+// trusted consent; this page does not authorize or perform a grid login.
+import { ControlClient } from "../browser/control-client.mjs";
+
+export function installBridge(root, { base, endpoint, getSession, fetcher = fetch }) {
+  const start = root.querySelector("#bridge-start");
+  const confirm = root.querySelector("#bridge-confirm");
+  const cancel = root.querySelector("#bridge-cancel");
+  const destination = root.querySelector("#bridge-destination");
+  const status = root.querySelector("#bridge-status");
+  const input = document.getElementById("grid-uri");
+  let generation = 0, client = null, abort = null, warning = null;
+  let address;
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== "wss:" || url.username || url.password || url.search || url.hash ||
+        endpoint.includes("?") || endpoint.includes("#")) throw new Error();
+    address = url.href;
+  } catch { return { close() {} }; }
+  root.hidden = false;
+  function close() {
+    generation++;
+    abort?.abort();
+    abort = null;
+    client?.logout();
+    client = null;
+    warning = null;
+    destination.textContent = "";
+    confirm.hidden = true;
+    cancel.hidden = true;
+    start.disabled = false;
+  }
+  input.addEventListener("input", close);
+  document.getElementById("grid-saved").addEventListener("change", close);
+  cancel.addEventListener("click", () => { close(); status.textContent = "Cancelled."; });
+  start.addEventListener("click", async () => {
+    close();
+    const session = getSession();
+    if (!session?.csrf) { status.textContent = "A live account session is required."; return; }
+    const uri = input.value;
+    const id = generation;
+    abort = new AbortController();
+    start.disabled = true;
+    cancel.hidden = false;
+    status.textContent = "Preparing control assertion…";
+    try {
+      const response = await fetcher(new URL("bridge-ticket.php", base), {
+        method: "POST", credentials: "include", cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Tasia-CSRF": session.csrf },
+        body: "{}", signal: abort.signal,
+      });
+      if (!response.ok) throw new Error();
+      const payload = await response.json();
+      if (id !== generation || getSession() !== session) return;
+      const connected = await ControlClient.connect(address, payload.ticket, { signal: abort.signal });
+      if (id !== generation || getSession() !== session) { connected.close(); return; }
+      client = connected;
+      const shown = await client.attempt(uri);
+      if (id !== generation || getSession() !== session) return;
+      warning = shown;
+      destination.textContent = shown;
+      confirm.hidden = false;
+      status.textContent = "HTTP is unencrypted. Confirm only this exact destination.";
+    } catch {
+      if (id === generation) { close(); status.textContent = "Control unavailable or cancelled."; }
+    }
+  });
+  confirm.addEventListener("click", async () => {
+    if (!client || warning === null || !getSession()) return;
+    const id = generation, shown = warning;
+    warning = null;
+    confirm.hidden = true;
+    try {
+      await client.confirm(shown);
+      if (id === generation) status.textContent = "Assertion sent. This is not trusted consent or a grid login.";
+    } catch {
+      if (id === generation) { close(); status.textContent = "Control unavailable or cancelled."; }
+    }
+  });
+  return { close };
+}
