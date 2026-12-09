@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The native-only, disconnected `aurora-browser::native_terrain` stages decoded
+`TerrainPatch` values for one bounded region. An external authority opens a
+generation; closing or changing region invalidates queued work. A caller-provided
+ordered ingress sequence reconciles overlapping cells independently. Unknown patches
+remain unknown. It has no transport, asset identifiers, browser ABI or rendering.
+
 The test-only `aurora-net::browser_bridge::udp_relay_fixture` uses bound IPv4
 loopback sockets, a fixed source and destination, LLUDP framing checks and
 packet, byte, buffer and time limits. Invalid and untrusted-source datagrams

@@ -16,6 +16,9 @@ aurora-render = { path = "../aurora-render" }
 glam = "0.34.1"
 uuid = "1.27.0"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aurora-net = { path = "../aurora-net" }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

@@ -147,6 +147,10 @@ pub mod plaza_geometry;
 /// Offline demo terrain patch meshing for the compact renderer.
 pub mod terrain_geometry;
 
+/// Disconnected, opt-in native terrain ingestion; no renderer or transport wiring.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_terrain;
+
 /// Atomic, synthetic-only scene inputs for the limited offline preview.
 pub mod offline_scene;
 
