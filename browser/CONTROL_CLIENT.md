@@ -7,7 +7,10 @@ fixture; it is not a deployable service. Its `AssertionAccepted` reply is an
 untrusted browser assertion, **not** authenticated consent or login.
 
 An embedding application supplies an endpoint and an already issued one-use
-ticket in memory. It must not log, persist, display, or place the ticket in a
+ticket in memory. The trusted server must enforce ticket expiration and
+one-use redemption; this client cannot do so. The endpoint host must come from
+trusted integration configuration: WSS validates transport, not whether a
+destination is authorized to receive a ticket. It must not log, persist, display, or place the ticket in a
 URL. JavaScript strings cannot be securely erased. Endpoint URLs must be WSS;
 only an explicit `allowLoopback: true` permits WS on localhost, 127.0.0.1 or
 ::1 for a local fixture. No endpoint or account service is configured here.
@@ -15,6 +18,10 @@ The caller must render the exact returned warning safely as text and obtain
 an explicit action before calling `confirm`; this client does not make that
 action trustworthy. Cancel, logout and an AbortSignal close the connection.
 Closing cannot retract data already sent.
+Warnings must canonically match the intended HTTP destination, with credentials,
+fragments, control characters and invalid URLs rejected. The finite control
+budget closes the connection and raises `ReauthenticationRequiredError`;
+the caller must obtain a fresh ticket through its own trusted mechanism.
 
 Run the entirely synthetic in-memory transport tests with:
 

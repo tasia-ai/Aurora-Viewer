@@ -1,7 +1,7 @@
 // Synthetic in-memory WebSocket only: no network, accounts or grid.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ControlClient } from "./control-client.mjs";
+import { ControlClient, ReauthenticationRequiredError } from "./control-client.mjs";
 
 class Fixture extends EventTarget {
     static OPEN = 1;
@@ -74,4 +74,70 @@ test("abort during admission or request, logout and failed confirmation", async 
     await assert.rejects(request);
     assert.equal(next.frames.at(-1).type, "Disconnect");
     assert.equal(next.readyState, 3);
+});
+
+test("cancellation after a valid reply wins before each continuation", async () => {
+    const abort = new AbortController();
+    const admission = ControlClient.connect("wss://example.invalid/", ticket, { signal: abort.signal });
+    const opening = Fixture.last;
+    opening.open();
+    opening.reply('{"type":"Admitted"}');
+    abort.abort();
+    await assert.rejects(admission);
+
+    const [client, socket] = await connected();
+    const attempt = client.attempt("http://example.invalid/");
+    socket.reply('{"type":"Warning","url":"http://example.invalid/"}');
+    client.cancel();
+    await assert.rejects(attempt);
+
+    const [other, next] = await connected();
+    const warning = other.attempt("http://example.invalid/");
+    next.reply('{"type":"Warning","url":"http://example.invalid/"}');
+    await warning;
+    const confirmed = other.confirm("http://example.invalid/");
+    next.reply('{"type":"AssertionAccepted"}');
+    other.logout();
+    await assert.rejects(confirmed);
+});
+
+test("warnings must match a valid canonical intended HTTP destination", async () => {
+    for (const warning of [
+        "http://other.invalid/login", "http://user:pass@example.invalid/login",
+        "http://example.invalid/login#fragment", "http://example.invalid/\nlogin", "http://example.invalid/%0alogin",
+        "https://example.invalid/login", "not a URL",
+    ]) {
+        const [client, socket] = await connected();
+        const pending = client.attempt("http://example.invalid/login");
+        socket.reply(JSON.stringify({ type: "Warning", url: warning }));
+        await assert.rejects(pending);
+        assert.equal(socket.readyState, 3);
+    }
+    const [client, socket] = await connected();
+    const pending = client.attempt("http://EXAMPLE.invalid:80/login");
+    assert.equal(socket.frames.at(-1).url, "http://example.invalid/login");
+    socket.reply('{"type":"Warning","url":"http://example.invalid/login"}');
+    assert.equal(await pending, "http://example.invalid/login");
+    client.close();
+    const [invalid] = await connected();
+    for (const url of ["https://example.invalid/", "http://u:p@example.invalid/", "http://@example.invalid/", "http://example.invalid/#x", "http://example.invalid/\t"]) {
+        await assert.rejects(invalid.attempt(url));
+    }
+    invalid.close();
+});
+
+test("budget exhaustion closes immediately without waiting for a silent peer", async () => {
+    const [client, socket] = await connected();
+    for (let i = 0; i < 6; i++) {
+        const warning = client.attempt("http://example.invalid/");
+        socket.reply('{"type":"Warning","url":"http://example.invalid/"}');
+        await warning;
+        const confirmed = client.confirm("http://example.invalid/");
+        socket.reply('{"type":"AssertionAccepted"}');
+        await confirmed;
+    }
+    assert.equal(socket.frames.length, 13);
+    await assert.rejects(client.attempt("http://example.invalid/"), ReauthenticationRequiredError);
+    assert.equal(socket.readyState, 3);
+    assert.equal(socket.frames.length, 13);
 });

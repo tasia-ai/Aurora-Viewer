@@ -20,6 +20,24 @@ function bounded(value) {
     return typeof value === "string" && value.length > 0 && bytes(value) <= MAX_BYTES;
 }
 
+// Only cleartext HTTP destinations require this fixture's warning. Compare
+// canonical URLs, not a broker-provided display label or an unparsed string.
+function warningDestination(value) {
+    if (!bounded(value) || /[\u0000-\u0020\u007f\\#]/u.test(value) || /%(?:0[0-9a-f]|1[0-9a-f]|20|7f)/iu.test(value) ||
+        !/^http:\/\/[^/?#@]+(?:[/?]|$)/iu.test(value)) throw new Error("Invalid warning destination");
+    let url;
+    try { url = new URL(value); } catch { throw new Error("Invalid warning destination"); }
+    if (url.protocol !== "http:" || !url.hostname || url.username || url.password ||
+        url.hash || url.port === "0" || !bounded(url.href)) {
+        throw new Error("Invalid warning destination");
+    }
+    return url.href;
+}
+
+export class ReauthenticationRequiredError extends Error {
+    constructor() { super("Control budget exhausted; reauthentication required"); this.name = "ReauthenticationRequiredError"; }
+}
+
 function parseReply(data) {
     if (typeof data !== "string" || data.length > MAX_BYTES || bytes(data) > MAX_BYTES) throw new Error("Invalid reply");
     let value;
@@ -38,6 +56,7 @@ export class ControlClient {
     #state = "connecting";
     #count = 0;
     #warning = null;
+    #generation = 0;
     #abortCleanup = () => {};
     #clearTicket = () => {};
 
@@ -59,8 +78,9 @@ export class ControlClient {
         socket.addEventListener("message", event => client.#receive(event.data));
         socket.addEventListener("close", () => client.#finish());
         socket.addEventListener("error", () => client.#finish());
-        return new Promise((resolve, reject) => {
-            client.#pending = { expected: "Admitted", resolve: () => { client.#state = "ready"; resolve(client); }, reject,
+        const generation = client.#generation;
+        const admission = new Promise((resolve, reject) => {
+            client.#pending = { expected: "Admitted", resolve, reject,
                 timer: setTimeout(() => client.#finish(), timeoutMs) };
             socket.addEventListener("open", () => {
                 if (client.#closed) return;
@@ -68,6 +88,12 @@ export class ControlClient {
                 client.#clearTicket();
             }, { once: true });
         });
+        return (async () => {
+            await admission;
+            client.#checkGeneration(generation);
+            client.#state = "ready";
+            return client;
+        })();
     }
 
     #send(message) {
@@ -90,6 +116,7 @@ export class ControlClient {
     #finish() {
         if (this.#closed) return;
         this.#closed = true;
+        this.#generation++;
         this.#state = "closed";
         this.#warning = null;
         this.#clearTicket();
@@ -103,7 +130,11 @@ export class ControlClient {
     }
 
     #request(message, expected) {
-        if (this.#closed || this.#pending || this.#count >= MAX_CONTROLS) return Promise.reject(new Error("Control unavailable"));
+        if (this.#closed || this.#pending) return Promise.reject(new Error("Control unavailable"));
+        if (this.#count >= MAX_CONTROLS) {
+            this.#finish();
+            return Promise.reject(new ReauthenticationRequiredError());
+        }
         this.#count++;
         return new Promise((resolve, reject) => {
             this.#pending = { expected, resolve, reject, timer: setTimeout(() => this.#finish(), 2000) };
@@ -111,10 +142,23 @@ export class ControlClient {
         });
     }
 
+    #checkGeneration(generation) {
+        if (this.#closed || generation !== this.#generation) throw new Error("Control connection closed");
+    }
+
     async attempt(url) {
         if (this.#state !== "ready" || !bounded(url)) throw new Error("Invalid attempt");
+        const intended = warningDestination(url);
+        const generation = this.#generation;
         this.#state = "busy";
-        const reply = await this.#request({ type: "Attempt", url }, "Warning");
+        const reply = await this.#request({ type: "Attempt", url: intended }, "Warning");
+        this.#checkGeneration(generation);
+        let received;
+        try { received = warningDestination(reply.url); } catch { this.#finish(); throw new Error("Invalid warning destination"); }
+        if (received !== intended) {
+            this.#finish();
+            throw new Error("Warning destination mismatch");
+        }
         this.#warning = reply.url;
         this.#state = "warning";
         return reply.url;
@@ -122,8 +166,10 @@ export class ControlClient {
 
     async confirm(displayed) {
         if (this.#state !== "warning" || displayed !== this.#warning) throw new Error("Warning mismatch");
+        const generation = this.#generation;
         this.#state = "busy";
         await this.#request({ type: "Confirm", displayed }, "AssertionAccepted");
+        this.#checkGeneration(generation);
         this.#warning = null;
         this.#state = "ready";
         // This is only an untrusted browser assertion, not consent or login.
