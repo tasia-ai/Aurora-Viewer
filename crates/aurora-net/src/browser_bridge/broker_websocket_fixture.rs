@@ -1,7 +1,8 @@
 //! Locally reachable synthetic control endpoint, never a production consent authority.
 //! Origin limits browsers; it does not authenticate a local process. The one-use
 //! ticket authenticates the account session, not the human's UI confirmation.
-use std::{io, net::SocketAddr, path::PathBuf, time::Duration};
+//! Loss cancels pending work, but cannot retract bytes already being sent.
+use std::{future::Future, io, net::SocketAddr, path::PathBuf, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -17,13 +18,17 @@ use tokio_tungstenite::tungstenite::{
 };
 
 use super::{
-    broker_client::Client,
+    broker_client::{Client, LossSignal},
     loopback_policy::{listener_address, origin_matches},
 };
 
 const DEADLINE: Duration = Duration::from_secs(2);
 const MAX_FRAME: usize = 2048;
 const MAX_REQUESTS: usize = 12;
+// This is separate from controls; the broker also enforces its own shared,
+// finite frame budget and can require reauthentication earlier.
+const MAX_IDLE_HEARTBEATS: usize = 14;
+const HEARTBEAT: Duration = Duration::from_millis(900);
 
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
@@ -71,12 +76,19 @@ impl Endpoint {
         self.listener.local_addr()
     }
 
-    async fn serve(self) -> io::Result<()> {
+    // Cancellation is requested by sending or dropping `stop`, not by aborting
+    // this future: abrupt future cancellation can abort children on JoinSet
+    // drop but cannot asynchronously join them.
+    async fn serve(self, mut stop: tokio::sync::oneshot::Receiver<io::Result<()>>) -> io::Result<()> {
         let mut tasks = tokio::task::JoinSet::new();
-        loop {
+        let result = loop {
             tokio::select! {
+                result = &mut stop => break result.unwrap_or(Ok(())),
                 accepted = self.listener.accept() => {
-                    let (stream, remote) = accepted?;
+                    let (stream, remote) = match accepted {
+                        Ok(value) => value,
+                        Err(error) => break Err(error),
+                    };
                     if !remote.ip().is_loopback() || tasks.len() >= 4 { continue; }
                     let origin = self.origin.clone();
                     let broker = self.broker.clone();
@@ -85,7 +97,22 @@ impl Endpoint {
                 }
                 _ = tasks.join_next(), if !tasks.is_empty() => {}
             }
-        }
+        };
+        tasks.abort_all();
+        // Aborted async tasks are expected to terminate immediately, but do
+        // not let cleanup block the fixture indefinitely.
+        let _ = timeout(DEADLINE, async { while tasks.join_next().await.is_some() {} }).await;
+        result
+    }
+}
+
+// Loss has priority when both branches are ready. Cancellation drops a consuming
+// broker operation, and therefore its sole Client; it is never reused.
+async fn while_live<T>(loss: LossSignal, operation: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = loss.wait() => None,
+        value = operation => Some(value),
     }
 }
 
@@ -120,40 +147,51 @@ async fn connection(stream: TcpStream, origin: &str, broker: PathBuf, uid: u32) 
     drop(first);
     let mut client = Client::connect(&broker, uid, ticket.as_bytes()).await.ok()?;
     drop(ticket);
-    send(&mut socket, &Reply::Admitted).await?;
-    let mut heartbeat = interval(Duration::from_millis(500));
+    while_live(client.loss_signal(), send(&mut socket, &Reply::Admitted)).await??;
+    let mut heartbeat = interval(HEARTBEAT);
     heartbeat.tick().await;
-    for _ in 0..MAX_REQUESTS {
+    let mut controls = 0;
+    let mut heartbeats = 0;
+    loop {
         let loss = client.loss_signal();
         let request = tokio::select! {
             biased;
             _ = loss.wait() => return None,
             _ = heartbeat.tick() => {
-                client = client.heartbeat().await.ok()?;
+                if heartbeats >= MAX_IDLE_HEARTBEATS { return None; }
+                heartbeats += 1;
+                let loss = client.loss_signal();
+                client = while_live(loss, client.heartbeat()).await?.ok()?;
                 continue;
             }
             message = socket.next() => message?.ok()?,
         };
+        if controls >= MAX_REQUESTS {
+            return None;
+        }
+        controls += 1;
         let Message::Text(text) = request else { return None };
         match serde_json::from_str(&text).ok()? {
             Control::Attempt { url } => {
-                client = client.create(&url).await.ok()?;
+                let loss = client.loss_signal();
+                client = while_live(loss, client.create(&url)).await?.ok()?;
                 let warning = client.warning()?;
-                send(&mut socket, &Reply::Warning { url: warning }).await?;
+                while_live(client.loss_signal(), send(&mut socket, &Reply::Warning { url: warning })).await??;
             }
             Control::Confirm { displayed } => {
-                client = client.confirm_untrusted(&displayed).await.ok()?;
-                send(&mut socket, &Reply::AssertionAccepted).await?;
+                let loss = client.loss_signal();
+                client = while_live(loss, client.confirm_untrusted(&displayed)).await?.ok()?;
+                while_live(client.loss_signal(), send(&mut socket, &Reply::AssertionAccepted)).await??;
             }
             Control::Cancel => {
-                client = client.cancel().await.ok()?;
-                send(&mut socket, &Reply::Cancelled).await?;
+                let loss = client.loss_signal();
+                client = while_live(loss, client.cancel()).await?.ok()?;
+                while_live(client.loss_signal(), send(&mut socket, &Reply::Cancelled)).await??;
             }
             Control::Disconnect => return Some(()),
             Control::Admit { .. } => return None,
         }
     }
-    None
 }
 
 async fn send(socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>, reply: &Reply<'_>) -> Option<()> {
@@ -224,7 +262,8 @@ mod tests {
         let endpoint = Endpoint::bind("https://viewer.example", path, uid).await.unwrap();
         let addr = endpoint.address().unwrap();
         assert!(addr.ip().is_loopback());
-        let server = tokio::spawn(endpoint.serve());
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(endpoint.serve(stopped));
         assert!(connect(addr, "https://evil.example").await.is_none());
         let mut one = connect(addr, "https://viewer.example").await.unwrap();
         let mut two = connect(addr, "https://viewer.example").await.unwrap();
@@ -250,7 +289,8 @@ mod tests {
         db.execute("DELETE FROM sessions", []).unwrap();
         closed(&mut one).await;
         closed(&mut loss).await;
-        server.abort();
+        stop.send(Ok(())).unwrap();
+        timeout(DEADLINE, server).await.unwrap().unwrap().unwrap();
         broker.abort();
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
@@ -269,13 +309,123 @@ mod tests {
         });
         let endpoint = Endpoint::bind("https://viewer.example", path, uid).await.unwrap();
         let address = endpoint.address().unwrap();
-        let server = tokio::spawn(endpoint.serve());
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(endpoint.serve(stopped));
         let mut socket = connect(address, "https://viewer.example").await.unwrap();
         let admit = format!(r#"{{"type":"Admit","ticket":"{}"}}"#, "a".repeat(43));
         assert_eq!(request(&mut socket, &admit).await.unwrap()["type"], "Admitted");
         broker.abort();
         closed(&mut socket).await;
-        server.abort();
+        stop.send(Ok(())).unwrap();
+        timeout(DEADLINE, server).await.unwrap().unwrap().unwrap();
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn idle_heartbeats_do_not_consume_control_budget() {
+        let (worker, db, dir) = broker_database::tests::fixture();
+        let path = dir.join("idle-long.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let broker = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            broker_session::run(Peer::authenticate(stream, uid).unwrap(), worker.session().unwrap()).await
+        });
+        let endpoint = Endpoint::bind("https://viewer.example", path, uid).await.unwrap();
+        let address = endpoint.address().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(endpoint.serve(stopped));
+        let mut socket = connect(address, "https://viewer.example").await.unwrap();
+        let admit = format!(r#"{{"type":"Admit","ticket":"{}"}}"#, "a".repeat(43));
+        assert_eq!(request(&mut socket, &admit).await.unwrap()["type"], "Admitted");
+        tokio::time::sleep(Duration::from_millis(6500)).await;
+        assert_eq!(
+            request(&mut socket, r#"{"type":"Attempt","url":"http://example.invalid/login"}"#)
+                .await
+                .unwrap()["type"],
+            "Warning"
+        );
+        // The stop error exercises the same bounded cleanup as an accept error.
+        stop.send(Err(io::Error::other("synthetic stop"))).unwrap();
+        assert!(timeout(DEADLINE, server).await.unwrap().unwrap().is_err());
+        closed(&mut socket).await;
+        broker.abort();
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn broker_loss_cancels_pending_control_operations() {
+        for action in ["attempt", "confirm", "cancel"] {
+            let (worker, db, dir) = broker_database::tests::fixture();
+            let path = dir.join("pending.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+            assert_ne!(uid, 0);
+            let authority = worker.session().unwrap();
+            let broker = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                broker_session::run(Peer::authenticate(stream, uid).unwrap(), authority).await
+            });
+            let endpoint = Endpoint::bind("https://viewer.example", path, uid).await.unwrap();
+            let address = endpoint.address().unwrap();
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(endpoint.serve(stopped));
+            let mut socket = connect(address, "https://viewer.example").await.unwrap();
+            let admit = format!(r#"{{"type":"Admit","ticket":"{}"}}"#, "a".repeat(43));
+            assert_eq!(request(&mut socket, &admit).await.unwrap()["type"], "Admitted");
+            let attempt = r#"{"type":"Attempt","url":"http://example.invalid/login"}"#;
+            let warning = if action == "attempt" {
+                None
+            } else {
+                Some(request(&mut socket, attempt).await.unwrap())
+            };
+            let text = match action {
+                "attempt" => attempt.to_owned(),
+                "confirm" => serde_json::json!({"type":"Confirm","displayed":warning.unwrap()["url"]}).to_string(),
+                _ => r#"{"type":"Cancel"}"#.to_owned(),
+            };
+            let release = broker_database::tests::stall(&worker);
+            socket.send(Message::Text(text.into())).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            broker.abort();
+            closed(&mut socket).await;
+            let _ = release.send(());
+            stop.send(Ok(())).unwrap();
+            timeout(DEADLINE, server).await.unwrap().unwrap().unwrap();
+            drop((worker, db));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_control_and_cancelled_listener_close_sockets() {
+        let (worker, db, dir) = broker_database::tests::fixture();
+        let path = dir.join("malformed.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0);
+        let broker = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            broker_session::run(Peer::authenticate(stream, uid).unwrap(), worker.session().unwrap()).await
+        });
+        let endpoint = Endpoint::bind("https://viewer.example", path, uid).await.unwrap();
+        let address = endpoint.address().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(endpoint.serve(stopped));
+        let mut malformed = connect(address, "https://viewer.example").await.unwrap();
+        let admit = format!(r#"{{"type":"Admit","ticket":"{}"}}"#, "a".repeat(43));
+        assert_eq!(request(&mut malformed, &admit).await.unwrap()["type"], "Admitted");
+        assert!(request(&mut malformed, r#"{"type":"Cancel","unexpected":true}"#).await.is_none());
+        // An unauthenticated upgrade still belongs to the listener and must be
+        // joined on stop, rather than waiting for its admission deadline.
+        let mut pending = connect(address, "https://viewer.example").await.unwrap();
+        drop(stop);
+        timeout(DEADLINE, server).await.unwrap().unwrap().unwrap();
+        closed(&mut pending).await;
+        broker.abort();
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
