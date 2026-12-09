@@ -2805,7 +2805,8 @@ mod tests {
         assert!(!object.contains("tex_pages["));
         assert!(terrain.contains("sample_tex_grad_with_sampler(6u, uv, gx, gy, clamp_sampler)"));
         assert!(terrain.contains("sample_tex_grad_with_sampler(slot, uv, dx.xy / rec.mat_uv.xy, dy.xy / rec.mat_uv.xy, clamp_sampler)"));
-        assert!(object.contains("sample_tex_grad(idx, uv, dx * bias, dy * bias)"));
+        assert!(object.contains("sample_material_base_grad(idx, uv, dx * bias, dy * bias)"));
+        assert!(common.contains("return sample_tex_grad(slot, uv, dx, dy);"));
     }
 
     #[test]

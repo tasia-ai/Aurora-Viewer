@@ -1,6 +1,8 @@
 //! Portable construction of the existing final post pass. This does not make
 //! the scene ready: callers still need to wire scene rendering and submission.
 
+use crate::pipeline_cache::CachedPipelines;
+
 const SOURCE: &str = include_str!("shaders/post.wgsl");
 
 #[allow(dead_code)] // Not wired into renderer startup yet.
@@ -224,7 +226,7 @@ pub(crate) async fn create(device: &wgpu::Device, format: wgpu::TextureFormat) -
         label: Some("portable post"),
         source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
         label: Some("portable post"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
@@ -288,19 +290,25 @@ mod tests {
     #[test]
     fn post_shader_is_portable_and_has_expected_resources() {
         let module = naga::front::wgsl::parse_str(SOURCE).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module)
             .expect("portable post shader");
-        for entry in ["vs_post", "fs_post"] {
-            assert!(module.entry_points.iter().any(|e| e.name == entry), "{entry}");
+        for (entry, expected) in [("vs_post", vec![]), ("fs_post", vec![(0, 0), (0, 1), (0, 2), (0, 3), (1, 0)])] {
+            let index = module.entry_points.iter().position(|e| e.name == entry).expect(entry);
+            let usage = info.get_entry_point(index);
+            let mut bindings: Vec<_> = module
+                .global_variables
+                .iter()
+                .filter_map(|(handle, v)| {
+                    (!usage[handle].is_empty())
+                        .then_some(v.binding.as_ref())
+                        .flatten()
+                        .map(|b| (b.group, b.binding))
+                })
+                .collect();
+            bindings.sort_unstable();
+            assert_eq!(bindings, expected, "{entry}");
         }
-        let mut bindings: Vec<_> = module
-            .global_variables
-            .iter()
-            .filter_map(|(_, v)| v.binding.as_ref().map(|b| (b.group, b.binding)))
-            .collect();
-        bindings.sort_unstable();
-        assert_eq!(bindings, [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0)]);
     }
 
     #[test]

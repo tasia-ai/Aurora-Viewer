@@ -140,7 +140,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
             emissive: [1.0, 0.5, 0.2, 0.0],
             uv_st: [0.125, 0.125, 0.0, 0.0],
             params: [0.0, 0.1 + i as f32 * 0.25, 0.2 + i as f32 * 0.2, if i == 3 { 0.4 } else { 0.0 }],
-            tex: [2 + i, 1, 6, 7],
+            tex: [2 + i, 1, 18, 7],
             ..Default::default()
         });
     }
@@ -174,7 +174,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
     }
     for i in 0..8 {
         records.push(DrawRecord {
-            tex: [2, 15, 6, 7],
+            tex: [2, 15, 18, 7],
             uv_st: [if i >= 6 { -0.125 } else { 0.125 }, 0.125, 0.0, 0.0],
             params: [if i == 5 || i == 7 { std::f32::consts::FRAC_PI_2 } else { 0.0 }, 0.0, 1.0, 0.0],
             ..Default::default()
@@ -188,7 +188,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
     }
     for i in 0..4 {
         records.push(DrawRecord {
-            tex: [16, 1, 6, 7],
+            tex: [16, 1, 18, 7],
             uv_st: [if i == 2 { -1.0 } else { 1.0 }, if i == 3 { -1.0 } else { 1.0 }, 0.0, 0.0],
             params: [if i == 1 || i == 3 { std::f32::consts::FRAC_PI_2 } else { 0.0 }, 0.0, 1.0, 0.0],
             ..Default::default()
@@ -203,7 +203,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
     for i in 0..4 {
         let base = records[32 + i];
         records.push(DrawRecord {
-            tex: [2, 17, 6, 7],
+            tex: [2, 17, 18, 7],
             ..base
         });
     }
@@ -214,7 +214,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
     });
     let locations = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
-        contents: bytemuck::cast_slice(&(0u32..18).collect::<Vec<_>>()),
+        contents: bytemuck::cast_slice(&(0u32..19).collect::<Vec<_>>()),
         usage: wgpu::BufferUsages::STORAGE,
     });
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -222,7 +222,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
         size: wgpu::Extent3d {
             width: 4,
             height: 4,
-            depth_or_array_layers: 18,
+            depth_or_array_layers: 19,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -250,6 +250,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
         [230, 170, 240, 255],
         [0, 0, 0, 255],
         [128, 128, 192, 255],
+        [128, 64, 192, 255],
     ];
     let mut texels = Vec::new();
     for (i, pixel) in pixels.into_iter().enumerate() {
@@ -265,7 +266,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
                 });
             }
         }
-        if i >= 16 {
+        if i == 16 || i == 17 {
             // Actual SL asset encode/decode, not a symmetric hand-uploaded
             // texel: JPEG2000 rows arrive top-down, unlike LLImageRaw.
             let encoded =

@@ -39,6 +39,7 @@ fn vertex_position(r:DrawRecord,v:VsIn)->vec3<f32> {{return v.pos;}}
 fn eye_clip(r:DrawRecord,p:vec4<f32>)->vec4<f32> {{return p;}}
 fn poser_part_uv(r:DrawRecord,v:VsIn)->vec2<f32> {{return vec2<f32>(0.0);}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0);}}
+fn sample_material_base(t:u32,uv:vec2<f32>)->vec4<f32> {{return sample_tex(t,uv);}}
 fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn input(vertex:u32,instance:u32)->VsIn {{
     let r=records[instance];
