@@ -355,7 +355,8 @@ an unlocked file.
 
 Public registration is disabled when `allow_registration` is missing, false,
 or not the boolean `true`. Setting it to `false` hides the registration tab and
-the registration endpoint refuses requests; existing accounts can still sign in.
+the registration endpoint refuses requests; existing accounts can still sign in
+when login is enabled.
 Set it to `true` only when public sign-up is intended. This is a change from
 the previous missing-setting default of enabled.
 
@@ -364,7 +365,9 @@ the previous missing-setting default of enabled.
 Login is disabled by default; `account.allow_login` must be the boolean `true`
 to enable it. Existing deployments must opt in explicitly. This switch does
 not revoke existing sessions. Registration remains separately disabled by
-default. Neither opt-in means the service is ready for public deployment.
+default and also requires login to be enabled, because registration creates a
+session. Unauthenticated session responses report the public login policy, not
+account existence. Neither opt-in means the service is ready for public deployment.
 
 The login throttle reserves every attempt, including successes, in one SQLite
 transaction: 10 per normalized name, 10 per client address and 200 globally,

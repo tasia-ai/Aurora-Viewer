@@ -16,6 +16,10 @@ try {
     if (!tasia_account_registration_enabled()) {
         throw new RuntimeException('registration_disabled');
     }
+    // Registration creates a session, so it must not bypass closed sign-in.
+    if (!tasia_account_login_enabled()) {
+        throw new RuntimeException('login_disabled');
+    }
     $db = tasia_account_db();
     $body = tasia_account_json_body();
     $limit = hash('sha256', 'register|' . tasia_account_client_id());

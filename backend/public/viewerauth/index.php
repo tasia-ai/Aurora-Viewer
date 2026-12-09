@@ -40,8 +40,8 @@ try {
     $storageError = 'The account service is not available right now.';
 }
 $viewer = tasia_account_return_url();
-$allowRegistration = tasia_account_registration_enabled();
 $allowLogin = tasia_account_login_enabled();
+$allowRegistration = $allowLogin && tasia_account_registration_enabled();
 $csrf = $session === null ? '' : (string) $session['csrf'];
 $username = $session === null ? '' : (string) $session['user']['username'];
 $display = $session === null ? '' : (string) $session['user']['display_name'];

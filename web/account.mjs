@@ -52,13 +52,16 @@ const liveness = sessionLiveness({
   },
 });
 
-function setGate(message) {
+function setGate(message, loginAvailable = true) {
   liveness.invalidate();
   session = null;
   if (gate) gate.hidden = false;
   if (app) app.hidden = true;
   if (gateStatus && message) gateStatus.textContent = message;
-  if (signInLink && base !== "") signInLink.href = signInUrl(base, window.location.href);
+  if (signInLink) {
+    signInLink.hidden = !loginAvailable || base === "";
+    if (base !== "") signInLink.href = signInUrl(base, window.location.href);
+  }
   manageLinks.forEach((link) => { link.href = base; });
 }
 
@@ -105,7 +108,16 @@ async function askSession() {
     return;
   }
   if (response.status === 401) {
-    setGate("Sign in to Tasia to continue. Your grid login comes next.");
+    let loginAvailable = true;
+    try {
+      const body = await response.json();
+      loginAvailable = body?.login_available !== false;
+    } catch {
+      // Older servers and non-JSON proxy responses do not report the policy.
+    }
+    setGate(loginAvailable
+      ? "Sign in to Tasia to continue. Your grid login comes next."
+      : errorText("login_disabled"), loginAvailable);
     return;
   }
   if (!response.ok) {
