@@ -1,5 +1,10 @@
 # Aurora Viewer — task tracking
 - 🔧 Browser broker warning validation: the production control client canonicalizes and validates a destination before sending it to the broker and rejects a warning that differs from that canonical HTTP destination. This is not transport authority; authenticated UI consent and connection-scoped, continuously revocable egress remain prerequisites, as do deployment isolation and an egress firewall. No grid access is enabled.
+  The human reports 58 tests passed on Debian 13 as non-root using the
+  checksum-verified, locked standalone source for `45e431f52`; independent
+  review found no blocker for disconnected groundwork. Valid URL queries can
+  contain sensitive data and need an explicit integration policy. Actual
+  egress and authenticated consent remain unresolved.
 - 🔧 Offline browser/broker integration harness: the human reports Chromium/in-app browser testing through a localhost-only forward to the Debian synthetic fixture passed admission, warning, synthetic assertion, cancellation, one-use replay rejection and logout, followed by DONE, with no console errors. No real account or grid was used. Production consent and egress remain open; launch and cleanup are documented in `browser/OFFLINE_INTEGRATION.md`.
 - 🔧 Standalone synthetic browser control client: typed WebSocket admission, correlated HTTP warnings, assertion and terminal cancellation with bounded messages, generation checks, explicit budget exhaustion and opt-in loopback WS. The human reports eight synthetic Node tests passed and independent review accepted the disconnected client. Production authentication, consent and egress remain open.
 - 🔧 Broker WebSocket control fixture (`48e537d81`): test-only Linux fixture;

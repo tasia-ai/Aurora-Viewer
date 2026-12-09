@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The human reports that the checksum-verified, locked standalone source for
+`45e431f52` passed 58 tests on Debian 13 as non-root; independent review found
+no blocker for disconnected groundwork. Valid destination URL queries can
+contain sensitive data and need an explicit integration policy. Actual egress
+and authenticated consent remain unresolved.
+
 The standalone JavaScript browser control client is disconnected from the
 viewer and production authority. The human reports eight synthetic Node tests
 passed and independent review accepted the disconnected client.
