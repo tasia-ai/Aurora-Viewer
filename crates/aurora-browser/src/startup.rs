@@ -213,7 +213,18 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
-                    let terrain = &scene.terrain;
+                    let decoded_terrain = if limited_terrain {
+                        match crate::offline_native_terrain::demo() {
+                            Ok(terrain) => Some(terrain),
+                            Err(_) => {
+                                status("Offline synthetic decoded terrain preview unavailable");
+                                return;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let terrain = decoded_terrain.as_ref().unwrap_or(&scene.terrain);
                     if renderer
                         .upload_offline_terrain_geometry(&terrain.vertices, &terrain.indices)
                         .await
@@ -234,7 +245,9 @@ impl ApplicationHandler for App {
                         "selected-eep-sky; missing:effect-state-and-fragment-lighting",
                     );
                     if limited_terrain {
-                        status("Limited offline preview: AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid.");
+                        status(
+                            "Limited offline synthetic decoded terrain preview: AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid.",
+                        );
                         if let Err(error) = renderer.enable_limited_offline_terrain().await {
                             status(&format!("Renderer unavailable: {error}"));
                             return;
@@ -249,7 +262,7 @@ impl ApplicationHandler for App {
                     diagnostic(
                         "data-offline-terrain",
                         if limited_terrain {
-                            "limited preview: geometry uploaded; no textures, AO, shadows or probes"
+                            "synthetic native decoded terrain preview: geometry uploaded; no textures, AO, shadows or probes"
                         } else {
                             "geometry uploaded; not drawn: composition ramp and per-fragment EEP lighting are not connected"
                         },
@@ -304,10 +317,12 @@ impl ApplicationHandler for App {
                         state.plaza_geometry = Some(scene.plaza);
                         state.renderer = Some(renderer);
                     }
-                    status(if diagnostic_failed {
-                        "Limited offline preview submitted; GPU diagnostic failed. AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid."
+                    status(if diagnostic_failed && limited_terrain {
+                        "Limited offline synthetic decoded terrain preview submitted; GPU diagnostic failed. AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid."
+                    } else if diagnostic_failed {
+                        "Offline plaza preview submitted; GPU diagnostic failed. No grid."
                     } else if limited_terrain {
-                        "Limited offline preview: AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid."
+                        "Limited offline synthetic decoded terrain preview: AO, shadows, probes, sky, water, terrain textures and haze are absent. No grid."
                     } else {
                         "Offline plaza preview: terrain, AO, shadows, probes, sky, water, textures and haze are absent. No grid."
                     });

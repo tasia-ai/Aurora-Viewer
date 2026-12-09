@@ -5,7 +5,7 @@
 //! Tokens prevent old queued work from crossing revocation or region transitions.
 //! No assets, identifiers, network, browser ABI or rendering are involved.
 
-use aurora_net::terrain::TerrainPatch;
+use crate::terrain_decoder::TerrainPatch;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const CELL: usize = 16;

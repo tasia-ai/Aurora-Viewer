@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The browser's explicitly opted-in limited offline terrain preview decodes a
+fixed synthetic layer using the native terrain decoder, stages it through
+`native_terrain` and requires a complete bounded 256m field before using
+`terrain_geometry` and the existing limited renderer. This path has no input,
+network, grid session or authorization authority; ordinary startup is unchanged.
+
 The native-only, disconnected `aurora-browser::native_terrain` stages decoded
 `TerrainPatch` values for one bounded region. An external authority opens a
 generation; closing or changing region invalidates queued work. A caller-provided

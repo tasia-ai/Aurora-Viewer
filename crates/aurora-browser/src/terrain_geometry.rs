@@ -35,6 +35,24 @@ pub struct Geometry {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     NonFiniteHeight,
+    IncompleteHeightfield,
+}
+
+/// Convert a complete 256m field; missing cells are never fabricated.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn from_staged(state: &crate::native_terrain::TerrainState) -> Result<Geometry, Error> {
+    let mut heights = Vec::with_capacity(SIZE * SIZE);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let value = state.height(x, y).ok_or(Error::IncompleteHeightfield)?;
+            // Bound arithmetic in the normal and composition calculations too.
+            if !value.is_finite() || value.abs() > 4096.0 {
+                return Err(Error::NonFiniteHeight);
+            }
+            heights.push(value);
+        }
+    }
+    Ok(mesh(&heights))
 }
 
 /// Assemble all 256 desktop demo patches before calculating boundary normals.

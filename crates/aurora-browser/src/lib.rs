@@ -147,9 +147,18 @@ pub mod plaza_geometry;
 /// Offline demo terrain patch meshing for the compact renderer.
 pub mod terrain_geometry;
 
-/// Disconnected, opt-in native terrain ingestion; no renderer or transport wiring.
+// Reuse the native decoder itself on wasm without importing the network stack.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+#[path = "../../aurora-net/src/terrain.rs"]
+mod terrain_decoder;
 #[cfg(not(target_arch = "wasm32"))]
+use aurora_net::terrain as terrain_decoder;
+
+/// Disconnected terrain staging; not an authorization boundary.
 pub mod native_terrain;
+#[cfg(any(target_arch = "wasm32", test))]
+mod offline_native_terrain;
 
 /// Atomic, synthetic-only scene inputs for the limited offline preview.
 pub mod offline_scene;
