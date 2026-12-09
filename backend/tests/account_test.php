@@ -85,6 +85,9 @@ try {
     same(false, tasia_account_registration_enabled(['allow_registration' => false]), 'registration can be disabled explicitly');
     same(false, tasia_account_registration_enabled(['allow_registration' => 'true']), 'only a boolean true enables registration');
     same(true, tasia_account_registration_enabled(['allow_registration' => true]), 'registration can be explicitly enabled');
+    same(false, tasia_account_login_enabled([]), 'login defaults to disabled');
+    same(false, tasia_account_login_enabled(['allow_login' => 'true']), 'login requires boolean opt-in');
+    same(true, tasia_account_login_enabled(['allow_login' => true]), 'login can be explicitly enabled');
     /* Names ------------------------------------------------------------------ */
     same('alice', tasia_account_normalize_username('  Alice '), 'a name is trimmed and lowercased');
     same('a.b_c-1', tasia_account_normalize_username('a.b_c-1'), 'dots, dashes and underscores are allowed');
@@ -196,6 +199,12 @@ try {
     same($user['id'], $authed['id'], 'a correct password signs in, whatever the name case');
     fails(fn () => tasia_account_authenticate($db, 'alice', 'wrong password', '10.0.0.1'), 'invalid_credentials', 'a wrong password is refused');
     fails(fn () => tasia_account_authenticate($db, 'unknown', 'correct horse battery', '10.0.0.1'), 'invalid_credentials', 'an unknown name answers like a wrong password');
+    for ($i = 0; $i < TASIA_ACCOUNT_MAX_FAILURES; $i++) {
+        fails(fn () => tasia_account_authenticate($db, '!', 'wrong password', '192.0.2.' . $i),
+            'invalid_credentials', 'invalid names share their own bucket');
+    }
+    fails(fn () => tasia_account_authenticate($db, 'invalid', 'wrong password', '192.0.2.100'),
+        'invalid_credentials', 'valid name invalid does not collide with malformed-name bucket');
 
     for ($i = 0; $i < 10; $i++) {
         fails(
@@ -214,8 +223,12 @@ try {
     $globalKey = hash('sha256', 'login-global');
     $db->prepare('UPDATE login_failures SET count = ? WHERE key = ?')->execute([TASIA_ACCOUNT_GLOBAL_ATTEMPTS, $globalKey]);
     fails(fn () => tasia_account_authenticate($db, 'freshname', 'wrong password', '10.1.1.1'), 'rate_limited', 'global quota limits distributed unique names and addresses');
+    fails(fn () => tasia_account_reserve_attempt($db, [hash('sha256', 'register|new-client')], tasia_account_global_attempt_key()),
+        'rate_limited', 'registration shares exhausted global password-work budget');
     $db->prepare('UPDATE login_failures SET first_at = ? WHERE key = ?')->execute([time() - TASIA_ACCOUNT_FAILURE_SECONDS, $globalKey]);
     fails(fn () => tasia_account_authenticate($db, 'freshname', 'wrong password', '10.1.1.1'), 'invalid_credentials', 'global quota recovers on expiry');
+    tasia_account_reserve_attempt($db, [hash('sha256', 'register|new-client')], tasia_account_global_attempt_key());
+    ok(true, 'registration budget recovers after global expiry');
     $registrationKey = hash('sha256', 'register|test');
     for ($i = 0; $i < TASIA_ACCOUNT_MAX_FAILURES; $i++) {
         tasia_account_reserve_attempt($db, [$registrationKey]);

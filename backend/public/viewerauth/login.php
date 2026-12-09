@@ -13,6 +13,9 @@ tasia_account_prepare_http();
 try {
     tasia_account_require_post();
     tasia_account_check_origin();
+    if (!tasia_account_login_enabled()) {
+        throw new RuntimeException('login_disabled');
+    }
     $db = tasia_account_db();
     $body = tasia_account_json_body();
     $user = tasia_account_authenticate(

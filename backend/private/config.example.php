@@ -56,6 +56,7 @@ return [
     // 'account' => [
     //     'data_dir' => '/absolute/private/path/account-data',
     //     'allow_registration' => false, // public registration requires explicit true
+    //     'allow_login' => false, // explicit opt-in after reviewing availability risks
     //     'bridge_ticket_issuance' => false, // experimental; do not enable before security review
     //     'allowed_origins' => [
     //         'https://web.tasiaviewer.work',

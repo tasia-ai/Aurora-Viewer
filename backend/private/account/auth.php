@@ -40,6 +40,13 @@ const TASIA_ACCOUNT_MAX_FAILURES = 10;
 const TASIA_ACCOUNT_FAILURE_SECONDS = 900;
 const TASIA_ACCOUNT_GLOBAL_ATTEMPTS = 200;
 
+/** Login remains closed until the operator explicitly accepts its availability risks. */
+function tasia_account_login_enabled(?array $settings = null): bool
+{
+    $settings = $settings ?? tasia_account_settings();
+    return ($settings['allow_login'] ?? false) === true;
+}
+
 /** Only an explicit boolean opt-in enables public registration. */
 function tasia_account_registration_enabled(?array $settings = null): bool
 {
@@ -309,6 +316,20 @@ function tasia_account_clear_failures(PDO $db, string $key): void
 /** Reserve an attempt atomically, including successful attempts. */
 function tasia_account_reserve_attempt(PDO $db, array $keys, ?string $globalKey = null): void
 {
+    // A read-only fast rejection reduces writer contention under a sustained
+    // attack. Admission is always rechecked under the write lock below.
+    try {
+        if ($globalKey !== null && tasia_account_rate_blocked($db, $globalKey, TASIA_ACCOUNT_GLOBAL_ATTEMPTS)) {
+            throw new RuntimeException('rate_limited');
+        }
+        foreach ($keys as $key) {
+            if (tasia_account_rate_blocked($db, $key)) {
+                throw new RuntimeException('rate_limited');
+            }
+        }
+    } catch (PDOException $e) {
+        throw new RuntimeException('account_storage_unavailable');
+    }
     try {
         $db->exec('BEGIN IMMEDIATE');
     } catch (Throwable $e) {
@@ -353,9 +374,11 @@ function tasia_account_client_id(): string
 function tasia_account_authenticate(PDO $db, mixed $username, mixed $password, string $client = ''): array
 {
     $name = tasia_account_normalize_username($username);
-    $nameKey = hash('sha256', 'login-name|' . ($name ?? 'invalid'));
+    $nameKey = $name === null
+        ? hash('sha256', 'login-invalid-name')
+        : hash('sha256', 'login-name|' . $name);
     $clientKey = hash('sha256', 'login-client|' . $client);
-    $globalKey = hash('sha256', 'login-global');
+    $globalKey = tasia_account_global_attempt_key();
     tasia_account_reserve_attempt($db, [$nameKey, $clientKey], $globalKey);
     $secret = is_string($password) ? $password : '';
     $user = $name === null ? null : tasia_account_find_user($db, $name);
@@ -369,6 +392,12 @@ function tasia_account_authenticate(PDO $db, mixed $username, mixed $password, s
         throw new RuntimeException('invalid_credentials');
     }
     return $user;
+}
+
+/** Login and registration share the budget for expensive password work. */
+function tasia_account_global_attempt_key(): string
+{
+    return hash('sha256', 'login-global');
 }
 
 function tasia_account_change_password(PDO $db, array $session, mixed $current, mixed $next): array
@@ -807,6 +836,7 @@ function tasia_account_error(Throwable $e): void
         'origin_required' => 403,
         'origin_not_allowed' => 403,
         'registration_disabled' => 403,
+        'login_disabled' => 503,
         'rate_limited' => 429,
         'bridge_ticket_limit' => 429,
         'bridge_ticket_rate' => 429,

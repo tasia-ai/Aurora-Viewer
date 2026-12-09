@@ -19,7 +19,7 @@ try {
     $db = tasia_account_db();
     $body = tasia_account_json_body();
     $limit = hash('sha256', 'register|' . tasia_account_client_id());
-    tasia_account_reserve_attempt($db, [$limit]);
+    tasia_account_reserve_attempt($db, [$limit], tasia_account_global_attempt_key());
     $session = tasia_account_register(
         $db,
         $body['username'] ?? null,

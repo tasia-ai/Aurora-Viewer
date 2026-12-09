@@ -307,11 +307,17 @@ the registration endpoint refuses requests; existing accounts can still sign in.
 Set it to `true` only when public sign-up is intended. This is a change from
 the previous missing-setting default of enabled.
 
-### Outstanding account security risk
+### Account service: public deployment blocked
+
+Login is disabled by default; `account.allow_login` must be the boolean `true`
+to enable it. Existing deployments must opt in explicitly. This switch does
+not revoke existing sessions. Registration remains separately disabled by
+default. Neither opt-in means the service is ready for public deployment.
 
 The login throttle reserves every attempt, including successes, in one SQLite
 transaction: 10 per normalized name, 10 per client address and 200 globally,
-each over a 15-minute fixed window. Unknown names follow the same rules.
+each over a 15-minute fixed window. Registration shares the global budget
+before password hashing. Unknown names follow the same rules.
 The global limit bounds password verification and new login buckets even when
 addresses and names are rotated. All service instances must share the same
 SQLite database for these limits to apply together. Storage errors fail closed.
@@ -323,6 +329,12 @@ must be established by a correctly configured trusted proxy, never a forwarded
 header supplied directly by a client; otherwise clients may share a quota or
 spoof addresses. Name and global limits do not depend on address authenticity.
 Disabling registration does **not** protect existing accounts from login attacks.
+In particular, only 200 distributed requests can deny all new logins for the
+remainder of the window. Blocked requests also still consume web workers and
+database reads; the read-only fast rejection reduces, but does not eliminate,
+SQLite writer contention. **Do not expose this service publicly** until an
+independently reviewed, abuse-resistant admission system and capacity controls
+are deployed. A gateway or network restriction is required in the meantime.
 
 Before public exposure, operators should use a trusted access gateway or
 network restriction for the account service where feasible, monitor abuse
