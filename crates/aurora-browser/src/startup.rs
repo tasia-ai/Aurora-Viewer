@@ -189,7 +189,7 @@ impl ApplicationHandler for App {
                         }
                     };
                     let geometry = &scene.plaza;
-                    projection_diagnostic(&geometry, width, height);
+                    projection_diagnostic(geometry, width, height);
                     if let Err(error) = renderer.upload_plaza_geometry(&geometry.vertices, &geometry.indices).await {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
@@ -290,7 +290,7 @@ impl ApplicationHandler for App {
                     }
                     {
                         let mut state = runtime.borrow_mut();
-                        state.plaza_geometry = Some(geometry);
+                        state.plaza_geometry = Some(scene.plaza);
                         state.renderer = Some(renderer);
                     }
                     status(if diagnostic_failed {
