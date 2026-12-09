@@ -457,6 +457,9 @@ impl Client {
         }
         let id = reply[1..17].try_into().map_err(|_| rejected())?;
         let warning = std::str::from_utf8(&reply[18..]).map_err(|_| rejected())?.to_owned();
+        if !super::login_attempt::warning_matches(url, &warning) {
+            return Err(rejected());
+        }
         self.finish()?;
         self.attempt = Some(Attempt {
             id,

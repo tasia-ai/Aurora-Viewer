@@ -101,6 +101,12 @@ fn canonical(input: &str) -> Option<reqwest::Url> {
     Some(uri)
 }
 
+// Broker replies are not a source of destination authority. Require its warning
+// to be the exact canonical HTTP destination requested on this connection.
+pub(super) fn warning_matches(input: &str, warning: &str) -> bool {
+    canonical(input).is_some_and(|uri| uri.scheme() == "http" && uri.as_str() == warning)
+}
+
 impl BoundSession {
     #[cfg(test)]
     pub(super) fn attempt_is_active(&self) -> bool {
@@ -254,6 +260,25 @@ impl Attempt<'_> {
 mod tests {
     use super::super::broker_database::tests::fixture;
     use super::*;
+
+    #[test]
+    fn broker_warning_must_match_the_complete_canonical_http_destination() {
+        assert!(warning_matches(
+            "http://EXAMPLE.invalid:80/login?q=1",
+            "http://example.invalid/login?q=1"
+        ));
+        for warning in [
+            "http://example.invalid/login?q=2",
+            "http://other.invalid/login?q=1",
+            "http://example.invalid/login",
+            "http://EXAMPLE.invalid:80/login?q=1",
+        ] {
+            assert!(!warning_matches("http://example.invalid/login?q=1", warning));
+        }
+        assert!(!warning_matches("https://example.invalid/login", "https://example.invalid/login"));
+        assert!(!warning_matches("http://user@example.invalid/", "http://example.invalid/"));
+        assert!(!warning_matches("http://example.invalid/#fragment", "http://example.invalid/"));
+    }
 
     #[tokio::test]
     async fn redeemed_connection_owns_slot_and_attempts_without_redeeming_again() {
