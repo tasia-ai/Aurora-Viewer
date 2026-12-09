@@ -420,10 +420,14 @@ mod tests {
         assert!(attempt.confirm(id, &uri).await);
         let descriptor = attempt.into_transport().unwrap();
         db.execute("DELETE FROM sessions", []).unwrap();
+        // A failed live check closes the session. Either the close signal wins
+        // the select, or the completed check is converted to Cancelled by the
+        // post-check; neither path can dispatch the request.
         assert_eq!(
             bound_login(descriptor, Vec::new(), std::future::pending(), Some(peer)).await,
-            Err(Failure::Denied)
+            Err(Failure::Cancelled)
         );
+        assert!(session.is_closed());
         assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
         drop(session);
         drop(worker);
