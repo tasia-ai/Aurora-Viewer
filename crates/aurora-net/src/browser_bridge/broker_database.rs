@@ -7,6 +7,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, SyncSender},
     },
     thread,
@@ -19,6 +20,8 @@ const SESSION_LIMIT: usize = 32;
 const REQUEST_LIMIT: Duration = Duration::from_secs(1);
 
 enum Request {
+    #[cfg(test)]
+    Panic,
     #[cfg(test)]
     Stall {
         started: mpsc::Sender<()>,
@@ -40,6 +43,8 @@ enum Request {
 pub struct DatabaseWorker {
     sender: SyncSender<Request>,
     slots: Arc<Semaphore>,
+    stopping: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 /// Connection-specific authority. A binding is opaque and stays account-side.
@@ -50,12 +55,25 @@ pub struct SessionAuthority {
 
 impl DatabaseWorker {
     /// Move an already secured account database connection into one worker.
-    /// Ownership and lifecycle enforcement are the caller's responsibility.
+    /// The caller must explicitly call `shutdown` to prove that it has exited.
+    /// This does not establish exclusive database or epoch ownership.
     pub fn start(mut db: Authority) -> io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel(QUEUE_LIMIT);
-        thread::Builder::new().name("account-db".into()).spawn(move || {
-            while let Ok(request) = receiver.recv() {
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker_stopping = stopping.clone();
+        let thread = thread::Builder::new().name("account-db".into()).spawn(move || {
+            while !worker_stopping.load(Ordering::Acquire) {
+                let request = match receiver.recv_timeout(Duration::from_millis(50)) {
+                    Ok(request) => request,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                if worker_stopping.load(Ordering::Acquire) {
+                    break;
+                }
                 match request {
+                    #[cfg(test)]
+                    Request::Panic => panic!("synthetic worker failure"),
                     #[cfg(test)]
                     Request::Stall { started, release } => {
                         let _ = started.send(());
@@ -85,16 +103,41 @@ impl DatabaseWorker {
         Ok(Self {
             sender,
             slots: Arc::new(Semaphore::new(SESSION_LIMIT)),
+            stopping,
+            thread: Some(thread),
         })
     }
 
     /// Reject overload rather than queueing unlimited connection tasks.
     pub fn session(&self) -> Option<SessionAuthority> {
+        if self.stopping.load(Ordering::Acquire) {
+            return None;
+        }
         let slot = self.slots.clone().try_acquire_owned().ok()?;
         Some(SessionAuthority {
             sender: self.sender.clone(),
             slot: Mutex::new(Some(slot)),
         })
+    }
+
+    /// Request shutdown and join the database thread. Queued work is discarded
+    /// once the worker observes shutdown; a request racing that observation
+    /// may still run and commit. This blocks indefinitely if SQLite stalls; do
+    /// not call it on an async runtime thread. Success proves the thread exited.
+    pub fn shutdown(mut self) -> io::Result<()> {
+        self.stopping.store(true, Ordering::Release);
+        match self.thread.take() {
+            Some(thread) => thread.join().map_err(|_| io::Error::other("database worker panicked")),
+            None => Err(io::Error::other("database worker already joined")),
+        }
+    }
+}
+
+impl Drop for DatabaseWorker {
+    fn drop(&mut self) {
+        // Drop is deliberately nonblocking. The thread retains its connection
+        // until any in-flight call finishes; dropping is not proof of exit.
+        self.stopping.store(true, Ordering::Release);
     }
 }
 
@@ -217,6 +260,84 @@ pub(crate) mod tests {
         );
         started_rx.recv_timeout(Duration::from_secs(2)).expect("worker stalled");
         release_tx
+    }
+
+    #[test]
+    fn shutdown_waits_for_stalled_worker_and_discards_queued_work() {
+        let (worker, db, dir) = fixture();
+        let release = stall(&worker);
+        let (reply, result) = oneshot::channel();
+        assert!(
+            worker
+                .sender
+                .try_send(Request::Redeem {
+                    ticket: [b'a'; 43],
+                    until: Instant::now() + Duration::from_secs(30),
+                    reply,
+                })
+                .is_ok()
+        );
+        let stopping = worker.stopping.clone();
+        let (done, finished) = mpsc::channel();
+        let joiner = thread::spawn(move || {
+            let _ = done.send(worker.shutdown());
+        });
+        while !stopping.load(Ordering::Acquire) {
+            thread::yield_now();
+        }
+        assert!(finished.recv_timeout(Duration::from_millis(100)).is_err());
+        release.send(()).expect("release stalled worker");
+        assert!(finished.recv_timeout(Duration::from_secs(2)).expect("shutdown finished").is_ok());
+        joiner.join().expect("join shutdown");
+        assert!(result.blocking_recv().is_err());
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM bridge_tickets", [], |row| row.get(0))
+            .expect("ticket count");
+        assert_eq!(count, 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn drop_requests_stop_even_with_live_session_sender() {
+        let (worker, db, dir) = fixture();
+        let release = stall(&worker);
+        let session = worker.session().expect("session");
+        let stopping = worker.stopping.clone();
+        let thread = worker.thread.as_ref().expect("thread").thread().id();
+        drop(worker);
+        assert!(stopping.load(Ordering::Acquire));
+        release.send(()).expect("release stalled worker");
+        // The outstanding session sender cannot keep the worker alive.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let (reply, _result) = oneshot::channel();
+            match session.sender.try_send(Request::Redeem {
+                ticket: [b'a'; 43],
+                until: deadline,
+                reply,
+            }) {
+                Err(mpsc::TrySendError::Disconnected(_)) => break,
+                _ if Instant::now() < deadline => thread::yield_now(),
+                _ => panic!("worker {thread:?} did not stop"),
+            }
+        }
+        drop(session);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn shutdown_reports_worker_panic() {
+        let (worker, db, dir) = fixture();
+        assert!(worker.sender.try_send(Request::Panic).is_ok());
+        // Wait for the worker to fail before requesting shutdown.
+        while !worker.thread.as_ref().expect("thread").is_finished() {
+            thread::yield_now();
+        }
+        assert!(worker.shutdown().is_err());
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
