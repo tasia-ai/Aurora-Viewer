@@ -172,8 +172,24 @@ fn only_a_script_that_may_be_edited_is_offered_and_kept_while_it_is_open() {
 #[test]
 fn a_script_let_go_of_is_offered_again_only_while_it_may_be_edited() {
     let rt = runtime();
-    let port = free_port();
-    let mut sync = EditorSync::default();
+    // Let the OS choose and bind the port atomically; releasing a probe
+    // listener first lets a parallel test take the port before server start.
+    let server = Server::start(
+        rt.handle(),
+        Config {
+            port: 0,
+            limits: Limits::default(),
+            methods: METHODS,
+        },
+        hello(),
+    )
+    .expect("a server");
+    let port = server.port();
+    let mut sync = EditorSync {
+        server: Some(server),
+        listening: port,
+        ..Default::default()
+    };
     let mut chat = ChatTap::default();
     let root = |_| None;
     sync.update(rt.handle(), frame(true, port, vec![synced(1, true)]), &mut chat, root);
