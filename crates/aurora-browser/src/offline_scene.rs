@@ -34,7 +34,9 @@ fn assemble(instances: &[demo_plaza::VolumeInstance], terrain: demo_terrain::Ter
         .faces
         .iter()
         .map(|face| {
-            if face.material.color.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
+            // The compact plaza pipeline is opaque; do not upload a scene
+            // whose transparency would be rejected only after GPU allocation.
+            if face.material.color[3] != 1.0 || face.material.color.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
                 return Err(Error::InvalidMaterial);
             }
             Ok(aurora_render::PlazaFace {
@@ -82,6 +84,11 @@ mod tests {
         ));
         instances[0].scale[0] = 1.0;
         instances[0].material.color[0] = f32::NAN;
+        assert!(matches!(
+            assemble(&instances, demo_terrain::TerrainOptions::default()),
+            Err(Error::InvalidMaterial)
+        ));
+        instances[0].material.color = [0.5, 0.5, 0.5, 0.5];
         assert!(matches!(
             assemble(&instances, demo_terrain::TerrainOptions::default()),
             Err(Error::InvalidMaterial)
