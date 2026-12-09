@@ -203,8 +203,7 @@ fn reviewed(raw: &[&str], n: usize) -> bool {
 // comment or a cfg(any(test, ...)) that also compiles in production.
 fn prototype_is_test_only(sources: &[String]) -> bool {
     const FILE: &str = "outbound_policy_tests.rs";
-    const DECLARATION: &str =
-        "#[cfg(test)]\n#[path = \"browser_bridge/outbound_policy_tests.rs\"]\nmod outbound_policy;";
+    const DECLARATION: &str = "#[cfg(test)]\n#[path = \"browser_bridge/outbound_policy_tests.rs\"]\nmod outbound_policy;";
     let normalized: Vec<_> = sources.iter().map(|src| src.replace("\r\n", "\n")).collect();
     normalized.iter().map(|src| src.matches(FILE).count()).sum::<usize>() == 1
         && normalized.iter().any(|src| {
@@ -252,7 +251,10 @@ fn production_code_follows_the_proxy_rule() {
         }
         sources.push(src);
     }
-    assert!(prototype_is_test_only(&sources), "the direct-network login prototype must remain test-only");
+    assert!(
+        prototype_is_test_only(&sources),
+        "the direct-network login prototype must remain test-only"
+    );
     assert!(
         found.is_empty(),
         "build HTTP clients with aurora_proxy::http_client and sockets through the proxy rule, \
@@ -266,7 +268,9 @@ fn direct_network_prototype_cannot_be_ungated_or_referenced_twice() {
     let declaration = "#[cfg(test)]\n#[path = \"browser_bridge/outbound_policy_tests.rs\"]\nmod outbound_policy;";
     assert!(prototype_is_test_only(&[declaration.into()]));
     assert!(!prototype_is_test_only(&[declaration.replace("#[cfg(test)]\n", "")]));
-    assert!(!prototype_is_test_only(&[declaration.replace("cfg(test)", "cfg(any(test, target_os = \"linux\"))")]));
+    assert!(!prototype_is_test_only(&[
+        declaration.replace("cfg(test)", "cfg(any(test, target_os = \"linux\"))")
+    ]));
     assert!(!prototype_is_test_only(&[declaration.into(), "outbound_policy_tests.rs".into()]));
     assert!(!prototype_is_test_only(&["// outbound_policy_tests.rs".into()]));
     assert!(!prototype_is_test_only(&[format!("/*\n{declaration}\n*/")]));
