@@ -3,6 +3,11 @@
   and cancellation remain disconnected and have no production mint. Trusted
   consent, broker binding, live revocation, rate limits and egress firewall are
   prerequisites to enabling it; no grid traffic is performed.
+  The human reports 11 workspace-locked standalone tests passed on Debian 13 as
+  non-root for `54465436b`; independent review found no disconnected blocker.
+  Trusted consent, bound authorization and revocation, IPv4/IPv6 egress
+  firewall, global and per-session rate/memory caps, sensitive URI logging
+  policy and cancellation guarantees remain unresolved.
 - 🔧 Synthetic account browser lifecycle harness (`8124758a3`): the human
   reports all 11 assertions passed in Chromium/in-app, including account gate,
   warning, socket close, hide/show, stale check, fresh revalidation and logout

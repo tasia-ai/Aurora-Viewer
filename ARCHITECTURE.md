@@ -14,6 +14,12 @@ policy can make apparently public destinations sensitive. Cancellation drops the
 in-flight future and discards its result; it cannot recall bytes already handed
 to the network or undo remote processing, and DNS work may continue after timeout.
 No live grid transport is enabled.
+The human reports that the workspace-locked standalone source for `54465436b`
+passed 11 tests on Debian 13 as non-root; independent review found no blocker
+for disconnected groundwork. A trusted consent and authorization binding,
+in-flight revocation, IPv4 and IPv6 egress firewall, global and per-session rate
+and memory caps, sensitive URI logging policy and cancellation guarantees remain
+unresolved. No production mint or caller exists.
 
 The human reports that all 11 assertions of the `8124758a3` synthetic account
 browser lifecycle harness passed in Chromium/in-app: account gate, warning,
@@ -190,8 +196,8 @@ Revocation is asynchronously observed: an admission reply already in flight
 may arrive after the flag changes, and an idle connection closes on the next
 listener check. The fixture accepts no subsequent application payloads.
 
-The test-only `outbound_policy` prototype is disconnected from the broker and
-production builds. It tests destination filtering, pinned outbound HTTP, TLS and
+The earlier test-only `outbound_policy` prototype was disconnected from the
+broker; the current private Linux building block above remains disabled. Its tests cover destination filtering, pinned outbound HTTP, TLS and
 resolver cancellation. The human reports that the exact source at `867a9f292`
 passed nine standalone tests on Debian 13 as non-root. Session authorization,
 redirect revalidation, aggregate resource limits, egress controls, address
