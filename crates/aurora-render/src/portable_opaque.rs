@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+use crate::pipeline_cache::CachedPipelines;
+
 const SOURCE: &str = include_str!("shaders/portable_opaque.wgsl");
 // Not yet installed in a pipeline: the caller must supply the required
 // per-fragment desktop lighting and ramp values before drawing terrain.
@@ -96,7 +98,7 @@ impl LimitedOfflineTerrain {
             label: Some("limited offline terrain"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("limited offline terrain"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -479,7 +481,7 @@ impl OfflineTerrain {
             label: Some("offline terrain"),
             source: wgpu::ShaderSource::Wgsl(TERRAIN_SOURCE.into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("offline terrain"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -837,7 +839,7 @@ impl OfflineOpaque {
             label: Some("offline opaque"),
             source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("offline opaque"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -873,7 +875,7 @@ impl OfflineOpaque {
             label: Some("offline terrain AO depth"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/portable_terrain_depth.wgsl").into()),
         });
-        let terrain_depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let terrain_depth_pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("offline terrain AO depth"),
             layout: Some(&depth_layout),
             vertex: wgpu::VertexState {

@@ -432,33 +432,45 @@ pub trait CachedPipelines {
 
 impl CachedPipelines for wgpu::Device {
     fn create_render_pipeline_cached(&self, desc: &wgpu::RenderPipelineDescriptor<'_>) -> wgpu::RenderPipeline {
-        let started = Instant::now();
-        let cache = desc.cache.is_none().then(|| cache_for(self)).flatten();
-        let pipeline = match &cache {
-            Some(cache) => {
-                let mut d: wgpu::RenderPipelineDescriptor<'_> = desc.clone();
-                d.cache = Some(cache);
-                self.create_render_pipeline(&d)
-            }
-            None => self.create_render_pipeline(desc),
-        };
-        made(desc.label, started.elapsed());
-        pipeline
+        // The disk cache and startup timer are native-only; std::time::Instant
+        // is not available in a browser. Keep the same pipeline descriptor.
+        #[cfg(target_arch = "wasm32")]
+        return self.create_render_pipeline(desc);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let started = Instant::now();
+            let cache = desc.cache.is_none().then(|| cache_for(self)).flatten();
+            let pipeline = match &cache {
+                Some(cache) => {
+                    let mut d: wgpu::RenderPipelineDescriptor<'_> = desc.clone();
+                    d.cache = Some(cache);
+                    self.create_render_pipeline(&d)
+                }
+                None => self.create_render_pipeline(desc),
+            };
+            made(desc.label, started.elapsed());
+            pipeline
+        }
     }
 
     fn create_compute_pipeline_cached(&self, desc: &wgpu::ComputePipelineDescriptor<'_>) -> wgpu::ComputePipeline {
-        let started = Instant::now();
-        let cache = desc.cache.is_none().then(|| cache_for(self)).flatten();
-        let pipeline = match &cache {
-            Some(cache) => {
-                let mut d: wgpu::ComputePipelineDescriptor<'_> = desc.clone();
-                d.cache = Some(cache);
-                self.create_compute_pipeline(&d)
-            }
-            None => self.create_compute_pipeline(desc),
-        };
-        made(desc.label, started.elapsed());
-        pipeline
+        #[cfg(target_arch = "wasm32")]
+        return self.create_compute_pipeline(desc);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let started = Instant::now();
+            let cache = desc.cache.is_none().then(|| cache_for(self)).flatten();
+            let pipeline = match &cache {
+                Some(cache) => {
+                    let mut d: wgpu::ComputePipelineDescriptor<'_> = desc.clone();
+                    d.cache = Some(cache);
+                    self.create_compute_pipeline(&d)
+                }
+                None => self.create_compute_pipeline(desc),
+            };
+            made(desc.label, started.elapsed());
+            pipeline
+        }
     }
 }
 

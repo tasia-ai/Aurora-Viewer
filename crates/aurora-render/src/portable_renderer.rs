@@ -3,6 +3,7 @@
 //! This is not a scene renderer: no scene submission or presentation is
 //! exposed until the remaining frame graph has its own validated wiring.
 
+use crate::pipeline_cache::CachedPipelines;
 use crate::portable_post::{self, PortablePost, PortablePostTargets};
 
 const OFFLINE_REVERSE_DEPTH_CLEAR: f32 = 0.0;
@@ -846,7 +847,7 @@ impl<'window> PortableRenderer<'window> {
             ),
         });
         const ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
-        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = self.device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("offline shadow"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -1382,7 +1383,7 @@ fn diagnostic_validation_class(message: &str) -> &'static str {
 fn diagnostic_buffer(device: &wgpu::Device, height: u32) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("offline diagnostic readback"),
-        size: 256 * height as u64,
+        size: crate::readback::readback_size(256 * u64::from(height)),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     })
