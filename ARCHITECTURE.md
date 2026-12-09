@@ -33,7 +33,7 @@ harness emitted three unused-dependency warnings; this is not full workspace
 validation. Production egress, authentication, client and runtime integration
 remain disconnected.
 
-The private bound login operation moves an attempt and its exact canonical URI
+The test-only bound login operation moves an attempt and its exact canonical URI
 into a non-cloneable, non-deserializable transport descriptor. It retains the
 connection's single attempt slot, admits at most 16 operations globally, awaits
 session liveness before dispatch and races the pinned request against connection
@@ -55,8 +55,11 @@ body is already allocated by the caller before this component enforces its
 256 KiB request limit; any future ingress must bound allocation and aggregate
 memory before reading or constructing bodies, as well as rate-limit sessions.
 
-The private `aurora-net::browser_bridge::outbound_policy` login transport is
-disabled: its owned, non-cloneable attempt has no runtime caller.
+The `aurora-net::browser_bridge::outbound_policy` login transport is compiled
+only in tests (`outbound_policy_tests.rs`): its direct DNS and explicitly
+unproxied connection do not satisfy the workspace proxy rule. A future production
+transport must enforce both proxy policy and destination pinning without DNS
+leaks or an SSRF bypass; simply using the shared HTTP builder is not sufficient.
 The pinned request keeps the canonical URI, including its opaque, potentially
 sensitive query; neither URI, body nor underlying errors may be logged. HTTP
 requires an exact canonical warning match, but that comparison is not proof of
@@ -276,8 +279,8 @@ Revocation is asynchronously observed: an admission reply already in flight
 may arrive after the flag changes, and an idle connection closes on the next
 listener check. The fixture accepts no subsequent application payloads.
 
-The earlier test-only `outbound_policy` prototype was disconnected from the
-broker; the current private Linux building block above remains disabled. Its tests cover destination filtering, pinned outbound HTTP, TLS and
+The test-only `outbound_policy` prototype is disconnected from the
+broker. Its tests cover destination filtering, pinned outbound HTTP, TLS and
 resolver cancellation. The human reports that the exact source at `867a9f292`
 passed nine standalone tests on Debian 13 as non-root. Session authorization,
 redirect revalidation, aggregate resource limits, egress controls, address

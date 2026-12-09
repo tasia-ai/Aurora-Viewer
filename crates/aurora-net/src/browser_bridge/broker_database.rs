@@ -176,7 +176,7 @@ impl SessionAuthority {
         let (reply, result) = oneshot::channel();
         let until = Instant::now().checked_add(REQUEST_LIMIT)?;
         self.sender.try_send(Request::Redeem { ticket, until, reply }).ok()?;
-        match tokio::time::timeout_at(tokio::time::Instant::from_std(until), result).await {
+        match tokio::time::timeout_at(until.into(), result).await {
             Ok(Ok(value)) if Instant::now() < until => value,
             _ => None,
         }
@@ -200,7 +200,7 @@ impl SessionAuthority {
         {
             return false;
         }
-        matches!(tokio::time::timeout_at(tokio::time::Instant::from_std(until), result).await, Ok(Ok(true)) if Instant::now() < until)
+        matches!(tokio::time::timeout_at(until.into(), result).await, Ok(Ok(true)) if Instant::now() < until)
     }
 
     pub(super) fn close(&self) {

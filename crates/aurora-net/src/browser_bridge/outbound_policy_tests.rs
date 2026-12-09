@@ -1,4 +1,4 @@
-//! Private, disconnected transport. Caller assertions are not trusted consent.
+//! Test-only disconnected transport prototype. Not suitable for production proxy policy.
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

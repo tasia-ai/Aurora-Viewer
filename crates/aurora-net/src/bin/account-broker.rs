@@ -61,6 +61,7 @@ mod linux {
         let worker = DatabaseWorker::start(authority).map_err(|_| invalid())?;
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         runtime.block_on(async move {
+            // proxy-guard: checked_listener accepts only an inherited Unix-domain listener, not an outgoing socket.
             let listener = UnixListener::from_std(listener)?;
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
