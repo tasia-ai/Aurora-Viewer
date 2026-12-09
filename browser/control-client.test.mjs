@@ -43,7 +43,7 @@ test("typed synthetic session and terminal cancellation", async () => {
 });
 
 test("URL policy and ticket validation reject before opening a socket", () => {
-    for (const url of ["ws://example.invalid/", "ws://localhost.evil.invalid/", "wss://user:pass@example.invalid/", "wss://example.invalid/?secret=x", "https://example.invalid/"]) {
+    for (const url of ["ws://example.invalid/", "ws://localhost.evil.invalid/", "wss://user:pass@example.invalid/", "wss://example.invalid/?secret=x", "wss://example.invalid/?", "wss://example.invalid/#", "https://example.invalid/"]) {
         assert.throws(() => ControlClient.connect(url, ticket, { allowLoopback: true }));
     }
     assert.throws(() => ControlClient.connect("ws://127.0.0.1/", ticket));
@@ -124,6 +124,20 @@ test("warnings must match a valid canonical intended HTTP destination", async ()
         await assert.rejects(invalid.attempt(url));
     }
     invalid.close();
+});
+
+test("warning display and confirmation require the exact canonical wire form", async () => {
+    for (const [intended, reply] of [
+        ["http://example.invalid/%E2%80%AE", "http://example.invalid/\u202e"],
+        ["http://example.invalid/login", "http://EXAMPLE.invalid:80/login"],
+    ]) {
+        const [client, socket] = await connected();
+        const pending = client.attempt(intended);
+        socket.reply(JSON.stringify({ type: "Warning", url: reply }));
+        await assert.rejects(pending);
+        assert.equal(socket.readyState, 3);
+        assert.equal(socket.frames.length, 2);
+    }
 });
 
 test("budget exhaustion closes immediately without waiting for a silent peer", async () => {

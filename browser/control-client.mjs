@@ -8,7 +8,7 @@ function endpoint(value, allowLoopback) {
     if (typeof value !== "string" || value.length > MAX_BYTES) throw new Error("Invalid endpoint");
     let url;
     try { url = new URL(value); } catch { throw new Error("Invalid endpoint"); }
-    if (url.username || url.password || url.search || url.hash) throw new Error("Invalid endpoint");
+    if (url.username || url.password || value.includes("?") || value.includes("#")) throw new Error("Invalid endpoint");
     const local = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
     if (url.protocol !== "wss:" && !(allowLoopback === true && local && url.protocol === "ws:")) {
         throw new Error("Endpoint transport is not allowed");
@@ -155,7 +155,9 @@ export class ControlClient {
         this.#checkGeneration(generation);
         let received;
         try { received = warningDestination(reply.url); } catch { this.#finish(); throw new Error("Invalid warning destination"); }
-        if (received !== intended) {
+        // The displayed and confirmed bytes must be the canonical request,
+        // not an equivalent but visually deceptive serialization.
+        if (received !== intended || reply.url !== intended) {
             this.#finish();
             throw new Error("Warning destination mismatch");
         }

@@ -18,7 +18,8 @@ The caller must render the exact returned warning safely as text and obtain
 an explicit action before calling `confirm`; this client does not make that
 action trustworthy. Cancel, logout and an AbortSignal close the connection.
 Closing cannot retract data already sent.
-Warnings must canonically match the intended HTTP destination, with credentials,
+Warnings must exactly match the canonical intended HTTP destination on the wire,
+so no alternate visual representation is displayed or confirmed. Credentials,
 fragments, control characters and invalid URLs rejected. The finite control
 budget closes the connection and raises `ReauthenticationRequiredError`;
 the caller must obtain a fresh ticket through its own trusted mechanism.
