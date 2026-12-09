@@ -1,4 +1,8 @@
 # Aurora Viewer — task tracking
+- 🔧 Broker WebSocket control fixture (`48e537d81`): test-only Linux fixture;
+  the human reports 62 tests passed on Debian as non-root using the exact locked
+  standalone source bundle. Independent review found no disconnected blocker.
+  Authenticated consent, egress and production integration remain absent.
 - 🔧 Private Linux broker control client: connection-owned control with bounded
   frames, UID checking, single attempt, heartbeat, idle connection-loss watch,
   shared finite frame budget, late-safe loss observation, typed reauthentication

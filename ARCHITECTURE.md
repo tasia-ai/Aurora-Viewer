@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The Linux-only broker WebSocket control fixture is compiled only for tests.
+The human reports that the exact locked standalone source bundle for
+`48e537d81` passed 62 tests on Debian as non-root; independent review found no
+blocker for the disconnected fixture. It does not provide authenticated consent
+or egress and is not a production endpoint.
+
 The Linux-only `browser_bridge::broker_client` owns a private broker control
 connection, verifies its dedicated non-root peer UID and bounds framed I/O.
 Its consuming operations close authority on cancellation or error, retain one
