@@ -309,23 +309,28 @@ the previous missing-setting default of enabled.
 
 ### Outstanding account security risk
 
-The login throttle counts attempts per client address and per name/address
-pair, including successes. It deliberately does not lock a username globally:
-an attacker can otherwise deny its owner access. Consequently, distributed
-password guessing and credential stuffing against one account remain possible.
-Disabling registration does **not** protect existing accounts from login
-attacks. Shared addresses can also exhaust their common quota. `REMOTE_ADDR`
-must represent the actual client as established by a correctly configured
-trusted proxy; otherwise clients may share one quota or the deployment may
-trust spoofed addresses.
+The login throttle reserves every attempt, including successes, in one SQLite
+transaction: 10 per normalized name, 10 per client address and 200 globally,
+each over a 15-minute fixed window. Unknown names follow the same rules.
+The global limit bounds password verification and new login buckets even when
+addresses and names are rotated. All service instances must share the same
+SQLite database for these limits to apply together. Storage errors fail closed.
+
+These limits trade availability for protection: an attacker can temporarily
+lock a targeted name or exhaust the global quota, and shared addresses share
+their quota. Fixed windows permit bursts around their boundary. `REMOTE_ADDR`
+must be established by a correctly configured trusted proxy, never a forwarded
+header supplied directly by a client; otherwise clients may share a quota or
+spoof addresses. Name and global limits do not depend on address authenticity.
+Disabling registration does **not** protect existing accounts from login attacks.
 
 Before public exposure, operators should use a trusted access gateway or
 network restriction for the account service where feasible, monitor abuse
 without logging passwords or session tokens, and require unique, strong
 passwords. Gateway controls must remain accessible to legitimate users; they
-are deployment controls, not a distributed-attack fix in this service. The
-account service has not completed a security review and must not be presented
-as fully protected against distributed attacks.
+are additional deployment controls. The account service has not completed a
+security review and must not be presented as fully protected against distributed
+attacks.
 
 Point the page at the API host in `web/index.html`:
 

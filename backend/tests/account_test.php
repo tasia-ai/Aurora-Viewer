@@ -205,8 +205,17 @@ try {
         );
     }
     fails(fn () => tasia_account_authenticate($db, 'ratelimit', 'wrong password', '10.0.0.2'), 'rate_limited', 'the eleventh attempt is rate-limited');
-    fails(fn () => tasia_account_authenticate($db, 'ratelimit', 'wrong password', '10.0.0.9'), 'invalid_credentials', 'another address is not locked out by a targeted name');
+    fails(fn () => tasia_account_authenticate($db, 'RATELIMIT', 'wrong password', '10.0.0.9'), 'rate_limited', 'the normalized name stays limited across addresses');
     fails(fn () => tasia_account_authenticate($db, 'anothername', 'wrong password', '10.0.0.2'), 'rate_limited', 'address limit applies across names');
+    $nameKey = hash('sha256', 'login-name|ratelimit');
+    $db->prepare('UPDATE login_failures SET first_at = ?, last_at = ? WHERE key = ?')
+        ->execute([time() - TASIA_ACCOUNT_FAILURE_SECONDS, time(), $nameKey]);
+    fails(fn () => tasia_account_authenticate($db, 'ratelimit', 'wrong password', '10.0.0.9'), 'invalid_credentials', 'name lock expires even when last activity is recent');
+    $globalKey = hash('sha256', 'login-global');
+    $db->prepare('UPDATE login_failures SET count = ? WHERE key = ?')->execute([TASIA_ACCOUNT_GLOBAL_ATTEMPTS, $globalKey]);
+    fails(fn () => tasia_account_authenticate($db, 'freshname', 'wrong password', '10.1.1.1'), 'rate_limited', 'global quota limits distributed unique names and addresses');
+    $db->prepare('UPDATE login_failures SET first_at = ? WHERE key = ?')->execute([time() - TASIA_ACCOUNT_FAILURE_SECONDS, $globalKey]);
+    fails(fn () => tasia_account_authenticate($db, 'freshname', 'wrong password', '10.1.1.1'), 'invalid_credentials', 'global quota recovers on expiry');
     $registrationKey = hash('sha256', 'register|test');
     for ($i = 0; $i < TASIA_ACCOUNT_MAX_FAILURES; $i++) {
         tasia_account_reserve_attempt($db, [$registrationKey]);
@@ -309,6 +318,7 @@ try {
     $second->exec('PRAGMA busy_timeout=1');
     $db->exec('BEGIN IMMEDIATE');
     try {
+        fails(fn () => tasia_account_reserve_attempt($second, ['contention-test']), 'account_storage_unavailable', 'contended attempt fails closed');
         fails(fn () => tasia_bridge_issue_ticket($second, $live), 'account_storage_unavailable', 'contended issuance fails closed');
         fails(fn () => tasia_bridge_redeem_ticket($second, $contendedTicket['ticket']), 'account_storage_unavailable', 'contended redemption fails closed');
     } finally {
@@ -316,6 +326,36 @@ try {
     }
     ok(is_array(tasia_bridge_redeem_ticket($db, $contendedTicket['ticket'])), 'contention did not consume ticket');
     if (function_exists('proc_open')) {
+        $raceKey = hash('sha256', 'concurrent-test');
+        for ($i = 0; $i < TASIA_ACCOUNT_MAX_FAILURES - 1; $i++) {
+            tasia_account_reserve_attempt($db, [$raceKey]);
+        }
+        $attemptWorkers = [];
+        for ($i = 0; $i < 2; $i++) {
+            $pipes = [];
+            $process = proc_open([PHP_BINARY, __DIR__ . '/account_attempt_worker.php'],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            if (!is_resource($process)) {
+                throw new RuntimeException('cannot start attempt test worker');
+            }
+            $attemptWorkers[] = [$process, $pipes];
+        }
+        foreach ($attemptWorkers as [$process, $pipes]) {
+            same("ready\n", fgets($pipes[1]), 'attempt worker ready');
+        }
+        foreach ($attemptWorkers as [$process, $pipes]) {
+            fwrite($pipes[0], "go\n");
+            fclose($pipes[0]);
+        }
+        $attemptResults = [];
+        foreach ($attemptWorkers as [$process, $pipes]) {
+            $attemptResults[] = trim((string) fgets($pipes[1]));
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            same(0, proc_close($process), 'attempt worker exits successfully');
+        }
+        sort($attemptResults);
+        same(['blocked', 'won'], $attemptResults, 'concurrent reservations cannot exceed the quota');
         $clearTicketRate();
         $raceTicket = tasia_bridge_issue_ticket($db, $live);
         $workers = [];

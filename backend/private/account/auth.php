@@ -13,7 +13,7 @@
  *   and the cookie is HttpOnly (Secure on HTTPS, SameSite Lax by default);
  * - state-changing requests need a same-origin (or configured) Origin and the
  *   per-session CSRF header;
- * - login attempts are rate-limited per client address and name/address pair, and
+ * - login attempts are rate-limited globally, per name and per client address, and
  *   an unknown name still costs a password hash so it cannot be told apart by
  *   timing.
  */
@@ -38,6 +38,7 @@ const TASIA_ACCOUNT_IDLE_SECONDS = 604800;
 const TASIA_ACCOUNT_MAX_SESSIONS = 20;
 const TASIA_ACCOUNT_MAX_FAILURES = 10;
 const TASIA_ACCOUNT_FAILURE_SECONDS = 900;
+const TASIA_ACCOUNT_GLOBAL_ATTEMPTS = 200;
 
 /** Only an explicit boolean opt-in enables public registration. */
 function tasia_account_registration_enabled(?array $settings = null): bool
@@ -286,21 +287,18 @@ function tasia_account_record_failure(PDO $db, string $key): void
             last_at = excluded.last_at'
     );
     $stmt->execute([$key, $now, $now, $cutoff, $cutoff]);
-    if (random_int(1, 20) === 1) {
-        $db->prepare('DELETE FROM login_failures WHERE last_at < ?')->execute([$cutoff]);
-    }
 }
 
-function tasia_account_rate_blocked(PDO $db, string $key): bool
+function tasia_account_rate_blocked(PDO $db, string $key, int $limit = TASIA_ACCOUNT_MAX_FAILURES): bool
 {
-    $stmt = $db->prepare('SELECT count, last_at FROM login_failures WHERE key = ?');
+    $stmt = $db->prepare('SELECT count, first_at FROM login_failures WHERE key = ?');
     $stmt->execute([$key]);
     $row = $stmt->fetch();
     if (!is_array($row)) {
         return false;
     }
-    return (int) $row['count'] >= TASIA_ACCOUNT_MAX_FAILURES
-        && (int) $row['last_at'] > time() - TASIA_ACCOUNT_FAILURE_SECONDS;
+    return (int) $row['count'] >= $limit
+        && (int) $row['first_at'] > time() - TASIA_ACCOUNT_FAILURE_SECONDS;
 }
 
 function tasia_account_clear_failures(PDO $db, string $key): void
@@ -309,10 +307,20 @@ function tasia_account_clear_failures(PDO $db, string $key): void
 }
 
 /** Reserve an attempt atomically, including successful attempts. */
-function tasia_account_reserve_attempt(PDO $db, array $keys): void
+function tasia_account_reserve_attempt(PDO $db, array $keys, ?string $globalKey = null): void
 {
-    $db->exec('BEGIN IMMEDIATE');
     try {
+        $db->exec('BEGIN IMMEDIATE');
+    } catch (Throwable $e) {
+        throw new RuntimeException('account_storage_unavailable');
+    }
+    try {
+        // Expired buckets cannot affect decisions; prune before allocating new ones.
+        $db->prepare('DELETE FROM login_failures WHERE first_at <= ?')
+            ->execute([time() - TASIA_ACCOUNT_FAILURE_SECONDS]);
+        if ($globalKey !== null && tasia_account_rate_blocked($db, $globalKey, TASIA_ACCOUNT_GLOBAL_ATTEMPTS)) {
+            throw new RuntimeException('rate_limited');
+        }
         foreach ($keys as $key) {
             if (tasia_account_rate_blocked($db, $key)) {
                 throw new RuntimeException('rate_limited');
@@ -320,6 +328,9 @@ function tasia_account_reserve_attempt(PDO $db, array $keys): void
         }
         foreach ($keys as $key) {
             tasia_account_record_failure($db, $key);
+        }
+        if ($globalKey !== null) {
+            tasia_account_record_failure($db, $globalKey);
         }
         $db->exec('COMMIT');
     } catch (Throwable $e) {
@@ -342,9 +353,10 @@ function tasia_account_client_id(): string
 function tasia_account_authenticate(PDO $db, mixed $username, mixed $password, string $client = ''): array
 {
     $name = tasia_account_normalize_username($username);
-    $nameKey = tasia_account_rate_key($name ?? 'invalid', $client);
+    $nameKey = hash('sha256', 'login-name|' . ($name ?? 'invalid'));
     $clientKey = hash('sha256', 'login-client|' . $client);
-    tasia_account_reserve_attempt($db, [$nameKey, $clientKey]);
+    $globalKey = hash('sha256', 'login-global');
+    tasia_account_reserve_attempt($db, [$nameKey, $clientKey], $globalKey);
     $secret = is_string($password) ? $password : '';
     $user = $name === null ? null : tasia_account_find_user($db, $name);
     $hash = is_array($user) ? (string) $user['password_hash'] : tasia_account_dummy_hash();
