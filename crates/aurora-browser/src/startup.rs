@@ -198,7 +198,18 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
-                    if let Err(error) = renderer.upload_plaza_draws(&scene.draws).await {
+                    let draws: Vec<_> = scene
+                        .draws
+                        .into_iter()
+                        .map(|draw| aurora_render::PlazaFace {
+                            first_index: draw.first_index,
+                            index_count: draw.index_count,
+                            model: draw.model,
+                            color: draw.color,
+                            fullbright: draw.fullbright,
+                        })
+                        .collect();
+                    if let Err(error) = renderer.upload_plaza_draws(&draws).await {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }

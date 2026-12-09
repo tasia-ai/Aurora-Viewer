@@ -9,7 +9,16 @@ use crate::{demo_plaza, demo_terrain, plaza_geometry, terrain_geometry};
 pub struct Scene {
     pub plaza: plaza_geometry::Geometry,
     pub terrain: terrain_geometry::Geometry,
-    pub draws: Vec<aurora_render::PlazaFace>,
+    pub draws: Vec<Draw>,
+}
+
+/// Renderer-independent draw data, also available to native scene tests.
+pub struct Draw {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub model: [[f32; 4]; 4],
+    pub color: [f32; 4],
+    pub fullbright: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -39,7 +48,7 @@ fn assemble(instances: &[demo_plaza::VolumeInstance], terrain: demo_terrain::Ter
             if face.material.color[3] != 1.0 || face.material.color.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
                 return Err(Error::InvalidMaterial);
             }
-            Ok(aurora_render::PlazaFace {
+            Ok(Draw {
                 first_index: face.first_index,
                 index_count: face.index_count,
                 model: face.model,
@@ -67,6 +76,7 @@ mod tests {
             assert_eq!(draw.index_count, face.index_count);
             assert_eq!(draw.model, face.model);
             assert_eq!(draw.color, face.material.color);
+            assert_eq!(draw.fullbright, face.material.fullbright);
         }
     }
 
