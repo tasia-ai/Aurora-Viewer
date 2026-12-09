@@ -1,6 +1,6 @@
 // Experimental control assertions only. The broker must independently establish
 // trusted consent; this page does not authorize or perform a grid login.
-import { ControlClient } from "../browser/control-client.mjs";
+import { ControlClient } from "./control-client.mjs";
 
 export function installBridge(root, { base, endpoint, getSession, fetcher = fetch }) {
   const start = root.querySelector("#bridge-start");
@@ -9,14 +9,14 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
   const destination = root.querySelector("#bridge-destination");
   const status = root.querySelector("#bridge-status");
   const input = document.getElementById("grid-uri");
-  let generation = 0, client = null, abort = null, warning = null;
+  let generation = 0, client = null, abort = null, warning = null, enabled = true;
   let address;
   try {
     const url = new URL(endpoint);
     if (url.protocol !== "wss:" || url.username || url.password || url.search || url.hash ||
         endpoint.includes("?") || endpoint.includes("#")) throw new Error();
     address = url.href;
-  } catch { return { close() {} }; }
+  } catch { return { close() {}, setEnabled() {} }; }
   root.hidden = false;
   function close() {
     generation++;
@@ -28,12 +28,18 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
     destination.textContent = "";
     confirm.hidden = true;
     cancel.hidden = true;
-    start.disabled = false;
+    start.disabled = !enabled;
+  }
+  function setEnabled(value) {
+    enabled = value === true;
+    if (!enabled) close();
+    else start.disabled = false;
   }
   input.addEventListener("input", close);
   document.getElementById("grid-saved").addEventListener("change", close);
   cancel.addEventListener("click", () => { close(); status.textContent = "Cancelled."; });
   start.addEventListener("click", async () => {
+    if (!enabled) return;
     close();
     const session = getSession();
     if (!session?.csrf) { status.textContent = "A live account session is required."; return; }
@@ -52,7 +58,15 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
       if (!response.ok) throw new Error();
       const payload = await response.json();
       if (id !== generation || getSession() !== session) return;
-      const connected = await ControlClient.connect(address, payload.ticket, { signal: abort.signal });
+      const connected = await ControlClient.connect(address, payload.ticket, {
+        signal: abort.signal,
+        onClose: () => {
+          if (id === generation) {
+            close();
+            status.textContent = "Control connection closed.";
+          }
+        },
+      });
       if (id !== generation || getSession() !== session) { connected.close(); return; }
       client = connected;
       const shown = await client.attempt(uri);
@@ -66,7 +80,7 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
     }
   });
   confirm.addEventListener("click", async () => {
-    if (!client || warning === null || !getSession()) return;
+    if (!enabled || !client || warning === null || !getSession()) return;
     const id = generation, shown = warning;
     warning = null;
     confirm.hidden = true;
@@ -77,5 +91,5 @@ export function installBridge(root, { base, endpoint, getSession, fetcher = fetc
       if (id === generation) { close(); status.textContent = "Control unavailable or cancelled."; }
     }
   });
-  return { close };
+  return { close, setEnabled };
 }

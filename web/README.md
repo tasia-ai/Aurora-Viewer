@@ -84,5 +84,6 @@ set it to one fixed trusted WSS endpoint; URL query overrides are not used.
 The account service also leaves ticket issuance disabled by default. This is
 an experimental assertion fixture, not a grid login or trusted consent system.
 It collects no grid password. Account revalidation is periodic, so server-side
-session loss can take up to the next check to be detected. The web server must
-serve `browser/control-client.mjs` beside the `web` directory.
+session loss can take up to the next check to be detected. Each check suspends
+control until it succeeds and fails closed after five seconds. All page modules
+are served from the documented `web` root.

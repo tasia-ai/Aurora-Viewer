@@ -16,6 +16,7 @@ class Socket extends EventTarget {
   send(frame) { this.frames.push(JSON.parse(frame)); }
   reply(value) { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) })); }
   close() { this.readyState = 3; }
+  disconnect() { this.readyState = 3; this.dispatchEvent(new Event("close")); }
 }
 globalThis.WebSocket = Socket;
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -71,4 +72,22 @@ test("edit, cancellation and session loss reject stale continuations", async () 
   f = fixture(); f.elements["bridge-start"].click(); await tick();
   socket = Socket.last; f.lose(); f.bridge.close(); socket.open(); await tick();
   assert.equal(socket.frames.length, 0);
+});
+test("idle peer disconnect clears the warning and disables replay", async () => {
+  const f = fixture(), socket = await warning(f);
+  socket.disconnect();
+  assert.equal(f.elements["bridge-destination"].textContent, "");
+  assert.equal(f.elements["bridge-confirm"].hidden, true);
+  f.elements["bridge-confirm"].click();
+  assert.equal(socket.frames.some(x => x.type === "Confirm"), false);
+});
+test("suspension blocks new attempts until re-enabled", async () => {
+  const f = fixture(), socket = await warning(f);
+  f.bridge.setEnabled(false);
+  assert.equal(socket.readyState, 3);
+  assert.equal(f.elements["bridge-start"].disabled, true);
+  f.elements["bridge-start"].click();
+  assert.equal(f.requests.length, 1);
+  f.bridge.setEnabled(true);
+  assert.equal(f.elements["bridge-start"].disabled, false);
 });

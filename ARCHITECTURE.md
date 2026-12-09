@@ -5,7 +5,9 @@ disabled unless the deployment supplies a fixed WSS meta value and separately
 enables ticket issuance. It uses the existing typed browser control client;
 HTTP warning text is the canonical broker-validated destination, and an
 explicit click sends only a browser assertion, not trusted consent or a grid
-login. Cancellation, edits, logout and failed account revalidation close it.
+login. Cancellation, edits, logout and account revalidation close it. A bounded,
+single-flight session check must succeed before controls are enabled again;
+an idle socket disconnect also clears the warning.
 
 The human reports that the checksum-verified, locked standalone source for
 `45e431f52` passed 58 tests on Debian 13 as non-root; independent review found

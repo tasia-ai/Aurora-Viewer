@@ -57,8 +57,8 @@
         <p>No grid login or password collection occurs. Browser assertions alone do not establish trusted consent.</p>
         <button id="bridge-start" type="button">Prepare HTTP destination warning</button>
         <p id="bridge-status" role="status"></p>
-        <p id="bridge-destination"></p>
-        <button id="bridge-confirm" type="button" hidden>Confirm this exact destination</button>
+        <p id="bridge-destination" role="status" aria-live="polite"></p>
+        <button id="bridge-confirm" type="button" aria-describedby="bridge-destination bridge-status" hidden>Confirm this exact destination</button>
         <button id="bridge-cancel" type="button" hidden>Cancel</button>
       </section>
       <canvas id="viewer-canvas" width="960" height="540"></canvas>
