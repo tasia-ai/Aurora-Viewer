@@ -1,0 +1,53 @@
+# INERT EXAMPLE. Not included by nginx unless an operator explicitly installs it.
+# These four declarations belong in http {}, not inside server {}.
+# Dedicated zone names and a constant aggregate key: one nginx instance only.
+limit_conn_zone $binary_remote_addr zone=tasia_account_conn_ip:10m;
+limit_conn_zone "account" zone=tasia_account_conn_all:1m;
+limit_req_zone $binary_remote_addr zone=tasia_account_rate_ip:10m rate=2r/s;
+limit_req_zone "account" zone=tasia_account_rate_all:1m rate=20r/s;
+
+# This example listens only on loopback, without TLS. It is not a public service.
+# Integrating these controls into an existing HTTPS server requires review and
+# testing of that server's complete effective configuration; see BROWSER_DEPLOY.
+server {
+    listen 127.0.0.1:18080;
+    server_name localhost;
+    root /srv/tasia/backend/public;
+
+    # Fail closed even if this example is accidentally installed.
+    deny all;
+    access_log off;
+    error_log /dev/null crit;
+
+    client_max_body_size 16k;
+    client_header_timeout 10s;
+    client_body_timeout 10s;
+    send_timeout 10s;
+    limit_conn tasia_account_conn_ip 4;
+    limit_conn tasia_account_conn_all 32;
+    limit_conn_status 429;
+    limit_req zone=tasia_account_rate_ip burst=4 nodelay;
+    limit_req zone=tasia_account_rate_all burst=20 nodelay;
+    limit_req_status 429;
+
+    # No real_ip directives: REMOTE_ADDR is the direct TCP peer. Forwarded
+    # headers are not trusted. Do not put an upstream proxy in front of this.
+    location = /viewerauth/ {
+        rewrite ^ /viewerauth/index.php last;
+    }
+
+    # Registration and bridge-ticket are deliberately excluded.
+    location ~ ^/viewerauth/(index|login|logout|session|profile|password)\.php$ {
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_X_FORWARDED_FOR "";
+        fastcgi_param HTTP_X_REAL_IP "";
+        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_read_timeout 30s;
+    }
+
+    location / {
+        return 404;
+    }
+}

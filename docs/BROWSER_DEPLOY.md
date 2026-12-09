@@ -242,6 +242,11 @@ Replace it with long immutable caching only for content-hashed files.
 
 ## nginx: `webapi.tasiaviewer.work`
 
+**Security warning:** the historical example below is not an admission control
+configuration and must not be used to expose the account service publicly.
+Login remains disabled by default. See the inert, loopback-only admission
+example and deployment gates in [Account admission](#account-admission).
+
 ```nginx
 server {
     listen 443 ssl http2;
@@ -274,6 +279,48 @@ server {
 The `/viewerauth/` location has no PHP handler of its own: `try_files` falls
 through to `index.php`, and the `\.php$` block runs it. The other entry points
 (`login.php`, `session.php`, …) are served by the same block.
+
+### Account admission
+
+`backend/deployment/account-admission.nginx.example` is an **inactive
+illustration**, not an installer or a public deployment. It binds loopback and
+denies all requests even if included. It neither enables account login,
+registration nor the bridge. Its separate per-address and aggregate rate and
+concurrency zones are shared by workers in one nginx instance. The example
+values are conservative starting points, not measured capacity or a guarantee
+of availability. Exhausted admission zones reject requests; shared IPs share a
+quota, and distributed traffic can exhaust the global quota. These controls do
+not prevent network saturation or slow connections before request headers are
+complete. PHP-FPM must also have a bounded dedicated pool and queue; verify its
+actual resource limits and isolation.
+
+The illustration assumes nginx directly receives the client TCP connection,
+with no upstream proxy and no inherited real-IP rewriting. It does not trust
+forwarded headers. The application's `REMOTE_ADDR` must be that verified peer.
+If any CDN, load balancer or other proxy is used, stop: its trusted CIDRs,
+header handling and network bypass prevention need a separately reviewed
+configuration. Never trust arbitrary client-provided forwarding headers.
+
+Before adapting anything for the approved single-server architecture, keep a
+network access restriction in place and obtain independent security review.
+Inspect the *complete* nginx configuration for competing virtual hosts,
+locations, rewrites, inherited real-IP settings and alternate PHP handlers.
+Every route to the account code must pass the same limits; the old generic PHP
+location above otherwise provides a bypass. Protect both IPv4 and IPv6, direct
+access to PHP-FPM and all other listeners. Set up valid TLS, a dedicated bounded
+PHP-FPM pool and safe error handling before any controlled testing. Account
+access and error logs are disabled in the illustration because nginx error
+messages can contain request lines, including sensitive query strings. Audit
+logs at every other layer (including PHP-FPM, proxies and monitoring); never
+record request bodies, authorization headers, cookies, query strings or
+credentials. Disabling nginx error logs reduces observability.
+
+Run `nginx -t` against the complete target configuration before any reload,
+and test in a disposable isolated environment with synthetic data: direct and
+forwarded client addresses, all account routes and bypass attempts, rate and
+concurrency rejection, slow requests, exhausted zones and logging. Recheck
+after changes or reloads. No test here establishes production readiness, and
+the public-deployment block below still applies.
 
 ## Private configuration
 
