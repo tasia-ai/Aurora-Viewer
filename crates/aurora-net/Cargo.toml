@@ -7,7 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-account-broker-service = ["dep:futures-util", "dep:tokio-tungstenite", "dep:zeroize"]
+account-broker-service = ["dep:futures-util", "dep:tokio-tungstenite"]
 browser-lludp-validation = []
 
 [[bin]]
@@ -41,6 +41,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.53.2", features = ["full"] }
 uuid = { version = "1.27.0", features = ["v4", "serde"] }
 webpki-root-certs = "1.0.12"
+zeroize = "1.9.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 aurora-account-authority = { version = "0.1.0", path = "../aurora-account-authority" }
@@ -48,7 +49,6 @@ libc = "0.2.190"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"], optional = true }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"], optional = true }
-zeroize = { version = "1.9.1", optional = true }
 
 [dev-dependencies]
 aurora-account-authority = { version = "0.1.0", path = "../aurora-account-authority" }
@@ -62,7 +62,6 @@ sha2 = "0.11.1"
 # paused time for the tests of retries and backoffs (`start_paused`)
 tokio = { version = "1.53.2", features = ["test-util"] }
 x509-parser = "0.18.1"
-zeroize = "1.9.1"
 
 # rustls-webpki is used: its library is named `webpki` (sim_tls.rs), which
 # cargo-machete does not see from the package name

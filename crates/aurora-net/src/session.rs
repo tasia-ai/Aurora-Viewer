@@ -579,6 +579,8 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
             return;
         }
     };
+    let quic_enabled = req.quic_enabled;
+    drop(req);
     emit(sh, NetEvent::LoggedIn(login.clone()));
     emit(
         sh,
@@ -675,7 +677,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         notecard_copy_tx,
         inventory_move_tx,
         inventory_udp_tx,
-        quic_enabled: req.quic_enabled,
+        quic_enabled,
         quic_events: quic_event_tx,
         appearance_serial: 0,
         appearance_queue: Default::default(),
@@ -693,7 +695,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         throttle::group(s.throttle.asked())[4]
     );
     let addr = SocketAddr::V4(SocketAddrV4::new(login.sim_ip, login.sim_port));
-    let quic_endpoint = if req.quic_enabled { login.quic_endpoint() } else { None };
+    let quic_endpoint = if quic_enabled { login.quic_endpoint() } else { None };
     s.add_sim_with_quic(
         addr,
         login.region_handle(),

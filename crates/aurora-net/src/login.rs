@@ -4,6 +4,7 @@
 use crate::xmlrpc;
 use aurora_llsd::{Llsd, Map};
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 mod response;
 pub use response::{LoginResponse, parse_ll_vector};
@@ -30,7 +31,7 @@ impl StartLocation {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LoginRequest {
     pub login_uri: String,
     /// "First Last" or a single username (last name "Resident").
@@ -58,6 +59,24 @@ pub struct LoginRequest {
     /// Opt-in: advertise QUIC support to the simulator. No effect unless the
     /// login response or event queue advertises a QUIC endpoint.
     pub quic_enabled: bool,
+}
+
+// Login commands can be formatted for diagnostics. Never format their fields:
+// several contain credentials, account identifiers or device identifiers.
+impl std::fmt::Debug for LoginRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LoginRequest([redacted])")
+    }
+}
+
+impl Drop for LoginRequest {
+    fn drop(&mut self) {
+        self.password.zeroize();
+        self.mfa_token.zeroize();
+        self.mfa_hash.zeroize();
+        self.mac.zeroize();
+        self.id0.zeroize();
+    }
 }
 
 /// The system a login names (LLAppViewer::init's setPlatformInfo with
@@ -292,10 +311,11 @@ pub fn hash_password(password: &str, truncate16: bool) -> String {
     if password.len() == 35 && password.starts_with("$1$") {
         return password.to_owned();
     }
-    let p: String = if truncate16 {
-        password.chars().take(16).collect()
+    let p = if truncate16 {
+        let end = password.char_indices().nth(16).map_or(password.len(), |(index, _)| index);
+        &password[..end]
     } else {
-        password.to_owned()
+        password
     };
     format!("$1${:x}", md5::compute(p.as_bytes()))
 }
@@ -668,6 +688,16 @@ mod tests {
         assert_eq!(hash_password("test", true), "$1$098f6bcd4621d373cade4e832627b4f6");
         // truncated to 16 chars on SL
         assert_eq!(hash_password("0123456789abcdefXYZ", true), hash_password("0123456789abcdef", true));
+        assert_eq!(hash_password("ééééééééééééééééx", true), hash_password("éééééééééééééééé", false));
+    }
+
+    #[test]
+    fn login_request_debug_redacts_all_fields() {
+        let mut req = synthetic_request("https://grid.example.invalid/", &[]);
+        req.password = "synthetic-password".into();
+        req.mfa_token = "synthetic-token".into();
+        req.mfa_hash = "synthetic-mfa-hash".into();
+        assert_eq!(format!("{req:?}"), "LoginRequest([redacted])");
     }
 
     #[test]
@@ -694,7 +724,7 @@ mod tests {
     #[test]
     fn the_previous_run_goes_to_the_login_server() {
         let session = Uuid::from_u128(7);
-        let req = LoginRequest {
+        let mut req = LoginRequest {
             login_uri: SL_MAIN_GRID.into(),
             username: "synthetic".into(),
             password: "x".into(),
@@ -719,13 +749,8 @@ mod tests {
         assert_eq!(p["last_exec_event"].as_i32(), LastExec::UNKNOWN);
         assert_eq!(p["last_exec_duration"].as_i32(), 42);
         assert_eq!(p["last_exec_session_id"].as_str(), session.to_string());
-        let clean = build_params(
-            &LoginRequest {
-                last_exec: LastExec::default(),
-                ..req
-            },
-            SL_MAIN_GRID,
-        );
+        req.last_exec = LastExec::default();
+        let clean = build_params(&req, SL_MAIN_GRID);
         assert_eq!(clean["last_exec_event"].as_i32(), 0);
         assert_eq!(clean["last_exec_duration"].as_i32(), -1);
         assert_eq!(clean["last_exec_session_id"].as_str(), Uuid::nil().to_string());
