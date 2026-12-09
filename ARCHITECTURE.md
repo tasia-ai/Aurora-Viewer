@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The standalone JavaScript browser control client is disconnected from the
+viewer and production authority. The human reports eight synthetic Node tests
+passed and independent review accepted the disconnected client. Actual
+browser-to-Rust-fixture verification is ongoing; production consent and egress
+are not provided.
+
 `browser/control-client.mjs` is a standalone browser WebSocket client for the
 typed synthetic broker control fixture. It is not viewer integration or a
 production authentication or consent authority; its bounded protocol and
