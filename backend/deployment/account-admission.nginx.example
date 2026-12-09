@@ -14,7 +14,9 @@ server {
     server_name localhost;
     root /srv/tasia/backend/public;
 
-    # Fail closed even if this example is accidentally installed.
+    # Do not let an inherited "satisfy any" bypass the access-module denial.
+    # This is not independent of other locations, rewrites or error handlers.
+    satisfy all;
     deny all;
     access_log off;
     error_log /dev/null crit;

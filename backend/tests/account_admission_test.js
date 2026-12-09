@@ -14,7 +14,7 @@ for (const line of lines) {
 assert.equal(depth, 0, 'unclosed block');
 const text = lines.join('\n');
 for (const directive of [
-    'listen 127.0.0.1:18080;', 'deny all;', 'access_log off;',
+    'listen 127.0.0.1:18080;', 'satisfy all;', 'deny all;', 'access_log off;',
     'error_log /dev/null crit;', 'limit_conn tasia_account_conn_ip 4;',
     'limit_conn tasia_account_conn_all 32;', 'limit_req zone=tasia_account_rate_ip burst=4 nodelay;',
     'limit_req zone=tasia_account_rate_all burst=20 nodelay;',

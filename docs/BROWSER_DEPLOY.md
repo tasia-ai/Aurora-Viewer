@@ -283,8 +283,12 @@ through to `index.php`, and the `\.php$` block runs it. The other entry points
 ### Account admission
 
 `backend/deployment/account-admission.nginx.example` is an **inactive
-illustration**, not an installer or a public deployment. It binds loopback and
-denies all requests even if included. It neither enables account login,
+illustration**, not an installer or a public deployment. In the example's own
+locations, `satisfy all` prevents an inherited `satisfy any` from overriding
+`deny all` for account PHP requests; its fallback returns 404. This is not
+independent of the enclosing configuration: other locations, rewrite rules,
+error handlers, listeners, or changed access directives can bypass it. It binds
+loopback and neither enables account login,
 registration nor the bridge. Its separate per-address and aggregate rate and
 concurrency zones are shared by workers in one nginx instance. The example
 values are conservative starting points, not measured capacity or a guarantee
@@ -304,7 +308,8 @@ configuration. Never trust arbitrary client-provided forwarding headers.
 Before adapting anything for the approved single-server architecture, keep a
 network access restriction in place and obtain independent security review.
 Inspect the *complete* nginx configuration for competing virtual hosts,
-locations, rewrites, inherited real-IP settings and alternate PHP handlers.
+locations, rewrites, `satisfy`, access rules, error handlers, inherited real-IP
+settings and alternate PHP handlers.
 Every route to the account code must pass the same limits; the old generic PHP
 location above otherwise provides a bypass. Protect both IPv4 and IPv6, direct
 access to PHP-FPM and all other listeners. Set up valid TLS, a dedicated bounded
