@@ -9,6 +9,10 @@ use std::net::SocketAddr;
 
 use crate::quic_transport::DEFAULT_MAX_FRAME_SIZE;
 
+/// Disconnected, opt-in packet validation; this module owns no transport.
+#[cfg(any(test, feature = "browser-lludp-validation"))]
+pub mod lludp_validation;
+
 #[cfg(target_os = "linux")]
 pub mod broker_transport;
 

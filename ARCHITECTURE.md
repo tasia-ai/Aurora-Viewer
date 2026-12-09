@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The opt-in `aurora-net` feature `browser-lludp-validation` exposes a disconnected
+browser bridge adapter that bounds QUIC records and parses their unchanged
+datagrams with `aurora_msg`. It owns no transport or circuit and does not
+authenticate senders, validate message bodies, authorize destinations or grant
+egress; these must be established separately before any live integration.
+
 The browser's `offline_scene` assembles the built-in synthetic plaza, its
 renderer draw records and demo terrain together before GPU upload. Invalid
 geometry, material colours or terrain reject the whole CPU snapshot. This is

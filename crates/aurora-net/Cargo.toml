@@ -8,6 +8,7 @@ publish.workspace = true
 
 [features]
 account-broker-service = ["dep:futures-util", "dep:tokio-tungstenite", "dep:zeroize"]
+browser-lludp-validation = []
 
 [[bin]]
 name = "account-broker"
