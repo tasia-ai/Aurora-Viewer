@@ -798,6 +798,8 @@ mod tests {
                     Err(_) => return,
                 }
             };
+            // Windows can inherit the listener's nonblocking mode; TLS reads must wait.
+            socket.set_nonblocking(false).expect("blocking accepted socket");
             socket.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
             socket.set_write_timeout(Some(Duration::from_secs(5))).expect("timeout");
             let conn = rustls::ServerConnection::new(Arc::new(config)).expect("TLS");
