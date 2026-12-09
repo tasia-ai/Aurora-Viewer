@@ -1,6 +1,6 @@
 # Aurora Viewer — task tracking
-- 🔧 Private browser login transport groundwork: move a connection-bound attempt into a one-shot descriptor with bounded admission, live checks, cancellation and deadline; no public endpoint or runtime egress. Synthetic loopback tests include barriers around the final check; Debian execution remains pending. Authenticated UI consent and an independent network firewall remain required before activation; cancellation cannot recall sent bytes or guarantee instantaneous revocation.
-- 🔧 Experimental offline browser broker HTTPS preparation: distinguish canonical HTTPS prepared state from the separate exact HTTP warning assertion; both remain test-only and cannot log in. A shorter browser timer clears stale preparation, subject to browser timer throttling. Node fixtures pass; Rust/Linux execution, end-to-end testing and human validation remain pending.
+- 🔧 Private browser login transport groundwork: move a connection-bound attempt into a one-shot descriptor with bounded admission, live checks, cancellation and deadline; no public endpoint or runtime egress. Synthetic loopback tests include barriers around the final check. The human reports 60 checksum-verified, locked standalone tests passed on Debian as non-root for `ee34051c4`. Authenticated UI consent and an independent network firewall remain required before activation; cancellation cannot recall sent bytes or guarantee instantaneous revocation.
+- 🔧 Experimental offline browser broker HTTPS preparation: distinguish canonical HTTPS prepared state from the separate exact HTTP warning assertion; both remain test-only and cannot log in. A shorter browser timer clears stale preparation, subject to browser timer throttling. The human reports 68 checksum-verified, locked standalone tests passed and one manual test was ignored on Debian as non-root for `2a7a3d6aa`. End-to-end testing and human validation remain pending.
 - 🔧 Browser login transport building block: private owned attempt, pinned HTTP
   and cancellation remain disconnected and have no production mint. Trusted
   consent, broker binding, live revocation, rate limits and egress firewall are
@@ -10,7 +10,10 @@
   Trusted consent, bound authorization and revocation, IPv4/IPv6 egress
   firewall, global and per-session rate/memory caps, sensitive URI logging
   policy and cancellation guarantees remain unresolved.
-- 🔧 Private browser login ingress: bounded, loopback-only disconnected component; tungstenite logs frame contents and close reasons, so production refuses connections unless debug and trace are compiled out. Authentication, consent, revocation, secret-copy handling and human validation remain outstanding. No production listener is started. The isolated Windows harness passed nine synthetic tests; Linux validation remains pending because its test host was unavailable. Full workspace Clippy remains pending: attempts failed on memory allocation and then disk space.
+- 🔧 Private browser login ingress: bounded, loopback-only disconnected component; tungstenite logs frame contents and close reasons, so production refuses connections unless debug and trace are compiled out. Authentication, consent, revocation, secret-copy handling and human validation remain outstanding. No production listener is started. The human reports nine checksum-verified, locked standalone tests passed on Debian as non-root for `295fb0a4d`; synthetic tests bypass the logging gate. Full workspace Clippy remains pending: attempts failed on memory allocation and then disk space.
+- 🔧 Integration validation: the bound-operation, HTTPS-control and ingress
+  branches were tested separately; their composed branch has not been tested.
+  Independent reviews accepted disconnected groundwork only.
 - 🔧 Synthetic account browser lifecycle harness (`8124758a3`): the human
   reports all 11 assertions passed in Chromium/in-app, including account gate,
   warning, socket close, hide/show, stale check, fresh revalidation and logout

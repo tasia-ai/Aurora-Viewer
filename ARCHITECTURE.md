@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The human reports checksum-verified, locked standalone Debian non-root results
+for the separate branches: 60 tests passed for bound operation `ee34051c4`,
+68 passed and one manual test was ignored for HTTPS controls `2a7a3d6aa`,
+and nine passed for ingress `295fb0a4d`. The ingress tests bypass its logging
+gate only for synthetic cases. Independent reviews accepted disconnected
+groundwork only; the composed branch has not been tested.
+
 The private bound login operation moves an attempt and its exact canonical URI
 into a non-cloneable, non-deserializable transport descriptor. It retains the
 connection's single attempt slot, admits at most 16 operations globally, awaits
