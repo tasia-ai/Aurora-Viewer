@@ -359,15 +359,56 @@ mod tests {
     #[tokio::test]
     async fn broker_loss_cancels_pending_control_operations() {
         for action in ["attempt", "confirm", "cancel"] {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let (worker, db, dir) = broker_database::tests::fixture();
             let path = dir.join("pending.sock");
             let listener = UnixListener::bind(&path).unwrap();
             let uid = UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
             assert_ne!(uid, 0);
             let authority = worker.session().unwrap();
-            let broker = tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.unwrap();
-                broker_session::run(Peer::authenticate(stream, uid).unwrap(), authority).await
+            let (proxy_broker, broker_stream) = UnixStream::pair().unwrap();
+            let broker = tokio::spawn(async move { broker_session::run(Peer::authenticate(broker_stream, uid).unwrap(), authority).await });
+            let opcode = match action {
+                "attempt" => 3,
+                "confirm" => 5,
+                _ => 4,
+            };
+            let (observed, held) = tokio::sync::oneshot::channel();
+            // A private, test-only frame gate confirms the consuming client
+            // operation has sent its request, then holds it. Unlike a database
+            // stall, it also holds cancel, which does not check the database.
+            let proxy = tokio::spawn(async move {
+                let (client, _) = listener.accept().await.unwrap();
+                let (mut client_read, mut client_write) = client.into_split();
+                let (mut broker_read, mut broker_write) = proxy_broker.into_split();
+                let requests = async {
+                    let mut observed = Some(observed);
+                    loop {
+                        let mut prefix = [0; 2];
+                        client_read.read_exact(&mut prefix).await?;
+                        let length = usize::from(u16::from_be_bytes(prefix));
+                        if !super::super::broker_frame::allowed(length) {
+                            return Err(io::Error::other("invalid test frame"));
+                        }
+                        let mut frame = vec![0; length];
+                        client_read.read_exact(&mut frame).await?;
+                        if frame[0] == opcode {
+                            if let Some(observed) = observed.take() {
+                                let _ = observed.send(());
+                            }
+                            std::future::pending::<()>().await;
+                        }
+                        broker_write.write_all(&prefix).await?;
+                        broker_write.write_all(&frame).await?;
+                    }
+                    #[allow(unreachable_code)]
+                    Ok::<(), io::Error>(())
+                };
+                let replies = tokio::io::copy(&mut broker_read, &mut client_write);
+                tokio::select! {
+                    result = requests => { let _ = result; }
+                    result = replies => { let _ = result; }
+                }
             });
             let endpoint = Endpoint::bind("https://viewer.example", path, uid).await.unwrap();
             let address = endpoint.address().unwrap();
@@ -387,12 +428,12 @@ mod tests {
                 "confirm" => serde_json::json!({"type":"Confirm","displayed":warning.unwrap()["url"]}).to_string(),
                 _ => r#"{"type":"Cancel"}"#.to_owned(),
             };
-            let release = broker_database::tests::stall(&worker);
             socket.send(Message::Text(text.into())).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            timeout(DEADLINE, held).await.expect("request reached gate").expect("gate alive");
             broker.abort();
+            let _ = broker.await;
+            timeout(DEADLINE, proxy).await.unwrap().unwrap();
             closed(&mut socket).await;
-            let _ = release.send(());
             stop.send(Ok(())).unwrap();
             timeout(DEADLINE, server).await.unwrap().unwrap().unwrap();
             drop((worker, db));
