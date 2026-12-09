@@ -181,13 +181,14 @@ impl ApplicationHandler for App {
             }
             match result {
                 Ok(mut renderer) => {
-                    let geometry = match crate::plaza_geometry::convert(&crate::demo_plaza::volumes(20.0, 3)) {
-                        Ok(geometry) => geometry,
+                    let scene = match crate::offline_scene::demo() {
+                        Ok(scene) => scene,
                         Err(error) => {
-                            status(&format!("Plaza conversion failed: {error:?}"));
+                            status(&format!("Offline preview scene unavailable: {error:?}"));
                             return;
                         }
                     };
+                    let geometry = &scene.plaza;
                     projection_diagnostic(&geometry, width, height);
                     if let Err(error) = renderer.upload_plaza_geometry(&geometry.vertices, &geometry.indices).await {
                         status(&format!("Renderer unavailable: {error}"));
@@ -197,29 +198,11 @@ impl ApplicationHandler for App {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
-                    let faces: Vec<_> = geometry
-                        .faces
-                        .iter()
-                        .map(|face| aurora_render::PlazaFace {
-                            first_index: face.first_index,
-                            index_count: face.index_count,
-                            model: face.model,
-                            color: face.material.color,
-                            fullbright: face.material.fullbright,
-                        })
-                        .collect();
-                    if let Err(error) = renderer.upload_plaza_draws(&faces).await {
+                    if let Err(error) = renderer.upload_plaza_draws(&scene.draws).await {
                         status(&format!("Renderer unavailable: {error}"));
                         return;
                     }
-                    let terrain = match crate::terrain_geometry::generate(crate::demo_terrain::TerrainOptions::default()) {
-                        Ok(terrain) => terrain,
-                        Err(_) => {
-                            diagnostic("data-offline-terrain", "missing:geometry");
-                            status("Renderer unavailable: demo terrain geometry missing");
-                            return;
-                        }
-                    };
+                    let terrain = &scene.terrain;
                     if renderer
                         .upload_offline_terrain_geometry(&terrain.vertices, &terrain.indices)
                         .await

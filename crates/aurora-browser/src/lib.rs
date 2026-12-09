@@ -147,6 +147,9 @@ pub mod plaza_geometry;
 /// Offline demo terrain patch meshing for the compact renderer.
 pub mod terrain_geometry;
 
+/// Atomic, synthetic-only scene inputs for the limited offline preview.
+pub mod offline_scene;
+
 /// Final desktop camera transforms, shared without the native input controller.
 #[path = "../../aurora-viewer/src/camera/portable.rs"]
 pub mod camera_transform;

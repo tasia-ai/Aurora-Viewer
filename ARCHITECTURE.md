@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The browser's `offline_scene` assembles the built-in synthetic plaza, its
+renderer draw records and demo terrain together before GPU upload. Invalid
+geometry, material colours or terrain reject the whole CPU snapshot. This is
+an offline preview input, not a network-world adapter or a grid session.
+
 The human reports checksum-verified, locked standalone Debian non-root results
 for the separate branches: 60 tests passed for bound operation `ee34051c4`,
 68 passed and one manual test was ignored for HTTPS controls `2a7a3d6aa`,
