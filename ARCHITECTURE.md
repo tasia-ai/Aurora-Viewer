@@ -5,7 +5,13 @@ for the separate branches: 60 tests passed for bound operation `ee34051c4`,
 68 passed and one manual test was ignored for HTTPS controls `2a7a3d6aa`,
 and nine passed for ingress `295fb0a4d`. The ingress tests bypass its logging
 gate only for synthetic cases. Independent reviews accepted disconnected
-groundwork only; the composed branch has not been tested.
+groundwork only. The human reports that the checksum-verified, workspace-locked
+standalone v2 bundle of composed source `8911ec8f5` passed on Debian 13 as
+non-root: seven authority tests and 110 broker tests passed, zero failed and
+six were ignored (manual browser and disabled worker tests). The standalone
+harness emitted three unused-dependency warnings; this is not full workspace
+validation. Production egress, authentication, client and runtime integration
+remain disconnected.
 
 The private bound login operation moves an attempt and its exact canonical URI
 into a non-cloneable, non-deserializable transport descriptor. It retains the

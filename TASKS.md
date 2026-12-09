@@ -11,9 +11,14 @@
   firewall, global and per-session rate/memory caps, sensitive URI logging
   policy and cancellation guarantees remain unresolved.
 - 🔧 Private browser login ingress: bounded, loopback-only disconnected component; tungstenite logs frame contents and close reasons, so production refuses connections unless debug and trace are compiled out. Authentication, consent, revocation, secret-copy handling and human validation remain outstanding. No production listener is started. The human reports nine checksum-verified, locked standalone tests passed on Debian as non-root for `295fb0a4d`; synthetic tests bypass the logging gate. Full workspace Clippy remains pending: attempts failed on memory allocation and then disk space.
-- 🔧 Integration validation: the bound-operation, HTTPS-control and ingress
-  branches were tested separately; their composed branch has not been tested.
-  Independent reviews accepted disconnected groundwork only.
+- 🔧 Integration validation: the human reports that the checksum-verified,
+  workspace-locked standalone v2 bundle of composed source `8911ec8f5` passed
+  on Debian 13 as non-root: seven authority tests and 110 broker tests passed,
+  none failed and six were ignored (manual browser and disabled worker tests).
+  The standalone harness emitted three unused-dependency warnings. This was not
+  full workspace validation; production egress, authentication, client and
+  runtime integration remain disconnected. Independent reviews accepted
+  disconnected groundwork only.
 - 🔧 Synthetic account browser lifecycle harness (`8124758a3`): the human
   reports all 11 assertions passed in Chromium/in-app, including account gate,
   warning, socket close, hide/show, stale check, fresh revalidation and logout
