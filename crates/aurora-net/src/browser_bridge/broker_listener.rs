@@ -15,54 +15,62 @@ use tokio::{net::UnixListener, task::JoinSet};
 
 /// Serve a supervisor-provided private listener until shutdown or a fatal error.
 ///
-/// Shutdown drops this process's listener, cancels and joins its sessions, then
-/// drops the worker without joining it. Other descriptor holders may keep the endpoint and queue
-/// alive or accept independently; the supervisor controls their lifecycle.
-/// A stalled database thread cannot be forcibly stopped;
-/// it must never be replaced while still running. `DatabaseWorker::shutdown`
-/// provides an explicit blocking join, but this listener does not use it.
-/// In-flight database requests
-/// may consume a ticket after cancellation, but cannot create a session.
-pub async fn serve(listener: UnixListener, worker: DatabaseWorker, bridge_uid: u32, shutdown: impl Future<Output = ()>) -> io::Result<()> {
-    if bridge_uid == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "root bridge UID"));
-    }
-
+/// Shutdown drops the listener, cancels and joins sessions, then joins the
+/// database thread off the async executor. A stalled SQLite call can make that
+/// join wait indefinitely; an in-flight call may still commit. Cancelling this
+/// future instead of awaiting it is not a joined shutdown. Other descriptor
+/// holders are controlled by the supervisor, not this function.
+pub async fn serve(
+    listener: UnixListener,
+    mut worker: DatabaseWorker,
+    bridge_uid: u32,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
+    let exited = worker.take_exit_notification();
     tokio::pin!(shutdown);
     let mut tasks = JoinSet::new();
-    let result = loop {
-        tokio::select! {
-            biased;
-            () = &mut shutdown => break Ok(()),
-            completed = tasks.join_next(), if !tasks.is_empty() => {
-                if matches!(completed, Some(Err(_))) {
-                    break Err(io::Error::other("broker session task failed"));
+    let result = if bridge_uid == 0 {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "root bridge UID"))
+    } else if let Some(mut exited) = exited {
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut shutdown => break Ok(()),
+                _ = &mut exited => break Err(io::Error::other("database worker exited")),
+                completed = tasks.join_next(), if !tasks.is_empty() => {
+                    if matches!(completed, Some(Err(_))) {
+                        break Err(io::Error::other("broker session task failed"));
+                    }
+                }
+                accepted = listener.accept() => {
+                    let (stream, _) = match accepted {
+                        Ok(pair) => pair,
+                        Err(error) => break Err(error),
+                    };
+                    let Ok(peer) = Peer::authenticate(stream, bridge_uid) else {
+                        continue;
+                    };
+                    // Acquire before spawning: both pending and active sessions
+                    // count against the worker's fixed limit.
+                    let Some(authority) = worker.session() else {
+                        continue;
+                    };
+                    tasks.spawn(async move {
+                        let _ = broker_session::run(peer, authority).await;
+                    });
                 }
             }
-            accepted = listener.accept() => {
-                let (stream, _) = match accepted {
-                    Ok(pair) => pair,
-                    Err(error) => break Err(error),
-                };
-                let Ok(peer) = Peer::authenticate(stream, bridge_uid) else {
-                    continue;
-                };
-                // Acquire before spawning: both pending and active sessions
-                // count against the worker's fixed limit.
-                let Some(authority) = worker.session() else {
-                    continue;
-                };
-                tasks.spawn(async move {
-                    let _ = broker_session::run(peer, authority).await;
-                });
-            }
         }
+    } else {
+        Err(io::Error::other("database worker notification unavailable"))
     };
     drop(listener);
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
-    drop(worker);
-    result
+    let joined = tokio::task::spawn_blocking(move || worker.shutdown())
+        .await
+        .map_err(|_| io::Error::other("database shutdown task failed"))?;
+    result.and(joined)
 }
 
 #[cfg(test)]
@@ -102,6 +110,45 @@ mod tests {
                 .expect("read"),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn worker_failure_stops_listener_and_reports_error() {
+        let (listener, dir, uid) = listener();
+        let (worker, db, dbdir) = super::super::broker_database::tests::fixture();
+        super::super::broker_database::tests::panic_worker(&worker);
+        let result = timeout(Duration::from_secs(3), serve(listener, worker, uid, std::future::pending()))
+            .await
+            .expect("worker failure deadline");
+        assert!(result.is_err());
+        assert!(UnixStream::connect(dir.join("socket")).await.is_err());
+        drop(db);
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dbdir);
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_stalled_database_without_blocking_executor() {
+        let (listener, dir, uid) = listener();
+        let (worker, db, dbdir) = super::super::broker_database::tests::fixture();
+        let release = super::super::broker_database::tests::stall(&worker);
+        let (stop, shutdown) = oneshot::channel();
+        let mut server = tokio::spawn(serve(listener, worker, uid, async {
+            let _ = shutdown.await;
+        }));
+        stop.send(()).expect("shutdown");
+        assert!(timeout(Duration::from_millis(100), &mut server).await.is_err());
+        release.send(()).expect("release worker");
+        assert!(
+            timeout(Duration::from_secs(3), server)
+                .await
+                .expect("join deadline")
+                .expect("task")
+                .is_ok()
+        );
+        drop(db);
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dbdir);
     }
 
     #[tokio::test]

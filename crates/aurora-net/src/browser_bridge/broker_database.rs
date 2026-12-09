@@ -45,6 +45,8 @@ pub struct DatabaseWorker {
     slots: Arc<Semaphore>,
     stopping: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
+    #[cfg(target_os = "linux")]
+    exited: Option<oneshot::Receiver<()>>,
 }
 
 /// Connection-specific authority. A binding is opaque and stays account-side.
@@ -61,7 +63,12 @@ impl DatabaseWorker {
         let (sender, receiver) = mpsc::sync_channel(QUEUE_LIMIT);
         let stopping = Arc::new(AtomicBool::new(false));
         let worker_stopping = stopping.clone();
+        #[cfg(target_os = "linux")]
+        let (exit_signal, exited) = oneshot::channel::<()>();
         let thread = thread::Builder::new().name("account-db".into()).spawn(move || {
+            // Dropping the sender also notifies the listener during unwinding.
+            #[cfg(target_os = "linux")]
+            let _exit_signal = exit_signal;
             while !worker_stopping.load(Ordering::Acquire) {
                 let request = match receiver.recv_timeout(Duration::from_millis(50)) {
                     Ok(request) => request,
@@ -105,7 +112,16 @@ impl DatabaseWorker {
             slots: Arc::new(Semaphore::new(SESSION_LIMIT)),
             stopping,
             thread: Some(thread),
+            #[cfg(target_os = "linux")]
+            exited: Some(exited),
         })
+    }
+
+    /// The listener takes this before admitting any sessions. Completion means
+    /// the worker has exited or is unwinding, never that it is safe to replace.
+    #[cfg(target_os = "linux")]
+    pub(super) fn take_exit_notification(&mut self) -> Option<oneshot::Receiver<()>> {
+        self.exited.take()
     }
 
     /// Reject overload rather than queueing unlimited connection tasks.
@@ -260,6 +276,11 @@ pub(crate) mod tests {
         );
         started_rx.recv_timeout(Duration::from_secs(2)).expect("worker stalled");
         release_tx
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn panic_worker(worker: &DatabaseWorker) {
+        assert!(worker.sender.try_send(Request::Panic).is_ok());
     }
 
     #[test]
