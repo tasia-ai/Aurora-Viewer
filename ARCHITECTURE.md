@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+`browser/control-client.mjs` is a standalone browser WebSocket client for the
+typed synthetic broker control fixture. It is not viewer integration or a
+production authentication or consent authority; its bounded protocol and
+terminal cancellation are described in `browser/CONTROL_CLIENT.md`.
+
 The Linux-only broker WebSocket control fixture is compiled only for tests.
 The human reports that the exact locked standalone source bundle for
 `48e537d81` passed 62 tests on Debian as non-root; independent review found no
