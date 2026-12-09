@@ -64,7 +64,13 @@ where
                 _ = revalidate.tick() => {
                     if !guard.session.live().await { return Err(Failure::Cancelled); }
                 }
-                result = &mut request => return result,
+                result = &mut request => {
+                    let result = result?;
+                    if !guard.session.live().await {
+                        return Err(Failure::Cancelled);
+                    }
+                    return Ok(result);
+                },
             }
         }
     };
@@ -90,6 +96,7 @@ struct LoginAttempt {
     loopback: Option<SocketAddr>,
 }
 
+#[cfg(test)]
 async fn login<F>(attempt: LoginAttempt, body: Vec<u8>, cancel: F) -> Result<Vec<u8>, Failure>
 where
     F: Future<Output = ()>,
@@ -416,6 +423,36 @@ mod tests {
         let (result, ()) = tokio::join!(request, server);
         assert_eq!(result, Err(Failure::Cancelled));
         assert!(!session.attempt_is_active());
+        drop(session);
+        drop(worker);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn bound_operation_discards_response_after_database_revocation() {
+        let (worker, db, dir) = super::super::broker_database::tests::fixture();
+        let session = worker.session().unwrap().redeem_bound(&[b'a'; 43]).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = listener.local_addr().unwrap();
+        let uri = format!("http://fixture.invalid:{}/login", peer.port());
+        let mut attempt = session.attempt(&uri, Duration::from_secs(5)).await.unwrap();
+        let id = attempt.id();
+        assert!(attempt.warning().await.is_some());
+        assert!(attempt.confirm(id, &uri).await);
+        let request = bound_login(attempt.into_transport().unwrap(), Vec::new(), std::future::pending(), Some(peer));
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 1024];
+            assert!(stream.read(&mut bytes).await.unwrap() > 0);
+            db.execute("DELETE FROM sessions", []).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(request, server);
+        assert_eq!(result, Err(Failure::Cancelled));
         drop(session);
         drop(worker);
         drop(db);

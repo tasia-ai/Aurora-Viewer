@@ -5,13 +5,19 @@ into a non-cloneable, non-deserializable transport descriptor. It retains the
 connection's single attempt slot, admits at most 16 operations globally, awaits
 session liveness before dispatch and races the pinned request against connection
 closure, broker cancellation and the attempt deadline. Periodic database checks
-observe revocation while the request runs; observation is not instantaneous.
+observe revocation while the request runs and a fresh check precedes releasing a
+successful response; neither observation is atomic with revocation.
 Cancellation discards the result but cannot recall bytes already sent or undo
 remote processing. No URI, query, body or underlying transport error is logged.
 The existing HTTP confirmation is an untrusted caller assertion, **not**
 authenticated user consent. There is no public operation or runtime caller;
 authenticated UI consent and independent IPv4/IPv6 firewall enforcement remain
 mandatory before activation. Loopback injection exists only in synthetic tests.
+The full canonical URI including query is sensitive and must be redacted at
+every ingress, warning, diagnostic and telemetry boundary, not just here. The
+body is already allocated by the caller before this component enforces its
+256 KiB request limit; any future ingress must bound allocation and aggregate
+memory before reading or constructing bodies, as well as rate-limit sessions.
 
 The private `aurora-net::browser_bridge::outbound_policy` login transport is
 disabled: its owned, non-cloneable attempt has no runtime caller.
