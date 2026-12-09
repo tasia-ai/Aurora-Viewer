@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The human reports that 25 Node tests passed for the experimental browser
+account bridge UI and independent re-review accepted its disconnected
+synthetic assertion. The UI is disabled by default; production authenticated
+consent, actual browser account wiring and egress remain pending.
+
 The experimental browser account bridge control (`web/bridge-ui.mjs`) is
 disabled unless the deployment supplies a fixed WSS meta value and separately
 enables ticket issuance. It uses the existing typed browser control client;
