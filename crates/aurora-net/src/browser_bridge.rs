@@ -44,8 +44,8 @@ mod broker_frame;
 
 // The prototype resolves and connects directly: keep it out of production
 // until proxy routing and public-address pinning can both be guaranteed.
-#[cfg(test)]
 #[allow(dead_code)]
+#[cfg(test)]
 #[path = "browser_bridge/outbound_policy_tests.rs"]
 mod outbound_policy;
 

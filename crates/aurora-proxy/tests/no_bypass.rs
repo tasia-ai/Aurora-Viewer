@@ -198,6 +198,27 @@ fn reviewed(raw: &[&str], n: usize) -> bool {
         .any(|l| l.contains("proxy-guard:"))
 }
 
+// This filename is excluded by rust_files' normal test-file rule. Require its
+// sole source reference to be the exact test-gated module, not merely a
+// comment or a cfg(any(test, ...)) that also compiles in production.
+fn prototype_is_test_only(sources: &[String]) -> bool {
+    const FILE: &str = "outbound_policy_tests.rs";
+    const DECLARATION: &str =
+        "#[cfg(test)]\n#[path = \"browser_bridge/outbound_policy_tests.rs\"]\nmod outbound_policy;";
+    let normalized: Vec<_> = sources.iter().map(|src| src.replace("\r\n", "\n")).collect();
+    normalized.iter().map(|src| src.matches(FILE).count()).sum::<usize>() == 1
+        && normalized.iter().any(|src| {
+            let raw: Vec<_> = src.lines().collect();
+            let code = code_only(src);
+            raw.windows(3).enumerate().any(|(i, lines)| {
+                lines.join("\n") == DECLARATION
+                    && code.get(i).is_some_and(|line| line.trim() == "#[cfg(test)]")
+                    && code.get(i + 1).is_some_and(|line| line.trim() == "#[path = \"\"]")
+                    && code.get(i + 2).is_some_and(|line| line.trim() == "mod outbound_policy;")
+            })
+        })
+}
+
 #[test]
 fn production_code_follows_the_proxy_rule() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -211,6 +232,7 @@ fn production_code_follows_the_proxy_rule() {
     }
     assert!(files.len() > 100, "the crates' sources were not found");
     let mut found = Vec::new();
+    let mut sources = Vec::new();
     for path in &files {
         let src = std::fs::read_to_string(path).expect("source");
         let raw: Vec<&str> = src.lines().collect();
@@ -228,13 +250,26 @@ fn production_code_follows_the_proxy_rule() {
             }
             found.push(format!("{}:{}: {pattern}", path.display(), n + 1));
         }
+        sources.push(src);
     }
+    assert!(prototype_is_test_only(&sources), "the direct-network login prototype must remain test-only");
     assert!(
         found.is_empty(),
         "build HTTP clients with aurora_proxy::http_client and sockets through the proxy rule, \
          or mark a reviewed exception with `// proxy-guard: <reason>`:\n{}",
         found.join("\n")
     );
+}
+
+#[test]
+fn direct_network_prototype_cannot_be_ungated_or_referenced_twice() {
+    let declaration = "#[cfg(test)]\n#[path = \"browser_bridge/outbound_policy_tests.rs\"]\nmod outbound_policy;";
+    assert!(prototype_is_test_only(&[declaration.into()]));
+    assert!(!prototype_is_test_only(&[declaration.replace("#[cfg(test)]\n", "")]));
+    assert!(!prototype_is_test_only(&[declaration.replace("cfg(test)", "cfg(any(test, target_os = \"linux\"))")]));
+    assert!(!prototype_is_test_only(&[declaration.into(), "outbound_policy_tests.rs".into()]));
+    assert!(!prototype_is_test_only(&["// outbound_policy_tests.rs".into()]));
+    assert!(!prototype_is_test_only(&[format!("/*\n{declaration}\n*/")]));
 }
 
 #[test]
