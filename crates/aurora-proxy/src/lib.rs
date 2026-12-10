@@ -489,6 +489,148 @@ fn pinned_direct_route_available_with(rule: Option<&Rule>, present: impl Fn(&str
 mod tests {
     use super::*;
 
+    // Fixture-only experiment: neither this function nor its direct client is
+    // compiled in production. No caller supplies a resolver or a public peer.
+    async fn fixture_request<F>(
+        rule: &Rule,
+        proxy_present: impl Fn(&str) -> bool,
+        destination: reqwest::Url,
+        peer: std::net::SocketAddr,
+        body: Vec<u8>,
+        cancel: F,
+    ) -> Result<Vec<u8>, &'static str>
+    where
+        F: std::future::Future<Output = ()>,
+    {
+        if !pinned_direct_route_available_with(Some(rule), &proxy_present) {
+            return Err("denied");
+        }
+        if destination.scheme() != "http"
+            || destination.host_str() != Some("fixture.invalid")
+            || destination.port() != Some(peer.port())
+            || !peer.ip().is_loopback()
+            || peer.port() == 0
+            || !destination.username().is_empty()
+            || destination.password().is_some()
+            || destination.fragment().is_some()
+            || body.len() > 256 * 1024
+        {
+            return Err("denied");
+        }
+        let client = reqwest::Client::builder() // proxy-guard: synthetic loopback fixture
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .referer(false)
+            .http1_only()
+            .pool_max_idle_per_host(0)
+            .timeout(std::time::Duration::from_secs(2))
+            .resolve("fixture.invalid", peer)
+            .build()
+            .map_err(|_| "transport")?;
+        if !pinned_direct_route_available_with(Some(rule), proxy_present) {
+            return Err("denied");
+        }
+        let work = async {
+            let mut response = client.post(destination).body(body).send().await.map_err(|_| "transport")?;
+            if response.status().is_redirection() {
+                return Err("redirect");
+            }
+            const MAX_RESPONSE: usize = 1024 * 1024;
+            if response.content_length().is_some_and(|n| n > MAX_RESPONSE as u64) {
+                return Err("large");
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| "transport")? {
+                if chunk.len() > MAX_RESPONSE - bytes.len() {
+                    return Err("large");
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(bytes)
+        };
+        tokio::select! {
+            biased;
+            _ = cancel => Err("cancelled"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(2), work) => result.map_err(|_| "timeout")?,
+        }
+    }
+
+    #[tokio::test]
+    async fn fixture_one_shot_is_exact_and_checks_policy_before_dispatch() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = listener.local_addr().unwrap();
+        let destination = reqwest::Url::parse(&format!("http://fixture.invalid:{}/login?fixture=1", peer.port())).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let changed = |name: &str| {
+            if name == "HTTP_PROXY" {
+                checks.set(checks.get() + 1);
+                return checks.get() > 1;
+            }
+            false
+        };
+        assert_eq!(
+            fixture_request(
+                &Rule::direct(),
+                changed,
+                destination.clone(),
+                peer,
+                Vec::new(),
+                std::future::pending()
+            )
+            .await,
+            Err("denied")
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(30), listener.accept())
+                .await
+                .is_err()
+        );
+
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            let n = stream.read(&mut bytes).await.unwrap();
+            assert!(bytes[..n].starts_with(b"POST /login?fixture=1 HTTP/1.1\r\n"));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+        };
+        let rule = Rule::direct();
+        let request = fixture_request(&rule, |_| false, destination, peer, b"synthetic".to_vec(), std::future::pending());
+        let (response, ()) = tokio::join!(request, server);
+        assert_eq!(response, Ok(b"ok".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn fixture_one_shot_rejects_bad_destination_and_cancellation() {
+        let rule = Rule::direct();
+        let peer = "127.0.0.1:12345".parse().unwrap();
+        for url in [
+            "http://other.invalid:12345/",
+            "http://127.0.0.1:12345/",
+            "http://fixture.invalid:12346/",
+            "https://fixture.invalid:12345/",
+        ] {
+            assert_eq!(
+                fixture_request(
+                    &rule,
+                    |_| false,
+                    reqwest::Url::parse(url).unwrap(),
+                    peer,
+                    Vec::new(),
+                    std::future::pending(),
+                )
+                .await,
+                Err("denied")
+            );
+        }
+        let url = reqwest::Url::parse("http://fixture.invalid:12345/").unwrap();
+        assert_eq!(
+            fixture_request(&rule, |_| false, url, peer, Vec::new(), async {}).await,
+            Err("cancelled")
+        );
+    }
+
     fn settings() -> ProxySettings {
         ProxySettings {
             socks_enabled: true,

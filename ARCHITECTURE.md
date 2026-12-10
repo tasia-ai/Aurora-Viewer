@@ -7,6 +7,12 @@ nonempty proxy environment variables, including bypass exceptions. It grants
 no network authority. Environment changes can race observations, and local
 routing or transparent proxies cannot be validated. A future production path
 needs a reviewed exact-URL bound operation, not an unrestricted client.
+An additional `aurora-proxy` unit-test-only one-shot owns its client, accepts
+only a synthetic loopback peer and checks the supplied rule and proxy
+environment predicate both before construction and before dispatch. It does
+not implement production DNS or egress. Environment changes can still occur
+between the final check and dispatch; OS routes and transparent proxies are
+outside this experiment.
 
 The Linux-only, opt-in `private-browser-ingress` library provides Unix-socket
 browser control bound to an admitted broker client. It handles no login input,
