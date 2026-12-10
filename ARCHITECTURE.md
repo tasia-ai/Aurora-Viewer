@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The Linux-only, opt-in `private-browser-ingress` library provides Unix-socket
+browser control bound to an admitted broker client. It handles no login input,
+does not invoke the disconnected serializer and grants neither consent nor
+egress; executable deployment remains disabled. Its proxy identity and
+isolation requirements are in `docs/PRIVATE_BROWSER_INGRESS.md`.
+
 The browser's explicitly opted-in limited offline terrain preview decodes a
 fixed synthetic layer using the native terrain decoder, stages it through
 `native_terrain` and requires a complete bounded 256m field before using

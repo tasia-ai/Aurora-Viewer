@@ -59,13 +59,20 @@ mod login_grant;
 mod login_attempt;
 
 // Private and disconnected: nothing starts this ingress in a production build.
-#[cfg(any(test, all(target_os = "linux", feature = "account-broker-service")))]
+#[cfg(test)]
 #[allow(dead_code)]
 mod login_ingress;
 
 // Offline policy only; no browser endpoint is enabled.
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "linux", feature = "private-browser-ingress")))]
 mod loopback_policy;
+
+// Control only: no login data, consent authority, or egress.
+#[cfg(all(target_os = "linux", feature = "private-browser-ingress"))]
+mod private_websocket;
+
+#[cfg(all(target_os = "linux", feature = "private-browser-ingress"))]
+pub mod private_unix_ingress;
 
 // Synthetic authority and endpoint, unavailable in production builds.
 #[cfg(test)]

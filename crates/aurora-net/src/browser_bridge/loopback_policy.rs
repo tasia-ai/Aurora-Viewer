@@ -3,9 +3,11 @@
 //! Comparing the serialized Origin exactly avoids permissive URL normalization.
 //! The caller must pass every Origin header, including duplicates.
 
+#[cfg(test)]
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 /// Only an IPv4 loopback listener may be created by the future endpoint.
+#[cfg(test)]
 pub(super) fn listener_address(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
 }
