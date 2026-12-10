@@ -21,7 +21,7 @@ const HEARTBEAT: Duration = Duration::from_millis(500);
 /// cancelling any consuming operation, closes the connection and its authority.
 pub struct Client {
     writer: Writer,
-    frames: tokio::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
+    frames: tokio::sync::mpsc::Receiver<io::Result<zeroize::Zeroizing<Vec<u8>>>>,
     _reader: ReaderTask,
     attempt: Option<Attempt>,
     sent: usize,
@@ -572,7 +572,8 @@ impl Client {
         let peer = peer.send(&frame).await?;
         drop(frame);
         let (peer, reply) = peer.receive().await?;
-        if reply != [1] {
+        let reply = zeroize::Zeroizing::new(reply);
+        if reply.as_slice() != [1] {
             return Err(rejected());
         }
         let (writer, frames, reader) = peer.split();
@@ -606,7 +607,8 @@ impl Client {
         if self.attempt.is_some() || !super::broker_frame::allowed(1 + url.len()) {
             return Err(rejected());
         }
-        let mut frame = vec![3];
+        let mut frame = zeroize::Zeroizing::new(Vec::with_capacity(1 + url.len()));
+        frame.push(3);
         frame.extend_from_slice(url.as_bytes());
         let reply = self.exchange(&frame, 3).await?;
         if reply.len() <= 18 {
@@ -655,10 +657,11 @@ impl Client {
         if attempt.confirmed || attempt.warning.as_deref() != Some(displayed) || !super::broker_frame::allowed(17 + displayed.len()) {
             return Err(rejected());
         }
-        let mut frame = vec![5];
+        let mut frame = zeroize::Zeroizing::new(Vec::with_capacity(17 + displayed.len()));
+        frame.push(5);
         frame.extend_from_slice(&attempt.id);
         frame.extend_from_slice(displayed.as_bytes());
-        if self.exchange(&frame, 5).await? != [5] {
+        if self.exchange(&frame, 5).await?.as_slice() != [5] {
             return Err(rejected());
         }
         self.finish()?;
@@ -668,9 +671,10 @@ impl Client {
 
     pub async fn cancel(mut self) -> io::Result<Self> {
         let attempt = self.attempt.as_ref().ok_or_else(rejected)?;
-        let mut frame = vec![4];
+        let mut frame = zeroize::Zeroizing::new(Vec::with_capacity(17));
+        frame.push(4);
         frame.extend_from_slice(&attempt.id);
-        if self.exchange(&frame, 4).await? != [4] {
+        if self.exchange(&frame, 4).await?.as_slice() != [4] {
             return Err(rejected());
         }
         self.finish()?;
@@ -686,14 +690,14 @@ impl Client {
     /// succeeded. A new ticket and client are required; an attempt or
     /// confirmation is never carried to that new connection.
     pub async fn heartbeat(mut self) -> io::Result<Self> {
-        if self.exchange(&[2], 2).await? != [2] {
+        if self.exchange(&[2], 2).await?.as_slice() != [2] {
             return Err(rejected());
         }
         self.finish()?;
         Ok(self)
     }
 
-    async fn exchange(&mut self, frame: &[u8], expected: u8) -> io::Result<Vec<u8>> {
+    async fn exchange(&mut self, frame: &[u8], expected: u8) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
         self.send(frame).await?;
         let mut outstanding = 0usize;
         let mut response = None;
@@ -707,7 +711,7 @@ impl Client {
                         if *self.revocation().borrow() {
                             return Err(rejected());
                         }
-                        if reply == [2] && expected != 2 && outstanding > 0 {
+                        if reply.as_slice() == [2] && expected != 2 && outstanding > 0 {
                             outstanding -= 1;
                             if let Some(response) = response.take() {
                                 return Ok(response);

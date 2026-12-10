@@ -93,6 +93,7 @@ pub async fn run<A: Authority>(peer: Peer, mut authority: A) -> io::Result<()> {
 
 async fn run_inner<A: Authority>(peer: Peer, authority: &mut A) -> io::Result<()> {
     let (peer, frame) = peer.receive().await?;
+    let frame = zeroize::Zeroizing::new(frame);
     let ticket = broker_protocol::redeem(&frame).ok_or_else(rejected)?;
     let session = ConnectionSession(
         timeout(AUTHORITY_TIMEOUT, authority.redeem(ticket))
@@ -188,6 +189,7 @@ async fn connected<S: SessionHandle>(
                 }
             }
         };
+        let response = zeroize::Zeroizing::new(response);
         writer.send(&response).await?;
     }
 }
@@ -212,7 +214,7 @@ async fn control<'a>(
             created.prepared_https().await
         }
         .ok_or_else(rejected)?;
-        let mut response = Vec::with_capacity(18 + uri.len());
+        let mut response = zeroize::Zeroizing::new(Vec::with_capacity(18 + uri.len()));
         response.push(3);
         response.extend_from_slice(&id);
         response.push(if is_http { 1 } else { 2 });
@@ -221,7 +223,7 @@ async fn control<'a>(
             return Err(rejected());
         }
         *attempt = Some(created);
-        Ok(response)
+        Ok(response.to_vec())
     } else if frame.len() == 17 && frame[0] == 4 {
         let current = attempt.take().ok_or_else(rejected)?;
         if frame[1..] != current.wire_id() {

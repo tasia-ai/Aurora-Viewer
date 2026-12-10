@@ -14,6 +14,9 @@ use tokio::{
     net::UnixStream,
     time::timeout,
 };
+use zeroize::Zeroizing;
+
+type Frame = Zeroizing<Vec<u8>>;
 
 /// Bound the complete frame, not just individual reads, to prevent slow peers.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
@@ -69,7 +72,7 @@ impl Writer {
 }
 
 impl Peer {
-    pub(super) fn split(self) -> (Writer, tokio::sync::mpsc::Receiver<io::Result<Vec<u8>>>, ReaderTask) {
+    pub(super) fn split(self) -> (Writer, tokio::sync::mpsc::Receiver<io::Result<Frame>>, ReaderTask) {
         let (mut reader, writer) = self.stream.into_split();
         // A bounded queue tolerates a control reply and its concurrent
         // heartbeat. Never wait for capacity: EOF or a flooding peer must
@@ -87,7 +90,7 @@ impl Peer {
                     if !super::broker_frame::allowed(len) {
                         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid frame length"));
                     }
-                    let mut data = vec![0; len];
+                    let mut data = Zeroizing::new(vec![0; len]);
                     reader.read_exact(&mut data).await?;
                     Ok(data)
                 })
@@ -121,13 +124,15 @@ impl Peer {
             if !super::broker_frame::allowed(len) {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid frame length"));
             }
-            let mut data = vec![0; len];
+            let mut data = Zeroizing::new(vec![0; len]);
             self.stream.read_exact(&mut data).await?;
             Ok(data)
         })
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "frame timeout"))??;
-        Ok((self, frame))
+        // The public API transfers ownership to its caller. The temporary
+        // transport allocation is still scrubbed on success and every error.
+        Ok((self, frame.to_vec()))
     }
 
     /// Send one bounded frame. No frame contents are logged or formatted.
@@ -174,6 +179,36 @@ mod tests {
         let mut reply = [0; 4];
         client.read_exact(&mut reply).await.expect("reply");
         assert_eq!(reply, [0, 2, 4, 5]);
+    }
+
+    #[tokio::test]
+    async fn split_queue_keeps_frame_boundaries_and_borrowed_send_intact() {
+        let (peer, mut client) = pair();
+        let (mut writer, mut frames, _reader) = peer.split();
+        client.write_all(&[0, 3, 10]).await.expect("partial");
+        client.write_all(&[11, 12, 0, 1, 13]).await.expect("remaining");
+        let first = frames.recv().await.expect("first").expect("frame");
+        let second = frames.recv().await.expect("second").expect("frame");
+        assert_eq!(first.as_slice(), [10, 11, 12]);
+        assert_eq!(second.as_slice(), [13]);
+        let outgoing = [20, 21];
+        writer.send(&outgoing).await.expect("send");
+        assert_eq!(outgoing, [20, 21]);
+        let mut wire = [0; 4];
+        client.read_exact(&mut wire).await.expect("wire");
+        assert_eq!(wire, [0, 2, 20, 21]);
+    }
+
+    #[tokio::test]
+    async fn dropped_receiver_and_cancelled_partial_body_close_cleanly() {
+        let (peer, mut client) = pair();
+        let (writer, frames, reader) = peer.split();
+        drop(frames);
+        client.write_all(&[0, 2, 9]).await.expect("partial");
+        drop(reader);
+        drop(writer);
+        let mut byte = [0];
+        assert!(matches!(client.read(&mut byte).await, Ok(0) | Err(_)));
     }
 
     #[tokio::test]
