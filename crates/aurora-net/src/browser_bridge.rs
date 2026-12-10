@@ -58,6 +58,9 @@ mod login_grant;
 #[allow(dead_code)]
 mod login_attempt;
 
+#[cfg(test)]
+mod login_serialization_test;
+
 // Private and disconnected: nothing starts this ingress in a production build.
 #[cfg(test)]
 #[allow(dead_code)]

@@ -11,6 +11,13 @@ mod response;
 // review of the complete protocol and remaining transient copies.
 #[allow(dead_code)]
 mod bounded_xml;
+// In-process tests may inspect the private bounded serializer without exposing
+// its writer or making a production transport path.
+#[cfg(test)]
+pub(crate) fn inspect_serialized_test_request<R>(request: &LoginRequest, uri: &str, inspect: impl FnOnce(&[u8]) -> R) -> Result<R, ()> {
+    let writer = bounded_xml::request(request, uri, "login_to_simulator")?;
+    Ok(inspect(writer.bytes()))
+}
 pub use response::{LoginResponse, parse_ll_vector};
 
 pub const SL_MAIN_GRID: &str = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
