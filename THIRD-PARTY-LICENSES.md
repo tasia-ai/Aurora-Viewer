@@ -67,7 +67,7 @@ The other components (ported code, native libraries, assets) are in
 | bitflags 1.3.2 | MIT OR Apache-2.0 |
 | bitflags 2.13.2 | MIT OR Apache-2.0 |
 | block-buffer 0.10.4 | MIT OR Apache-2.0 |
-| block-buffer 0.12.1 | MIT OR Apache-2.0 |
+| block-buffer 0.12.2 | MIT OR Apache-2.0 |
 | block-padding 0.4.2 | MIT OR Apache-2.0 |
 | block2 0.5.1 | MIT |
 | block2 0.6.2 | MIT |
@@ -299,6 +299,7 @@ The other components (ported code, native libraries, assets) are in
 | mach2 0.4.3 | BSD-2-Clause OR MIT OR Apache-2.0 |
 | mach2 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 |
 | md-5 0.10.6 | MIT OR Apache-2.0 |
+| md-5 0.11.0 | MIT OR Apache-2.0 |
 | md5 0.8.1 | Apache-2.0 OR MIT |
 | memchr 2.8.3 | Unlicense OR MIT |
 | memmap2 0.9.12 | MIT OR Apache-2.0 |
@@ -9577,7 +9578,7 @@ limitations under the License.
 
 ### Apache License 2.0
 
-Used by: aes 0.8.4, aes 0.9.3, block-buffer 0.10.4, block-buffer 0.12.1, block-padding 0.4.2, cbc 0.2.1, ccm 0.5.0, chacha20 0.10.2, cipher 0.4.4, cipher 0.5.2, const-oid 0.10.2, cpubits 0.1.1, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.7, crypto-common 0.2.2, ctr 0.9.2, digest 0.10.7, digest 0.11.3, hmac 0.12.1, hmac 0.13.0, hybrid-array 0.4.15, inout 0.1.4, inout 0.2.2, md-5 0.10.6, sha1 0.10.7, sha1 0.11.0, sha2 0.11.1
+Used by: aes 0.8.4, aes 0.9.3, block-buffer 0.10.4, block-buffer 0.12.2, block-padding 0.4.2, cbc 0.2.1, ccm 0.5.0, chacha20 0.10.2, cipher 0.4.4, cipher 0.5.2, const-oid 0.10.2, cpubits 0.1.1, cpufeatures 0.2.17, cpufeatures 0.3.1, crypto-common 0.1.7, crypto-common 0.2.2, ctr 0.9.2, digest 0.10.7, digest 0.11.3, hmac 0.12.1, hmac 0.13.0, hybrid-array 0.4.15, inout 0.1.4, inout 0.2.2, md-5 0.10.6, md-5 0.11.0, sha1 0.10.7, sha1 0.11.0, sha2 0.11.1
 
 ````text
                               Apache License

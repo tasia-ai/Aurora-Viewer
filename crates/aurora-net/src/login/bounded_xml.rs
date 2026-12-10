@@ -1,12 +1,12 @@
 //! Disconnected login serializer; never connected to a transport.
 //!
-//! Owned buffers under our control are wiped, but md5's private context buffer
-//! is not zeroized. This is an activation blocker, not a browser login path.
-//! Caller input, compiler/register copies and process abort are outside the
-//! wipe guarantee.
+//! The hash state and its block buffer zeroize on drop. Temporary copies inside
+//! compression, caller input, compiler/register copies and process abort are
+//! outside the wipe guarantee. Security review remains required before use.
 //! Unlike the native encoder, this rejects XML 1.0-invalid characters rather
 //! than emitting a malformed document.
 
+use browser_md5::{Digest, Md5};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{LOGIN_OPTIONS, LoginRequest, StartLocation};
@@ -90,17 +90,16 @@ impl Writer {
     }
 }
 
-// md5::Context retains a private unwiped input buffer, including on finalize.
-// The digest and hex representation we own are nevertheless wiped on drop.
-fn digest_hex(context: md5::Context) -> Zeroizing<String> {
-    let mut digest = context.finalize().0;
+// Compression can leave temporary stack copies despite zeroize-on-drop.
+fn digest_hex(context: Md5) -> Zeroizing<String> {
+    let mut digest = context.finalize();
     let mut result = Zeroizing::new(String::with_capacity(32));
     const HEX: &[u8; 16] = b"0123456789abcdef";
     for &byte in &digest {
         result.push(HEX[(byte >> 4) as usize] as char);
         result.push(HEX[(byte & 15) as usize] as char);
     }
-    digest.zeroize();
+    digest.as_mut_slice().zeroize();
     result
 }
 
@@ -113,8 +112,8 @@ fn password(password: &str, truncate: bool) -> Zeroizing<String> {
     } else {
         password.len()
     };
-    let mut context = md5::Context::new();
-    context.consume(&password.as_bytes()[..end]);
+    let mut context = Md5::new();
+    context.update(&password.as_bytes()[..end]);
     let hex = digest_hex(context);
     let mut result = Zeroizing::new(String::with_capacity(35));
     result.push_str("$1$");
@@ -127,10 +126,10 @@ fn device(uri: &str, id: &str) -> Zeroizing<String> {
         return Zeroizing::new(id.to_owned());
     }
     let authority = super::login_authority(uri).unwrap_or_default();
-    let mut context = md5::Context::new();
-    context.consume(id.as_bytes());
-    context.consume(b"\n");
-    context.consume(authority.as_bytes());
+    let mut context = Md5::new();
+    context.update(id.as_bytes());
+    context.update(b"\n");
+    context.update(authority.as_bytes());
     digest_hex(context)
 }
 
@@ -229,7 +228,7 @@ pub(super) fn request(req: &LoginRequest, uri: &str, method: &str) -> Result<Wri
     }
     out.write("</string></value></member>")?;
     out.member("token", &req.mfa_token)?;
-    out.member("version", &aurora_version::login_version())?;
+    out.member("version", aurora_version::login_version())?;
     out.write("</struct></value></param></params></methodCall>")?;
     Ok(out)
 }
@@ -238,6 +237,30 @@ pub(super) fn request(req: &LoginRequest, uri: &str, method: &str) -> Result<Wri
 mod tests {
     use super::*;
     use aurora_llsd::{Llsd, xmlrpc};
+
+    #[test]
+    fn hash_state_has_zeroize_on_drop() {
+        fn require_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        require_zeroize_on_drop::<Md5>();
+    }
+
+    #[test]
+    fn synthetic_hashes_match_native_at_block_boundaries() {
+        for size in [0, 1, 15, 16, 17, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129] {
+            let input = "x".repeat(size);
+            for truncate in [false, true] {
+                assert_eq!(&*password(&input, truncate), &super::super::hash_password(&input, truncate));
+            }
+            for uri in ["https://synthetic.invalid:1234/", "https://login.lindenlab.com/", "invalid"] {
+                assert_eq!(&*device(uri, &input), &super::super::device_id_for(uri, &input));
+            }
+        }
+        for input in ["éééééééééééééééé🦀", "$1$0123456789abcdef0123456789abcdef"] {
+            for truncate in [false, true] {
+                assert_eq!(&*password(input, truncate), &super::super::hash_password(input, truncate));
+            }
+        }
+    }
 
     fn fixture() -> LoginRequest {
         LoginRequest {

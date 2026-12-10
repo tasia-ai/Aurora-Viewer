@@ -7,8 +7,8 @@ use uuid::Uuid;
 use zeroize::Zeroize;
 
 mod response;
-// Deliberately unreachable from login and browser transport until all secret
-// intermediates and the complete protocol have been reviewed.
+// Deliberately unreachable from login and browser transport pending security
+// review of the complete protocol and remaining transient copies.
 #[allow(dead_code)]
 mod bounded_xml;
 pub use response::{LoginResponse, parse_ll_vector};
