@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The isolated browser bridge can compile its real Linux private Unix ingress
+through `private-unix-integration`, but startup remains unconditionally denied.
+Its socket fixture cannot establish the required deployment UID isolation or
+protected ancestor paths.
+
 `tools/browser-bridge` is a separate, default-disabled Cargo workspace and
 process, not a desktop workspace member. Its opt-in executable verifies static
 log and tracing ceilings and exits without opening a service; the outbound

@@ -33,3 +33,13 @@ levels from both facades and exercises a synthetic, truncated HTTP response on
 IPv4 loopback plus a WebSocket handshake, message and close on an in-memory
 duplex stream. The latter uses the same async handshake API as private ingress,
 but does not exercise the Linux-only private ingress endpoint itself.
+
+The additional `private-unix-integration` feature compiles a direct link from
+this isolated binary to the real Linux private ingress. It does **not** make
+that link reachable at startup: the binary still always exits 78. Its
+non-root socket test covers binding and cleanup; the ingress module's own
+admission and broker-loss fixture uses a documented same-UID override and
+therefore does not prove production isolation. Dedicated proxy and broker
+UIDs, protected ancestor paths, and exclusive descriptor ownership remain
+deployment blockers, not properties established by these tests. No credentials
+or outbound access are enabled by this feature.

@@ -4,6 +4,24 @@ fn ceilings_safe() -> bool {
     log::STATIC_MAX_LEVEL <= log::LevelFilter::Info && tracing::level_filters::STATIC_MAX_LEVEL <= tracing::level_filters::LevelFilter::INFO
 }
 
+// This compile-time integration is intentionally unreachable from main.
+// SO_PEERCRED does not establish process identity: deployment must guarantee
+// dedicated UIDs, protected ancestors, and exclusive descriptor ownership.
+#[cfg(all(target_os = "linux", feature = "private-unix-integration"))]
+#[allow(dead_code)]
+fn prepare_private_ingress(
+    directory: &std::path::Path,
+    origin: &str,
+    broker: std::path::PathBuf,
+    broker_uid: u32,
+    proxy_uid: u32,
+) -> std::io::Result<aurora_net::browser_bridge::private_unix_ingress::Endpoint> {
+    if !ceilings_safe() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "unsafe logging ceiling"));
+    }
+    aurora_net::browser_bridge::private_unix_ingress::Endpoint::bind(directory, origin, broker, broker_uid, proxy_uid)
+}
+
 fn websocket_self_check() -> bool {
     let frame = [0x81, 2, b'o', b'k'];
     let stream = std::io::Cursor::new(frame);
@@ -55,6 +73,26 @@ mod tests {
     struct TraceCapture;
     static EVENTS: AtomicUsize = AtomicUsize::new(0);
     static TRACE_VALUES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    #[cfg(all(target_os = "linux", feature = "private-unix-integration"))]
+    #[tokio::test]
+    async fn private_integration_binds_and_cleans_up_real_socket() {
+        use std::os::unix::fs::PermissionsExt;
+        let uid = tokio::net::UnixStream::pair().unwrap().0.peer_cred().unwrap().uid();
+        assert_ne!(uid, 0, "run this test as non-root");
+        let directory = std::env::temp_dir().join(format!("bridge-integration-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let directory = directory.canonicalize().unwrap();
+        let endpoint =
+            super::prepare_private_ingress(&directory, "https://viewer.example", directory.join("broker.sock"), uid + 1, uid).unwrap();
+        let handle = endpoint.start();
+        let stream = tokio::net::UnixStream::connect(directory.join("ingress.sock")).await.unwrap();
+        drop(stream);
+        handle.shutdown().await.unwrap();
+        assert!(!directory.join("ingress.sock").exists());
+        std::fs::remove_dir(directory).unwrap();
+    }
     struct Fields;
     impl tracing::field::Visit for Fields {
         fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
