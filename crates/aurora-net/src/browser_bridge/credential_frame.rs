@@ -3,7 +3,8 @@
 //! The receiver is owned by one admitted connection and borrows its real bound
 //! session; wire bytes never choose that binding. A private, feature-gated
 //! connection path issues its challenge, enforces an independent deadline and
-//! has a separate frame budget. The service never activates that path.
+//! has a separate frame budget. Only the private experimental listener selects
+//! it; the ordinary listener and service never activate that path.
 //! Browser confirmation is an untrusted assertion, not consent authority.
 //! The challenge is not account authentication or proof of a user's action;
 //! this experimental issuance does not establish trusted UI or login authority.

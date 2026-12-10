@@ -91,8 +91,8 @@ pub async fn run<A: Authority>(peer: Peer, mut authority: A) -> io::Result<()> {
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "session timeout"))?
 }
 
-// Not wired into the broker listener or service, even with the feature on.
-// The only sink is a zeroizing drop, not consent or permission for egress.
+// Only the private experimental listener calls this; the ordinary service
+// never selects it. The sink is a zeroizing drop, not consent or egress.
 #[cfg(any(test, feature = "experimental-broker-credential-frames"))]
 #[allow(dead_code)]
 pub(super) async fn run_credential_experiment<A: Authority>(peer: Peer, mut authority: A) -> io::Result<()> {
@@ -149,6 +149,8 @@ async fn connected<S: SessionHandle>(
     // canonical [7, offset, bytes] and [8] each receive their opcode as an
     // acknowledgement. The acknowledgements bound the reader queue. No
     // ordinary service message can activate this path; it never grants consent.
+    // The [9] request starts a separate one-use credential attempt bound to
+    // the admitted account session; it is not a login attempt or confirmation.
     #[cfg(any(test, feature = "experimental-broker-credential-frames"))]
     let mut credential: Option<super::credential_frame::BoundReceiver<'_>> = None;
     #[cfg(any(test, feature = "experimental-broker-credential-frames"))]

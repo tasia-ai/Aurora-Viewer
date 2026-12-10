@@ -20,11 +20,30 @@ use tokio::{net::UnixListener, task::JoinSet};
 /// join wait indefinitely; an in-flight call may still commit. Cancelling this
 /// future instead of awaiting it is not a joined shutdown. Other descriptor
 /// holders are controlled by the supervisor, not this function.
-pub async fn serve(
+pub async fn serve(listener: UnixListener, worker: DatabaseWorker, bridge_uid: u32, shutdown: impl Future<Output = ()>) -> io::Result<()> {
+    serve_inner(listener, worker, bridge_uid, shutdown, false).await
+}
+
+// Private and unwired: neither the binary nor the normal service can select
+// this path. The listener still checks the UID and reserves an account slot;
+// the session runner redeems and checks the account before accepting commands.
+#[cfg(any(test, feature = "experimental-broker-credential-frames"))]
+#[allow(dead_code)]
+pub(super) async fn serve_credential_experiment(
+    listener: UnixListener,
+    worker: DatabaseWorker,
+    bridge_uid: u32,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
+    serve_inner(listener, worker, bridge_uid, shutdown, true).await
+}
+
+async fn serve_inner(
     listener: UnixListener,
     mut worker: DatabaseWorker,
     bridge_uid: u32,
     shutdown: impl Future<Output = ()>,
+    _experimental: bool,
 ) -> io::Result<()> {
     let exited = worker.take_exit_notification();
     tokio::pin!(shutdown);
@@ -56,6 +75,11 @@ pub async fn serve(
                         continue;
                     };
                     tasks.spawn(async move {
+                        #[cfg(any(test, feature = "experimental-broker-credential-frames"))]
+                        if _experimental {
+                            let _ = broker_session::run_credential_experiment(peer, authority).await;
+                            return;
+                        }
                         let _ = broker_session::run(peer, authority).await;
                     });
                 }
@@ -110,6 +134,125 @@ mod tests {
                 .expect("read"),
             0
         );
+    }
+
+    #[cfg(feature = "experimental-broker-credential-frames")]
+    async fn frame(client: &mut UnixStream, data: &[u8]) {
+        client.write_all(&(data.len() as u16).to_be_bytes()).await.expect("length");
+        client.write_all(data).await.expect("synthetic frame");
+    }
+
+    #[cfg(feature = "experimental-broker-credential-frames")]
+    async fn response(client: &mut UnixStream) -> Vec<u8> {
+        let mut length = [0; 2];
+        timeout(Duration::from_secs(3), client.read_exact(&mut length))
+            .await
+            .expect("deadline")
+            .expect("length");
+        let mut value = vec![0; usize::from(u16::from_be_bytes(length))];
+        client.read_exact(&mut value).await.expect("response");
+        value
+    }
+
+    #[cfg(feature = "experimental-broker-credential-frames")]
+    #[tokio::test]
+    async fn private_listener_requires_admission_binds_attempt_and_cancels_on_revocation() {
+        use sha2::{Digest, Sha256};
+
+        let (listener, dir, uid) = listener();
+        let (worker, db, dbdir) = super::super::broker_database::tests::fixture();
+        for value in [b'b', b'c'] {
+            let hash: String = Sha256::digest([value; 43]).iter().map(|b| format!("{b:02x}")).collect();
+            db.execute(
+                "INSERT INTO bridge_tickets VALUES (?1,?2,unixepoch(),unixepoch()+30)",
+                rusqlite::params![hash, "a".repeat(64)],
+            )
+            .expect("synthetic ticket");
+        }
+        let (stop, shutdown) = oneshot::channel();
+        let server = tokio::spawn(serve_credential_experiment(listener, worker, uid, async {
+            let _ = shutdown.await;
+        }));
+        let mut unadmitted = UnixStream::connect(dir.join("socket")).await.expect("connect");
+        frame(&mut unadmitted, &[9]).await;
+        closed(&mut unadmitted).await;
+
+        let mut first = UnixStream::connect(dir.join("socket")).await.expect("connect");
+        let mut second = UnixStream::connect(dir.join("socket")).await.expect("connect");
+        for (client, value) in [(&mut first, b'a'), (&mut second, b'b')] {
+            let mut admission = [value; 44];
+            admission[0] = 1;
+            frame(client, &admission).await;
+            assert_eq!(response(client).await, [1]);
+            frame(client, &[9]).await;
+        }
+        let first_challenge = response(&mut first).await;
+        let second_challenge = response(&mut second).await;
+        assert_eq!(first_challenge.len(), 17);
+        assert_eq!(second_challenge.len(), 17);
+        assert_eq!(first_challenge[0], 9);
+        assert_eq!(second_challenge[0], 9);
+        assert_ne!(first_challenge, second_challenge);
+
+        let mut begin = [0u8; 19];
+        begin[0] = 6;
+        begin[1..17].copy_from_slice(&first_challenge[1..]);
+        begin[17..].copy_from_slice(&300u16.to_be_bytes());
+        frame(&mut second, &begin).await;
+        closed(&mut second).await;
+        frame(&mut first, &begin).await;
+        assert_eq!(response(&mut first).await, [6]);
+        let mut chunk = [42u8; 256];
+        chunk[..3].copy_from_slice(&[7, 0, 0]);
+        frame(&mut first, &chunk).await;
+        assert_eq!(response(&mut first).await, [7]);
+        let mut third = UnixStream::connect(dir.join("socket")).await.expect("connect");
+        let mut admission = [b'c'; 44];
+        admission[0] = 1;
+        frame(&mut third, &admission).await;
+        assert_eq!(response(&mut third).await, [1]);
+        frame(&mut third, &[9]).await;
+        let challenge = response(&mut third).await;
+        let mut final_begin = [0u8; 19];
+        final_begin[0] = 6;
+        final_begin[1..17].copy_from_slice(&challenge[1..]);
+        final_begin[18] = 3;
+        frame(&mut third, &final_begin).await;
+        assert_eq!(response(&mut third).await, [6]);
+        frame(&mut third, &[7, 0, 0, 42, 42, 42]).await;
+        assert_eq!(response(&mut third).await, [7]);
+        frame(&mut third, &[8]).await;
+        assert_eq!(response(&mut third).await, [8]);
+        db.execute("DELETE FROM sessions", []).expect("synthetic revocation");
+        closed(&mut first).await;
+        stop.send(()).expect("shutdown");
+        assert!(server.await.expect("join").is_ok());
+        drop(db);
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dbdir);
+    }
+
+    #[cfg(feature = "experimental-broker-credential-frames")]
+    #[tokio::test]
+    async fn normal_listener_rejects_experimental_command_with_feature_enabled() {
+        let (listener, dir, uid) = listener();
+        let (worker, db, dbdir) = super::super::broker_database::tests::fixture();
+        let (stop, shutdown) = oneshot::channel();
+        let server = tokio::spawn(serve(listener, worker, uid, async {
+            let _ = shutdown.await;
+        }));
+        let mut client = UnixStream::connect(dir.join("socket")).await.expect("connect");
+        let mut admission = [b'a'; 44];
+        admission[0] = 1;
+        frame(&mut client, &admission).await;
+        assert_eq!(response(&mut client).await, [1]);
+        frame(&mut client, &[9]).await;
+        closed(&mut client).await;
+        stop.send(()).expect("shutdown");
+        assert!(server.await.expect("join").is_ok());
+        drop(db);
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dbdir);
     }
 
     #[tokio::test]
