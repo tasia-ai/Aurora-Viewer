@@ -18,6 +18,7 @@ use tokio_tungstenite::tungstenite::{
     http::StatusCode,
     protocol::WebSocketConfig,
 };
+use zeroize::Zeroizing;
 
 #[cfg(test)]
 use super::loopback_policy::listener_address;
@@ -39,11 +40,39 @@ const HEARTBEAT: Duration = Duration::from_millis(900);
 #[derive(Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 enum Control {
-    Admit { ticket: String },
+    Admit { ticket: Ticket },
     Attempt { url: String },
     Confirm { displayed: String },
     Cancel,
     Disconnect,
+}
+
+// Do not derive Debug or Clone for a ticket. Wrapping during deserialization
+// also wipes it if a later field makes the whole control invalid.
+struct Ticket(Zeroizing<String>);
+
+impl<'de> Deserialize<'de> for Ticket {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(|ticket| Self(Zeroizing::new(ticket)))
+    }
+}
+
+// tungstenite 0.30 stores text in Bytes; converting a uniquely owned Bytes
+// may reuse its allocation, but shared/sliced buffers may require a copy.
+// Frame parsing, fragmented-message assembly, serde's internally tagged
+// buffering and escape scratch space, the allocator, kernel and peer may
+// retain other copies beyond our control.
+// This only wipes the returned application-owned buffer, not those copies.
+fn control(message: Message) -> Option<Control> {
+    let is_text = matches!(&message, Message::Text(_));
+    let bytes = Zeroizing::new(Vec::from(message.into_data()));
+    if is_text { serde_json::from_slice(&bytes).ok() } else { None }
+}
+
+fn discard(message: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>) {
+    if let Some(Ok(message)) = message {
+        drop(Zeroizing::new(Vec::from(message.into_data())));
+    }
 }
 
 #[derive(Serialize)]
@@ -159,15 +188,13 @@ pub(super) async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, ori
     .ok()?
     .ok()?;
     let first = timeout(DEADLINE, socket.next()).await.ok()??.ok()?;
-    let Message::Text(first) = first else { return None };
-    let Control::Admit { ticket } = serde_json::from_str(&first).ok()? else {
+    let Control::Admit { ticket } = control(first)? else {
         return None;
     };
-    drop(first);
     let mut client = tokio::select! {
         biased;
-        _ = socket.next() => return None,
-        result = timeout(DEADLINE, Client::connect(&broker, uid, ticket.as_bytes())) => result.ok()?.ok()?,
+        message = socket.next() => { discard(message); return None; },
+        result = timeout(DEADLINE, Client::connect(&broker, uid, ticket.0.as_bytes())) => result.ok()?.ok()?,
     };
     drop(ticket);
     while_live(client.loss_signal(), send(&mut socket, &Reply::Admitted)).await??;
@@ -186,7 +213,7 @@ pub(super) async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, ori
                 let loss = client.loss_signal();
                 client = tokio::select! {
                     biased;
-                    _ = socket.next() => return None,
+                    message = socket.next() => { discard(message); return None; },
                     result = while_live(loss, client.heartbeat()) => result?.ok()?,
                 };
                 continue;
@@ -194,16 +221,16 @@ pub(super) async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, ori
             message = socket.next() => message?.ok()?,
         };
         if controls >= MAX_REQUESTS {
+            discard(Some(Ok(request)));
             return None;
         }
         controls += 1;
-        let Message::Text(text) = request else { return None };
-        match serde_json::from_str(&text).ok()? {
+        match control(request)? {
             Control::Attempt { url } => {
                 let loss = client.loss_signal();
                 client = tokio::select! {
                     biased;
-                    _ = socket.next() => return None,
+                    message = socket.next() => { discard(message); return None; },
                     result = while_live(loss, client.create(&url)) => result?.ok()?,
                 };
                 let reply = match client.warning() {
@@ -218,7 +245,7 @@ pub(super) async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, ori
                 let loss = client.loss_signal();
                 client = tokio::select! {
                     biased;
-                    _ = socket.next() => return None,
+                    message = socket.next() => { discard(message); return None; },
                     result = while_live(loss, client.confirm_untrusted(&displayed)) => result?.ok()?,
                 };
                 while_live(client.loss_signal(), send(&mut socket, &Reply::AssertionAccepted)).await??;
@@ -227,7 +254,7 @@ pub(super) async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, ori
                 let loss = client.loss_signal();
                 client = tokio::select! {
                     biased;
-                    _ = socket.next() => return None,
+                    message = socket.next() => { discard(message); return None; },
                     result = while_live(loss, client.cancel()) => result?.ok()?,
                 };
                 while_live(client.loss_signal(), send(&mut socket, &Reply::Cancelled)).await??;
@@ -252,6 +279,20 @@ mod tests {
     use tokio_tungstenite::{WebSocketStream, tungstenite::client::IntoClientRequest};
 
     type Socket = WebSocketStream<TcpStream>;
+
+    #[test]
+    fn admission_parser_rejects_bad_controls_and_accepts_escaped_tickets() {
+        let accepted = control(Message::Text(r#"{"type":"Admit","ticket":"\u0061"}"#.into()));
+        assert!(matches!(accepted, Some(Control::Admit { ticket }) if ticket.0.as_str() == "a"));
+        for invalid in [
+            r#"{"type":"Admit","ticket":"a","ticket":"b"}"#,
+            r#"{"type":"Admit","ticket":"a","extra":0}"#,
+            r#"{"type":"Admit","ticket":"a""#,
+        ] {
+            assert!(control(Message::Text(invalid.into())).is_none());
+        }
+        assert!(control(Message::Binary(vec![1, 2, 3].into())).is_none());
+    }
 
     #[tokio::test]
     async fn rejects_unsafe_configuration() {

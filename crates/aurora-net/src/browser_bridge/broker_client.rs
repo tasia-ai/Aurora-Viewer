@@ -568,7 +568,9 @@ impl Client {
         }
         let stream = timeout(DEADLINE, UnixStream::connect(path)).await.map_err(|_| rejected())??;
         let peer = Peer::authenticate(stream, broker_uid)?;
-        let peer = peer.send(&[&[1][..], ticket].concat()).await?;
+        let frame = zeroize::Zeroizing::new([&[1][..], ticket].concat());
+        let peer = peer.send(&frame).await?;
+        drop(frame);
         let (peer, reply) = peer.receive().await?;
         if reply != [1] {
             return Err(rejected());

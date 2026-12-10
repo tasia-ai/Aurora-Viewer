@@ -284,7 +284,9 @@ mod tests {
         req.headers_mut().insert("origin", "https://viewer.example".parse().unwrap());
         let stream = UnixStream::connect(dir.join("ingress.sock")).await.unwrap();
         let (mut socket, _) = tokio_tungstenite::client_async(req, stream).await.unwrap();
-        let admission = format!(r#"{{"type":"Admit","ticket":"{}"}}"#, "a".repeat(43));
+        // The wire representation may contain JSON escapes; the decoded
+        // synthetic ticket is still the fixture's 43 ASCII bytes.
+        let admission = format!(r#"{{"type":"Admit","ticket":"\u0061{}"}}"#, "a".repeat(42));
         socket.send(Message::Text(admission.into())).await.unwrap();
         let message = timeout(DEADLINE, socket.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(message, Message::Text(ref text) if &**text == r#"{"type":"Admitted"}"#));
