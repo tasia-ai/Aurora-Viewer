@@ -1,13 +1,12 @@
 # Aurora Viewer architecture
 
-The disconnected browser outbound prototype checks `aurora-proxy`'s conservative
-direct-route gate before constructing a DNS lookup, and its non-fixture path
-uses the shared pinned-client constructor, which checks the route again.
-Configured HTTP proxies and nonempty proxy environment variables are refused,
-including bypass exceptions. The caller must validate destinations and DNS
-answers; the constructor retains the original hostname for HTTP and TLS.
-Environment changes can race either check, and local routing or transparent
-proxies cannot be validated. This is not authorization for production egress.
+The disconnected browser outbound prototype allows synthetic loopback fixtures
+only; all non-fixture dispatch and DNS are disabled. The `aurora-proxy`
+route observation rejects uninstalled rules, configured HTTP proxies and
+nonempty proxy environment variables, including bypass exceptions. It grants
+no network authority. Environment changes can race observations, and local
+routing or transparent proxies cannot be validated. A future production path
+needs a reviewed exact-URL bound operation, not an unrestricted client.
 
 The Linux-only, opt-in `private-browser-ingress` library provides Unix-socket
 browser control bound to an admitted broker client. It handles no login input,

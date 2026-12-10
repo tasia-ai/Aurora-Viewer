@@ -180,41 +180,9 @@ async fn post_inner(attempt: LoginAttempt, body: Vec<u8>) -> Result<Vec<u8>, Fai
         )
         .await;
     }
-    let addresses = resolve_if_direct(aurora_proxy::pinned_direct_route_available(), || async {
-        let host = candidate.url.host_str().ok_or(Failure::Denied)?.trim_matches(['[', ']']);
-        let addresses: Vec<IpAddr> = if let Ok(ip) = host.parse() {
-            vec![ip]
-        } else {
-            // Absolute DNS names avoid resolver search-list expansion. A detached
-            // lookup keeps its permit until getaddrinfo really returns.
-            let host = host.trim_end_matches('.');
-            if !host.contains('.') {
-                return Err(Failure::Denied);
-            }
-            let name = format!("{host}.");
-            let port = candidate.port;
-            guarded_lookup(
-                RESOLVERS
-                    .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_RESOLVERS)))
-                    .clone(),
-                DNS_DEADLINE,
-                async move {
-                    tokio::net::lookup_host((name.as_str(), port))
-                        .await
-                        .map(|iter| iter.take(257).map(|addr| addr.ip()).collect::<Vec<_>>())
-                        .map_err(|_| Failure::Resolution)
-                },
-            )
-            .await?
-        };
-        Ok(addresses)
-    })
-    .await?;
-    if addresses.len() > 256 {
-        return Err(Failure::Denied);
-    }
-    let pin = candidate.pin(&addresses).ok_or(Failure::Denied)?;
-    send(pin, body).await
+    // No production-safe exact-URL transport exists. Even an allowed route
+    // cannot progress to DNS or dispatch in this prototype.
+    Err(Failure::Denied)
 }
 
 // Do not even construct a lookup future until the shared policy has allowed
@@ -249,11 +217,11 @@ async fn send_inner(pin: Pin, body: Vec<u8>, #[cfg(test)] root: Option<reqwest::
     if body.len() > MAX_REQUEST {
         return Err(Failure::TooLarge);
     }
-    let host = pin.destination.host_str().ok_or(Failure::Denied)?.trim_matches(['[', ']']);
-    // The test fixture alone may inject loopback and a synthetic TLS root.
-    // Every non-fixture pin must use the shared fail-closed constructor.
-    #[cfg(test)]
-    let client = if pin.peer.ip().is_loopback() {
+    if !fixture_pin_allowed(&pin) {
+        return Err(Failure::Denied);
+    }
+    let host = pin.destination.host_str().ok_or(Failure::Denied)?;
+    let client = {
         let builder = reqwest::Client::builder()
             .no_proxy()
             .no_gzip()
@@ -275,11 +243,7 @@ async fn send_inner(pin: Pin, body: Vec<u8>, #[cfg(test)] root: Option<reqwest::
             builder
         };
         builder.build().map_err(|_| Failure::Transport)?
-    } else {
-        aurora_proxy::pinned_direct_http_client(host, pin.peer).map_err(|_| Failure::Denied)?
     };
-    #[cfg(not(test))]
-    let client = aurora_proxy::pinned_direct_http_client(host, pin.peer).map_err(|_| Failure::Denied)?;
     let mut response = client
         .post(pin.destination)
         .header(reqwest::header::CONTENT_TYPE, "text/xml")
@@ -301,6 +265,17 @@ async fn send_inner(pin: Pin, body: Vec<u8>, #[cfg(test)] root: Option<reqwest::
         result.extend_from_slice(&chunk);
     }
     Ok(result)
+}
+
+// This synthetic exception is never compiled into production.
+fn fixture_pin_allowed(pin: &Pin) -> bool {
+    matches!(pin.destination.scheme(), "http" | "https")
+        && pin.destination.host_str() == Some("fixture.invalid")
+        && pin.destination.port_or_known_default() == Some(pin.peer.port())
+        && pin.peer.ip().is_loopback()
+        && pin.destination.username().is_empty()
+        && pin.destination.password().is_none()
+        && pin.destination.fragment().is_none()
 }
 
 struct Candidate {
@@ -397,6 +372,33 @@ mod tests {
         .await;
         assert_eq!(result, Err(Failure::Denied));
         assert!(!called.get());
+    }
+
+    #[tokio::test]
+    async fn dispatch_rejects_nonfixture_host_ip_port_and_scheme() {
+        let peer: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+        for (url, address) in [
+            ("http://other.invalid:12345/", peer),
+            ("http://127.0.0.1:12345/", peer),
+            ("http://fixture.invalid:12346/", peer),
+            ("ftp://fixture.invalid:12345/", peer),
+            ("http://fixture.invalid:12345/", "192.0.2.1:12345".parse().unwrap()),
+        ] {
+            let pin = Pin {
+                destination: reqwest::Url::parse(url).unwrap(),
+                peer: address,
+            };
+            assert_eq!(send(pin, Vec::new()).await, Err(Failure::Denied));
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_gate_never_enables_nonfixture_dispatch() {
+        let addresses = resolve_if_direct(true, || async { Ok(vec!["8.8.8.8".parse().unwrap()]) })
+            .await
+            .unwrap();
+        let pin = Candidate::parse("https://example.invalid/", None).unwrap().pin(&addresses).unwrap();
+        assert_eq!(send(pin, Vec::new()).await, Err(Failure::Denied));
     }
 
     #[tokio::test]

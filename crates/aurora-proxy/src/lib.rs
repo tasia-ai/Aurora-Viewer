@@ -473,60 +473,11 @@ pub fn http_client(configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::Cl
 /// This observation is not an atomic snapshot bound to a client: environment
 /// changes can race a later operation. It does not authorize a connection.
 pub fn pinned_direct_route_available() -> bool {
-    pinned_direct_route_available_with(rule(), |name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+    pinned_direct_route_available_with(RULE.get(), |name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
 }
 
-/// Constructs a direct client only while the shared policy permits the
-/// conservative pinned route. The caller must validate the URL, every DNS
-/// answer and the pin before calling this function. This is not permission to
-/// send: environment changes, OS routing and transparent proxies remain
-/// outside this snapshot. No browser egress is enabled by constructing it.
-pub fn pinned_direct_http_client(host: &str, peer: std::net::SocketAddr) -> Result<reqwest::Client, PinnedClientError> {
-    pinned_direct_http_client_with(rule(), |name| std::env::var_os(name).is_some_and(|v| !v.is_empty()), host, peer)
-}
-
-/// Failure deliberately contains neither addresses nor proxy configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PinnedClientError {
-    RouteUnavailable,
-    InvalidPin,
-    Build,
-}
-
-fn pinned_direct_http_client_with(
-    rule: &Rule,
-    present: impl Fn(&str) -> bool,
-    host: &str,
-    peer: std::net::SocketAddr,
-) -> Result<reqwest::Client, PinnedClientError> {
-    if !pinned_direct_route_available_with(rule, present) {
-        return Err(PinnedClientError::RouteUnavailable);
-    }
-    let bare = host.trim_matches(['[', ']']);
-    if bare.is_empty() || peer.port() == 0 || bare.parse::<IpAddr>().is_ok_and(|literal| literal != peer.ip()) {
-        return Err(PinnedClientError::InvalidPin);
-    }
-    // The policy is checked before constructing the only builder. Never apply
-    // a proxy afterwards: a proxy resolving the name would defeat the pin.
-    reqwest::Client::builder() // proxy-guard: the rule's own builder
-        .no_proxy() // proxy-guard: only after rejecting every configured HTTP proxy
-        .no_gzip()
-        .no_brotli()
-        .no_deflate()
-        .no_zstd()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .referer(false)
-        .http1_only()
-        .pool_max_idle_per_host(0)
-        .connect_timeout(std::time::Duration::from_secs(3))
-        .timeout(std::time::Duration::from_secs(15))
-        .resolve(host, peer)
-        .build()
-        .map_err(|_| PinnedClientError::Build)
-}
-
-fn pinned_direct_route_available_with(rule: &Rule, present: impl Fn(&str) -> bool) -> bool {
+fn pinned_direct_route_available_with(rule: Option<&Rule>, present: impl Fn(&str) -> bool) -> bool {
+    let Some(rule) = rule else { return false };
     matches!(rule.http, HttpRoute::System)
         && rule.problem.is_none()
         && !["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
@@ -549,64 +500,23 @@ mod tests {
     #[test]
     fn pinned_route_rejects_configured_and_environment_proxies() {
         let direct = Rule::direct();
-        assert!(pinned_direct_route_available_with(&direct, |_| false));
+        assert!(!pinned_direct_route_available_with(None, |_| false));
+        assert!(pinned_direct_route_available_with(Some(&direct), |_| false));
         for variable in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
-            assert!(!pinned_direct_route_available_with(&direct, |name| name == variable));
+            assert!(!pinned_direct_route_available_with(Some(&direct), |name| name == variable));
         }
         let socks = Rule::from_settings(&settings(), None);
-        assert!(!pinned_direct_route_available_with(&socks, |_| false));
+        assert!(!pinned_direct_route_available_with(Some(&socks), |_| false));
         let blocked = Rule {
             http: HttpRoute::Blocked,
             ..Rule::direct()
         };
-        assert!(!pinned_direct_route_available_with(&blocked, |_| false));
+        assert!(!pinned_direct_route_available_with(Some(&blocked), |_| false));
         let web = Rule {
             http: HttpRoute::Web(Endpoint::new("proxy.invalid", 3128).unwrap()),
             ..Rule::direct()
         };
-        assert!(!pinned_direct_route_available_with(&web, |_| false));
-    }
-
-    #[test]
-    fn pinned_client_constructor_fails_closed_before_building_for_proxies() {
-        let peer = "127.0.0.1:8080".parse().unwrap();
-        let direct = Rule::direct();
-        assert!(pinned_direct_http_client_with(&direct, |_| false, "fixture.invalid", peer).is_ok());
-        assert!(matches!(
-            pinned_direct_http_client_with(&direct, |name| name == "HTTPS_PROXY", "fixture.invalid", peer),
-            Err(PinnedClientError::RouteUnavailable)
-        ));
-        let socks = Rule::from_settings(&settings(), None);
-        assert!(matches!(
-            pinned_direct_http_client_with(&socks, |_| false, "fixture.invalid", peer),
-            Err(PinnedClientError::RouteUnavailable)
-        ));
-        assert!(matches!(
-            pinned_direct_http_client_with(&direct, |_| false, "8.8.8.8", peer),
-            Err(PinnedClientError::InvalidPin)
-        ));
-    }
-
-    #[tokio::test]
-    async fn pinned_client_connects_to_fixture_and_does_not_follow_redirect() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let peer = listener.local_addr().unwrap();
-        let client = pinned_direct_http_client_with(&Rule::direct(), |_| false, "fixture.invalid", peer).unwrap();
-        let server = async {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = [0; 1024];
-            let n = stream.read(&mut request).await.unwrap();
-            let text = String::from_utf8_lossy(&request[..n]).to_ascii_lowercase();
-            assert!(text.contains(&format!("host: fixture.invalid:{}", peer.port())));
-            stream
-                .write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n")
-                .await
-                .unwrap();
-        };
-        let request = client.get(format!("http://fixture.invalid:{}/", peer.port())).send();
-        let (response, ()) = tokio::join!(request, server);
-        assert_eq!(response.unwrap().status(), reqwest::StatusCode::FOUND);
+        assert!(!pinned_direct_route_available_with(Some(&web), |_| false));
     }
 
     #[test]
