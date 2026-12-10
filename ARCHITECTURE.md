@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+`tools/browser-bridge` is a separate, default-disabled Cargo workspace and
+process, not a desktop workspace member. Its opt-in executable verifies static
+log and tracing ceilings and exits without opening a service; the outbound
+transport's independent deny remains in force. Building the desktop workspace
+does not select its ceiling features. This is not an authorized grid bridge.
+
 The private, feature-gated `browser_bridge::bound_outbound` seam consumes a
 connection-bound attempt, rejects HTTP assertions, checks the static log ceiling,
 revalidates during a pending request, and rechecks session liveness before

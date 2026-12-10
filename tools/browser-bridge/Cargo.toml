@@ -1,0 +1,31 @@
+[package]
+name = "aurora-browser-bridge-process"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# This workspace is deliberately independent of the desktop workspace. Never
+# add this package to that workspace: Cargo feature unification would otherwise
+# change the desktop viewer's logging.
+[workspace]
+
+[features]
+default = []
+bridge-process = ["dep:aurora-net", "dep:log", "dep:tracing", "dep:tungstenite"]
+
+[[bin]]
+name = "aurora-browser-bridge"
+path = "src/main.rs"
+required-features = ["bridge-process"]
+
+[[test]]
+name = "startup"
+path = "tests/startup.rs"
+required-features = ["bridge-process"]
+
+[dependencies]
+aurora-net = { path = "../../crates/aurora-net", features = ["experimental-bound-outbound"], optional = true }
+log = { version = "=0.4.35", features = ["max_level_info", "release_max_level_info"], optional = true }
+tracing = { version = "=0.1.44", features = ["max_level_info", "release_max_level_info"], optional = true }
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"], optional = true }
