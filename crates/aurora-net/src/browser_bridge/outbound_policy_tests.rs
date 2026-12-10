@@ -250,27 +250,36 @@ async fn send_inner(pin: Pin, body: Vec<u8>, #[cfg(test)] root: Option<reqwest::
         return Err(Failure::TooLarge);
     }
     let host = pin.destination.host_str().ok_or(Failure::Denied)?.trim_matches(['[', ']']);
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .no_gzip()
-        .no_brotli()
-        .no_deflate()
-        .no_zstd()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .referer(false)
-        .http1_only()
-        .pool_max_idle_per_host(0)
-        .connect_timeout(DNS_DEADLINE)
-        .timeout(DEADLINE)
-        .resolve(host, pin.peer);
+    // The test fixture alone may inject loopback and a synthetic TLS root.
+    // Every non-fixture pin must use the shared fail-closed constructor.
     #[cfg(test)]
-    let builder = if let Some(root) = root {
-        builder.add_root_certificate(root)
+    let client = if pin.peer.ip().is_loopback() {
+        let builder = reqwest::Client::builder()
+            .no_proxy()
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .no_zstd()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .referer(false)
+            .http1_only()
+            .pool_max_idle_per_host(0)
+            .connect_timeout(DNS_DEADLINE)
+            .timeout(DEADLINE)
+            .resolve(host, pin.peer);
+        #[cfg(test)]
+        let builder = if let Some(root) = root {
+            builder.add_root_certificate(root)
+        } else {
+            builder
+        };
+        builder.build().map_err(|_| Failure::Transport)?
     } else {
-        builder
+        aurora_proxy::pinned_direct_http_client(host, pin.peer).map_err(|_| Failure::Denied)?
     };
-    let client = builder.build().map_err(|_| Failure::Transport)?;
+    #[cfg(not(test))]
+    let client = aurora_proxy::pinned_direct_http_client(host, pin.peer).map_err(|_| Failure::Denied)?;
     let mut response = client
         .post(pin.destination)
         .header(reqwest::header::CONTENT_TYPE, "text/xml")
