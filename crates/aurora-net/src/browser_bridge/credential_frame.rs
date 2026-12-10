@@ -1,9 +1,9 @@
 //! Disabled credential framing primitive, not an admission or egress path.
 //!
 //! The receiver is owned by one admitted connection and borrows its real bound
-//! session; wire bytes never choose that binding. A test-only connection path
-//! issues its challenge, enforces an independent deadline and has a separate
-//! frame budget. Production connections cannot activate that path.
+//! session; wire bytes never choose that binding. A private, feature-gated
+//! connection path issues its challenge, enforces an independent deadline and
+//! has a separate frame budget. The service never activates that path.
 //! Browser confirmation is an untrusted assertion, not consent authority.
 //! The challenge is not account authentication or proof of a user's action;
 //! this experimental issuance does not establish trusted UI or login authority.

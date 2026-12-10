@@ -91,6 +91,16 @@ pub async fn run<A: Authority>(peer: Peer, mut authority: A) -> io::Result<()> {
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "session timeout"))?
 }
 
+// Not wired into the broker listener or service, even with the feature on.
+// The only sink is a zeroizing drop, not consent or permission for egress.
+#[cfg(any(test, feature = "experimental-broker-credential-frames"))]
+#[allow(dead_code)]
+pub(super) async fn run_credential_experiment<A: Authority>(peer: Peer, mut authority: A) -> io::Result<()> {
+    timeout(SESSION_LIFETIME, run_inner(peer, &mut authority, true))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "session timeout"))?
+}
+
 async fn run_inner<A: Authority>(peer: Peer, authority: &mut A, experimental: bool) -> io::Result<()> {
     let (peer, frame) = peer.receive().await?;
     let frame = zeroize::Zeroizing::new(frame);
@@ -135,18 +145,18 @@ async fn connected<S: SessionHandle>(
     revalidate.tick().await;
     let mut remaining = MAX_HEARTBEATS;
     let mut pending = 0usize;
-    // Test-only wire: [9] requests [9, challenge]; [6, challenge, len],
+    // Private experimental wire: [9] requests [9, challenge]; [6, challenge, len],
     // canonical [7, offset, bytes] and [8] each receive their opcode as an
     // acknowledgement. The acknowledgements bound the reader queue. No
-    // production message can activate this path, and it never grants consent.
-    #[cfg(test)]
+    // ordinary service message can activate this path; it never grants consent.
+    #[cfg(any(test, feature = "experimental-broker-credential-frames"))]
     let mut credential: Option<super::credential_frame::BoundReceiver<'_>> = None;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "experimental-broker-credential-frames"))]
     let mut credential_used = false;
     loop {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "experimental-broker-credential-frames"))]
         let receiving = credential.is_some();
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "experimental-broker-credential-frames")))]
         let receiving = false;
         if remaining == 0 && pending == 0 && !receiving {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "session limit"));
@@ -155,7 +165,7 @@ async fn connected<S: SessionHandle>(
             tokio::select! {
                 frame = frames.recv(), if remaining > 0 || receiving => break frame.ok_or_else(rejected)??,
                 _ = async {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "experimental-broker-credential-frames"))]
                     if let (Some(receiver), Some(bound)) = (credential.as_ref(), session.bound()) {
                         tokio::select! {
                             _ = tokio::time::sleep_until(receiver.deadline().into()) => {}
@@ -176,13 +186,13 @@ async fn connected<S: SessionHandle>(
                     pending -= 1;
                     if !live { return Err(rejected()); }
                     if heartbeat {
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "experimental-broker-credential-frames"))]
                         if let Some(receiver) = credential.as_ref() {
                             send_credential(&mut writer, session.bound().ok_or_else(rejected)?, receiver.deadline(), &[2]).await?;
                         } else {
                             writer.send(&[2]).await?;
                         }
-                        #[cfg(not(test))]
+                        #[cfg(not(any(test, feature = "experimental-broker-credential-frames")))]
                         writer.send(&[2]).await?;
                     }
                     if remaining == 0 && pending == 0 && !receiving {
@@ -191,7 +201,7 @@ async fn connected<S: SessionHandle>(
                 }
             }
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "experimental-broker-credential-frames"))]
         if _experimental && frame.as_slice() == [9] {
             if receiving || credential_used || remaining == 0 {
                 return Err(rejected());
@@ -211,7 +221,7 @@ async fn connected<S: SessionHandle>(
             send_credential(&mut writer, bound, deadline, &challenge).await?;
             continue;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "experimental-broker-credential-frames"))]
         if receiving && !broker_protocol::heartbeat(&frame) {
             let bound = session.bound().ok_or_else(rejected)?;
             let opcode = *frame.first().ok_or_else(rejected)?;
@@ -271,7 +281,7 @@ async fn connected<S: SessionHandle>(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "experimental-broker-credential-frames"))]
 async fn send_credential(
     writer: &mut super::broker_transport::Writer,
     bound: &BoundSession,
@@ -507,10 +517,8 @@ mod tests {
         assert_eq!(timeout(Duration::from_secs(3), client.read(&mut byte)).await.unwrap().unwrap(), 0);
     }
 
-    async fn experimental(peer: Peer, mut authority: Retained) -> io::Result<()> {
-        timeout(SESSION_LIFETIME, run_inner(peer, &mut authority, true))
-            .await
-            .map_err(|_| rejected())?
+    async fn experimental(peer: Peer, authority: Retained) -> io::Result<()> {
+        run_credential_experiment(peer, authority).await
     }
 
     #[tokio::test]

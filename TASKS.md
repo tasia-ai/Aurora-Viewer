@@ -1,5 +1,5 @@
 # Aurora Viewer — task tracking
-- 🔧 Broker credential framing experiment (offline only): a test-only admitted-connection path issues a connection-bound one-use challenge, bounds credential frames independently from heartbeat traffic, applies a 20-second deadline and liveness cancellation, and wipes completed or abandoned application-owned buffers. It discards the synthetic result; production has no activation path, trusted UI consent or credential egress. Further integration and security review remain open.
+- 🔧 Broker credential framing experiment (offline only): a private, default-off `experimental-broker-credential-frames` path issues a connection-bound one-use challenge, bounds credential frames independently from heartbeat traffic, applies a 20-second deadline and liveness cancellation, and wipes completed or abandoned application-owned buffers. Its only sink discards the result; neither the broker listener nor the service invokes it, even with the feature enabled. Trusted UI consent, credential egress, integration and security review remain open.
 - 🔧 Browser broker credential framing: a disconnected production-compiled codec
   bounds and wipes owned chunks, binds reassembly to the local session and a
   fresh broker-generated challenge, rejects reuse, requires canonical chunks,
