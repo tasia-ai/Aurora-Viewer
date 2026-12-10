@@ -1,9 +1,12 @@
 # Aurora Viewer — task tracking
 - 🔧 Browser broker credential framing: a disconnected production-compiled codec
   bounds and wipes owned chunks, binds reassembly to the local session and a
-  fresh broker-generated challenge, and rejects reuse. Admission/control wiring,
-  challenge delivery, frame budget, liveness integration and outbound remain
-  unfinished; no login or transport is enabled.
+  fresh broker-generated challenge, rejects reuse, requires canonical chunks,
+  and limits frames and the absolute attempt lifetime. Admission/control wiring,
+  authenticated challenge delivery, independent idle-deadline cancellation,
+  broker budget integration, transport-buffer wiping, account authentication,
+  liveness integration and outbound remain unfinished; no login or transport
+  is enabled.
 - 🔧 Browser bridge private Unix integration: compile the real ingress into the
   isolated bridge behind an additional feature; startup remains denied.
   A non-root standalone Linux harness passed socket binding, admission,

@@ -5,13 +5,18 @@
 //! challenge must be delivered over that same admitted connection, never taken
 //! from a browser assertion. A future caller must drop it
 //! on disconnect, revocation, timeout or cancellation and must not log frames.
+//! The caller must enforce `deadline` with an independent timer and drop the
+//! receiver even when no further frame arrives. Frame checks alone cannot do so.
 //! The current broker's 16-frame session budget is too small for a maximum
 //! message; integration must introduce a separate bounded credential budget.
 //! Browser confirmation is an untrusted assertion, not consent authority.
+//! The challenge is not account authentication or proof of a user's action;
+//! its secure issuance and delivery on the admitted session are not implemented.
 //! This wipes application-owned allocations only: socket, allocator, compiler,
 //! tungstenite fragmentation and deserialization may retain other copies.
 
 use super::{broker_frame, login_attempt::BoundSession};
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const LIMIT: usize = 8192;
@@ -20,6 +25,8 @@ const CHUNK: u8 = 7;
 const END: u8 = 8;
 const HEADER: usize = 3;
 const PAYLOAD: usize = broker_frame::MAX_FRAME - HEADER;
+const MAX_FRAMES: usize = 2 + LIMIT.div_ceil(PAYLOAD);
+const ATTEMPT_LIFETIME: Duration = Duration::from_secs(20);
 
 /// One message, allocated at its maximum size so growth cannot abandon copies.
 struct Secret {
@@ -70,6 +77,8 @@ struct Receiver<'a, S> {
     expected: usize,
     finished: bool,
     challenge: [u8; 16],
+    deadline: Instant,
+    frames: usize,
 }
 
 impl<'a, S> Receiver<'a, S> {
@@ -80,13 +89,21 @@ impl<'a, S> Receiver<'a, S> {
             expected: 0,
             finished: false,
             challenge: *uuid::Uuid::new_v4().as_bytes(),
+            deadline: Instant::now() + ATTEMPT_LIFETIME,
+            frames: 0,
         }
     }
 
     fn accept(&mut self, session: &S, frame: &[u8]) -> Result<Option<Secret>, ()> {
-        if self.finished || !std::ptr::eq(self.session, session) || !broker_frame::allowed(frame.len()) {
+        if self.finished
+            || Instant::now() >= self.deadline
+            || self.frames >= MAX_FRAMES
+            || !std::ptr::eq(self.session, session)
+            || !broker_frame::allowed(frame.len())
+        {
             return self.reject();
         }
+        self.frames += 1;
         match frame {
             [BEGIN, nonce @ .., hi, lo] if self.secret.is_none() && nonce == self.challenge => {
                 let expected = usize::from(u16::from_be_bytes([*hi, *lo]));
@@ -102,7 +119,7 @@ impl<'a, S> Receiver<'a, S> {
                 let Some(secret) = self.secret.as_mut() else {
                     return self.reject();
                 };
-                if offset != secret.len || payload.len() > self.expected - secret.len {
+                if offset != secret.len || payload.len() != PAYLOAD.min(self.expected - secret.len) {
                     return self.reject();
                 }
                 secret.bytes[offset..offset + payload.len()].copy_from_slice(payload);
@@ -134,6 +151,10 @@ impl<'a> BoundReceiver<'a> {
 
     fn challenge(&self) -> &[u8; 16] {
         &self.0.challenge
+    }
+
+    fn deadline(&self) -> Instant {
+        self.0.deadline
     }
 
     fn accept(&mut self, session: &BoundSession, frame: &[u8]) -> Result<Option<Secret>, ()> {
@@ -219,5 +240,37 @@ mod tests {
         assert!(receiver.accept(&session, &[CHUNK, 0, 0, 1, 2]).is_err());
         let mut receiver = Receiver::new(&session);
         assert!(receiver.accept(&session, &[BEGIN, 0x20, 1]).is_err());
+    }
+
+    #[test]
+    fn noncanonical_chunks_and_frame_budget_are_terminal() {
+        let session = 1u8;
+        let mut receiver = Receiver::new(&session);
+        let frames = encode(&receiver.challenge, &[b'x'; 300]).unwrap();
+        receiver.accept(&session, &frames[0]).unwrap();
+        assert!(receiver.accept(&session, &[CHUNK, 0, 0, b'x']).is_err());
+        assert!(receiver.secret.is_none());
+        assert!(receiver.accept(&session, &frames[1]).is_err());
+
+        let mut receiver = Receiver::new(&session);
+        let frames = encode(&receiver.challenge, &[b'x'; LIMIT]).unwrap();
+        assert_eq!(frames.len(), MAX_FRAMES);
+        receiver.frames = MAX_FRAMES;
+        assert!(receiver.accept(&session, &frames[0]).is_err());
+    }
+
+    #[test]
+    fn absolute_deadline_discards_a_partial_message_without_extending() {
+        let session = 1u8;
+        let mut receiver = Receiver::new(&session);
+        let frames = encode(&receiver.challenge, &[b'x'; 300]).unwrap();
+        let deadline = receiver.deadline;
+        receiver.accept(&session, &frames[0]).unwrap();
+        receiver.accept(&session, &frames[1]).unwrap();
+        assert_eq!(receiver.deadline, deadline);
+        receiver.deadline = Instant::now();
+        assert!(receiver.accept(&session, &frames[2]).is_err());
+        assert!(receiver.secret.is_none());
+        assert!(receiver.accept(&session, &frames[2]).is_err());
     }
 }
