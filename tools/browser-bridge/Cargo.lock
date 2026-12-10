@@ -103,7 +103,11 @@ name = "aurora-browser-bridge-process"
 version = "0.1.0"
 dependencies = [
  "aurora-net",
+ "futures-util",
  "log",
+ "reqwest",
+ "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tungstenite",
 ]
@@ -155,6 +159,7 @@ dependencies = [
  "aurora-version",
  "base64",
  "crossbeam-channel",
+ "futures-util",
  "glam 0.34.3",
  "libc",
  "log",
@@ -171,6 +176,7 @@ dependencies = [
  "socket2",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
  "webpki-root-certs",
  "webpki-roots",
@@ -660,6 +666,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
+ "futures-sink",
  "futures-task",
  "pin-project-lite",
  "slab",
@@ -2142,6 +2149,18 @@ checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
  "tokio",
+]
+
+[[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite",
 ]
 
 [[package]]

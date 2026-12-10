@@ -25,7 +25,13 @@ path = "tests/startup.rs"
 required-features = ["bridge-process"]
 
 [dependencies]
-aurora-net = { path = "../../crates/aurora-net", features = ["experimental-bound-outbound"], optional = true }
+aurora-net = { path = "../../crates/aurora-net", features = ["experimental-bound-outbound", "private-browser-ingress"], optional = true }
 log = { version = "=0.4.35", features = ["max_level_info", "release_max_level_info"], optional = true }
 tracing = { version = "=0.1.44", features = ["max_level_info", "release_max_level_info"], optional = true }
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"], optional = true }
+
+[dev-dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip"] }
+tokio = { version = "1.53.2", features = ["full"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
