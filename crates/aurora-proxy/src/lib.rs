@@ -479,11 +479,24 @@ pub fn pinned_direct_route_available() -> bool {
 fn pinned_direct_route_available_with(rule: Option<&Rule>, present: impl Fn(&str) -> bool) -> bool {
     let Some(rule) = rule else { return false };
     matches!(rule.http, HttpRoute::System)
+        && !rule.any_proxy
         && rule.problem.is_none()
-        && !["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-            .into_iter()
-            .any(present)
+        && ![
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ]
+        .into_iter()
+        .any(present)
 }
+
+#[cfg(feature = "pinned-outbound")]
+pub mod pinned_outbound;
 
 #[cfg(test)]
 mod tests {
@@ -644,11 +657,25 @@ mod tests {
         let direct = Rule::direct();
         assert!(!pinned_direct_route_available_with(None, |_| false));
         assert!(pinned_direct_route_available_with(Some(&direct), |_| false));
-        for variable in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+        for variable in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ] {
             assert!(!pinned_direct_route_available_with(Some(&direct), |name| name == variable));
         }
         let socks = Rule::from_settings(&settings(), None);
         assert!(!pinned_direct_route_available_with(Some(&socks), |_| false));
+        let unrelated_proxy = Rule {
+            any_proxy: true,
+            ..Rule::direct()
+        };
+        assert!(!pinned_direct_route_available_with(Some(&unrelated_proxy), |_| false));
         let blocked = Rule {
             http: HttpRoute::Blocked,
             ..Rule::direct()

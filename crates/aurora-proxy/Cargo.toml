@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+pinned-outbound = ["tokio/sync", "tokio/rt", "tokio/macros"]
+
 [dependencies]
 log = "0.4.34"
 # `socks`: SOCKS 5 proxies for the HTTP clients, implemented by hyper-util
