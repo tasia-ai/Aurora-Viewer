@@ -467,6 +467,23 @@ pub fn http_client(configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::Cl
     rule().apply(configure(builder)).build()
 }
 
+/// Whether a pinned direct transport may proceed to DNS. This deliberately
+/// rejects all configured proxy environment variables, including NO_PROXY
+/// exceptions: the proxy may resolve a different destination than our pin.
+/// This observation is not an atomic snapshot bound to a client: environment
+/// changes can race a later operation. It does not authorize a connection.
+pub fn pinned_direct_route_available() -> bool {
+    pinned_direct_route_available_with(rule(), |name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+}
+
+fn pinned_direct_route_available_with(rule: &Rule, present: impl Fn(&str) -> bool) -> bool {
+    matches!(rule.http, HttpRoute::System)
+        && rule.problem.is_none()
+        && !["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+            .into_iter()
+            .any(present)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,6 +494,27 @@ mod tests {
             socks_host: "proxy.example".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn pinned_route_rejects_configured_and_environment_proxies() {
+        let direct = Rule::direct();
+        assert!(pinned_direct_route_available_with(&direct, |_| false));
+        for variable in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            assert!(!pinned_direct_route_available_with(&direct, |name| name == variable));
+        }
+        let socks = Rule::from_settings(&settings(), None);
+        assert!(!pinned_direct_route_available_with(&socks, |_| false));
+        let blocked = Rule {
+            http: HttpRoute::Blocked,
+            ..Rule::direct()
+        };
+        assert!(!pinned_direct_route_available_with(&blocked, |_| false));
+        let web = Rule {
+            http: HttpRoute::Web(Endpoint::new("proxy.invalid", 3128).unwrap()),
+            ..Rule::direct()
+        };
+        assert!(!pinned_direct_route_available_with(&web, |_| false));
     }
 
     #[test]

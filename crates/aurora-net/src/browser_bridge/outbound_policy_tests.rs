@@ -180,37 +180,54 @@ async fn post_inner(attempt: LoginAttempt, body: Vec<u8>) -> Result<Vec<u8>, Fai
         )
         .await;
     }
-    let host = candidate.url.host_str().ok_or(Failure::Denied)?.trim_matches(['[', ']']);
-    let addresses: Vec<IpAddr> = if let Ok(ip) = host.parse() {
-        vec![ip]
-    } else {
-        // Absolute DNS names avoid resolver search-list expansion. A detached
-        // lookup keeps its permit until getaddrinfo really returns.
-        let host = host.trim_end_matches('.');
-        if !host.contains('.') {
-            return Err(Failure::Denied);
-        }
-        let name = format!("{host}.");
-        let port = candidate.port;
-        guarded_lookup(
-            RESOLVERS
-                .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_RESOLVERS)))
-                .clone(),
-            DNS_DEADLINE,
-            async move {
-                tokio::net::lookup_host((name.as_str(), port))
-                    .await
-                    .map(|iter| iter.take(257).map(|addr| addr.ip()).collect::<Vec<_>>())
-                    .map_err(|_| Failure::Resolution)
-            },
-        )
-        .await?
-    };
+    let addresses = resolve_if_direct(aurora_proxy::pinned_direct_route_available(), || async {
+        let host = candidate.url.host_str().ok_or(Failure::Denied)?.trim_matches(['[', ']']);
+        let addresses: Vec<IpAddr> = if let Ok(ip) = host.parse() {
+            vec![ip]
+        } else {
+            // Absolute DNS names avoid resolver search-list expansion. A detached
+            // lookup keeps its permit until getaddrinfo really returns.
+            let host = host.trim_end_matches('.');
+            if !host.contains('.') {
+                return Err(Failure::Denied);
+            }
+            let name = format!("{host}.");
+            let port = candidate.port;
+            guarded_lookup(
+                RESOLVERS
+                    .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_RESOLVERS)))
+                    .clone(),
+                DNS_DEADLINE,
+                async move {
+                    tokio::net::lookup_host((name.as_str(), port))
+                        .await
+                        .map(|iter| iter.take(257).map(|addr| addr.ip()).collect::<Vec<_>>())
+                        .map_err(|_| Failure::Resolution)
+                },
+            )
+            .await?
+        };
+        Ok(addresses)
+    })
+    .await?;
     if addresses.len() > 256 {
         return Err(Failure::Denied);
     }
     let pin = candidate.pin(&addresses).ok_or(Failure::Denied)?;
     send(pin, body).await
+}
+
+// Do not even construct a lookup future until the shared policy has allowed
+// the route. This prototype remains test-only and has no production caller.
+async fn resolve_if_direct<F, Fut>(direct: bool, lookup: F) -> Result<Vec<IpAddr>, Failure>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Vec<IpAddr>, Failure>>,
+{
+    if !direct {
+        return Err(Failure::Denied);
+    }
+    lookup().await
 }
 
 async fn send(pin: Pin, body: Vec<u8>) -> Result<Vec<u8>, Failure> {
@@ -360,6 +377,18 @@ fn public_v4(ip: Ipv4Addr) -> bool {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn unsupported_proxy_never_invokes_dns() {
+        let called = std::cell::Cell::new(false);
+        let result = resolve_if_direct(false, || {
+            called.set(true);
+            async { Ok(Vec::new()) }
+        })
+        .await;
+        assert_eq!(result, Err(Failure::Denied));
+        assert!(!called.get());
+    }
 
     #[tokio::test]
     async fn bound_operation_moves_confirmed_attempt_and_preserves_exact_target() {

@@ -1,5 +1,12 @@
 # Aurora Viewer architecture
 
+The disconnected browser outbound prototype checks `aurora-proxy`'s conservative
+direct-route gate before constructing a DNS lookup. Configured HTTP proxies and
+nonempty proxy environment variables are refused, including bypass exceptions.
+The gate alone neither pins a connection nor binds a later client to its route:
+it must not be used to enable production egress. Proxy-side DNS and local
+network routing cannot be validated by this check.
+
 The Linux-only, opt-in `private-browser-ingress` library provides Unix-socket
 browser control bound to an admitted broker client. It handles no login input,
 does not invoke the disconnected serializer and grants neither consent nor
