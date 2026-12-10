@@ -1,17 +1,12 @@
 //! Disabled credential framing primitive, not an admission or egress path.
 //!
 //! The receiver is owned by one admitted connection and borrows its real bound
-//! session; wire bytes never choose that binding. Its fresh broker-generated
-//! challenge must be delivered over that same admitted connection, never taken
-//! from a browser assertion. A future caller must drop it
-//! on disconnect, revocation, timeout or cancellation and must not log frames.
-//! The caller must enforce `deadline` with an independent timer and drop the
-//! receiver even when no further frame arrives. Frame checks alone cannot do so.
-//! The current broker's 16-frame session budget is too small for a maximum
-//! message; integration must introduce a separate bounded credential budget.
+//! session; wire bytes never choose that binding. A test-only connection path
+//! issues its challenge, enforces an independent deadline and has a separate
+//! frame budget. Production connections cannot activate that path.
 //! Browser confirmation is an untrusted assertion, not consent authority.
 //! The challenge is not account authentication or proof of a user's action;
-//! its secure issuance and delivery on the admitted session are not implemented.
+//! this experimental issuance does not establish trusted UI or login authority.
 //! This wipes application-owned allocations only: socket, allocator, compiler,
 //! tungstenite fragmentation and deserialization may retain other copies.
 
@@ -29,7 +24,7 @@ const MAX_FRAMES: usize = 2 + LIMIT.div_ceil(PAYLOAD);
 const ATTEMPT_LIFETIME: Duration = Duration::from_secs(20);
 
 /// One message, allocated at its maximum size so growth cannot abandon copies.
-struct Secret {
+pub(super) struct Secret {
     bytes: Zeroizing<Vec<u8>>,
     len: usize,
 }
@@ -142,22 +137,22 @@ impl<'a, S> Receiver<'a, S> {
 }
 
 /// Local to the owning broker connection; no serialized identity is accepted.
-struct BoundReceiver<'a>(Receiver<'a, BoundSession>);
+pub(super) struct BoundReceiver<'a>(Receiver<'a, BoundSession>);
 
 impl<'a> BoundReceiver<'a> {
-    fn new(session: &'a BoundSession) -> Self {
+    pub(super) fn new(session: &'a BoundSession) -> Self {
         Self(Receiver::new(session))
     }
 
-    fn challenge(&self) -> &[u8; 16] {
+    pub(super) fn challenge(&self) -> &[u8; 16] {
         &self.0.challenge
     }
 
-    fn deadline(&self) -> Instant {
+    pub(super) fn deadline(&self) -> Instant {
         self.0.deadline
     }
 
-    fn accept(&mut self, session: &BoundSession, frame: &[u8]) -> Result<Option<Secret>, ()> {
+    pub(super) fn accept(&mut self, session: &BoundSession, frame: &[u8]) -> Result<Option<Secret>, ()> {
         if session.is_closed() {
             return self.0.reject();
         }
