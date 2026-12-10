@@ -1,5 +1,14 @@
 # Aurora Viewer architecture
 
+The private, feature-gated `browser_bridge::bound_outbound` seam consumes a
+connection-bound attempt, rejects HTTP assertions, checks the static log ceiling,
+revalidates during a pending request, and rechecks session liveness before
+returning a response. Cancellation drops the pending operation; it cannot
+retract bytes sent or server-side effects, and
+revocation can race either check. No command exposes this seam, and the pinned
+transport independently denies production dispatch pending logging and routing
+assurance. The static log check alone does not constrain tracing subscribers.
+
 The optional, default-disabled `aurora-proxy/pinned-outbound` experiment is
 not a security authority or wired to deployment. Its production entrypoint
 fails closed until dependency logging and session authority are resolved.

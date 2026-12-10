@@ -49,6 +49,11 @@ mod broker_frame;
 #[path = "browser_bridge/outbound_policy_tests.rs"]
 mod outbound_policy;
 
+// Private seam only: no broker command or public entry point enables egress.
+#[cfg(all(feature = "experimental-bound-outbound", any(target_os = "linux", test)))]
+#[allow(dead_code)]
+mod bound_outbound;
+
 // Disconnected prototype: fake sessions must not become production authority.
 #[cfg(test)]
 mod login_grant;

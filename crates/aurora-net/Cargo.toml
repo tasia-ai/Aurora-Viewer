@@ -10,6 +10,7 @@ publish.workspace = true
 account-broker-service = ["dep:futures-util", "dep:tokio-tungstenite"]
 private-browser-ingress = ["account-broker-service", "log/max_level_info"]
 browser-lludp-validation = []
+experimental-bound-outbound = ["aurora-proxy/pinned-outbound"]
 
 [[bin]]
 name = "account-broker"
