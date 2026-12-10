@@ -1,11 +1,13 @@
-//! Disconnected XML writing primitive; not a login serializer or transport.
+//! Disconnected login serializer; never connected to a transport.
 //!
-//! The native login builder still creates unwiped LLSD and password/device-ID
-//! intermediates. This primitive does not make that path safe for browser use.
-//! It cannot wipe its caller's input or compiler/register copies, and Drop is
-//! not guaranteed on process abort. It is not connected to any login path.
+//! Owned buffers under our control are wiped, but md5's private context buffer
+//! is not zeroized. This is an activation blocker, not a browser login path.
+//! Caller input, compiler/register copies and process abort are outside the
+//! wipe guarantee.
 
 use zeroize::{Zeroize, Zeroizing};
+
+use super::{LOGIN_OPTIONS, LoginRequest, StartLocation};
 
 const LIMIT: usize = 16 * 1024;
 
@@ -57,12 +59,242 @@ impl Writer {
     pub(super) fn bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
+
+    fn member(&mut self, name: &str, value: &str) -> Result<(), ()> {
+        self.write("<member><name>")?;
+        self.escaped(name)?;
+        self.write("</name><value><string>")?;
+        self.escaped(value)?;
+        self.write("</string></value></member>")
+    }
+
+    fn typed(&mut self, name: &str, tag: &str, value: &str) -> Result<(), ()> {
+        self.write("<member><name>")?;
+        self.escaped(name)?;
+        self.write("</name><value><")?;
+        self.write(tag)?;
+        self.write(">")?;
+        self.write(value)?;
+        self.write("</")?;
+        self.write(tag)?;
+        self.write("></value></member>")
+    }
+}
+
+// md5::Context retains a private unwiped input buffer, including on finalize.
+// The digest and hex representation we own are nevertheless wiped on drop.
+fn digest_hex(context: md5::Context) -> Zeroizing<String> {
+    let mut digest = context.finalize().0;
+    let mut result = Zeroizing::new(String::with_capacity(32));
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for &byte in &digest {
+        result.push(HEX[(byte >> 4) as usize] as char);
+        result.push(HEX[(byte & 15) as usize] as char);
+    }
+    digest.zeroize();
+    result
+}
+
+fn password(password: &str, truncate: bool) -> Zeroizing<String> {
+    if password.len() == 35 && password.starts_with("$1$") {
+        return Zeroizing::new(password.to_owned());
+    }
+    let end = if truncate {
+        password.char_indices().nth(16).map_or(password.len(), |(i, _)| i)
+    } else {
+        password.len()
+    };
+    let mut context = md5::Context::new();
+    context.consume(&password.as_bytes()[..end]);
+    let hex = digest_hex(context);
+    let mut result = Zeroizing::new(String::with_capacity(35));
+    result.push_str("$1$");
+    result.push_str(&hex);
+    result
+}
+
+fn device(uri: &str, id: &str) -> Zeroizing<String> {
+    if id.is_empty() || super::is_linden_login(uri) {
+        return Zeroizing::new(id.to_owned());
+    }
+    let authority = super::login_authority(uri).unwrap_or_default();
+    let mut context = md5::Context::new();
+    context.consume(id.as_bytes());
+    context.consume(b"\n");
+    context.consume(authority.as_bytes());
+    digest_hex(context)
+}
+
+/// Serialize only; bounded, borrowed input, and no transport side effects.
+pub(super) fn request(req: &LoginRequest, uri: &str, method: &str) -> Result<Writer, ()> {
+    let region = match &req.start {
+        StartLocation::Region { name, .. } => name.as_str(),
+        _ => "",
+    };
+    if [
+        uri,
+        method,
+        &req.login_uri,
+        &req.username,
+        &req.password,
+        &req.mac,
+        &req.id0,
+        &req.mfa_token,
+        &req.mfa_hash,
+        &req.platform.name,
+        &req.platform.version,
+        region,
+    ]
+    .iter()
+    .any(|value| value.len() > LIMIT)
+    {
+        return Err(());
+    }
+    let mut out = Writer::new();
+    let mut parts = req.username.trim().split([' ', '.']).filter(|s| !s.is_empty());
+    let first = parts.next().unwrap_or("");
+    let last = parts.next().unwrap_or("Resident");
+    let pass = password(&req.password, super::is_linden_grid(&req.login_uri));
+    let mac = device(uri, &req.mac);
+    let id0 = device(uri, &req.id0);
+    let start = match &req.start {
+        StartLocation::Last => "last".to_owned(),
+        StartLocation::Home => "home".to_owned(),
+        StartLocation::Region { name, x, y, z } => format!("uri:{name}&{x}&{y}&{z}"),
+    };
+    out.write("<?xml version=\"1.0\"?><methodCall><methodName>")?;
+    out.escaped(method)?;
+    out.write("</methodName><params><param><value><struct>")?;
+    // Native Map is a BTreeMap: preserve its sorted order, including optional fields.
+    out.typed("address_size", "int", "64")?;
+    out.typed("agree_to_tos", "boolean", if req.agree_to_tos { "1" } else { "0" })?;
+    out.member("channel", super::CHANNEL)?;
+    out.typed("extended_errors", "boolean", "1")?;
+    out.member("first", first)?;
+    out.member("host_id", "")?;
+    out.member("id0", &id0)?;
+    out.member("last", last)?;
+    out.typed("last_exec_duration", "int", &req.last_exec.duration.to_string())?;
+    out.typed("last_exec_event", "int", &req.last_exec.event.to_string())?;
+    out.member("last_exec_session_id", &req.last_exec.session_id.to_string())?;
+    out.member("mac", &mac)?;
+    out.member("mfa_hash", &req.mfa_hash)?;
+    out.write("<member><name>options</name><value><array><data>")?;
+    for option in LOGIN_OPTIONS {
+        out.write("<value><string>")?;
+        out.escaped(option)?;
+        out.write("</string></value>")?;
+    }
+    out.write("</data></array></value></member>")?;
+    out.member("passwd", &pass)?;
+    out.member(
+        "platform",
+        if cfg!(windows) {
+            "win"
+        } else if cfg!(target_os = "macos") {
+            "mac"
+        } else {
+            "lnx"
+        },
+    )?;
+    out.member(
+        "platform_string",
+        if req.platform.name.is_empty() {
+            std::env::consts::OS
+        } else {
+            &req.platform.name
+        },
+    )?;
+    if !req.platform.version.is_empty() {
+        out.member("platform_version", &req.platform.version)?;
+    }
+    out.typed("quic_enabled", "boolean", if req.quic_enabled { "1" } else { "0" })?;
+    out.typed("read_critical", "boolean", if req.read_critical { "1" } else { "0" })?;
+    out.member("start", &start)?;
+    out.member("token", &req.mfa_token)?;
+    out.member("version", &aurora_version::login_version())?;
+    out.write("</struct></value></param></params></methodCall>")?;
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use aurora_llsd::{Llsd, xmlrpc};
+
+    fn fixture() -> LoginRequest {
+        LoginRequest {
+            login_uri: "https://synthetic.invalid/".into(),
+            username: "  A<&.B'\" extra ".into(),
+            password: "synthetic-🦀-&<>password".into(),
+            start: StartLocation::Region {
+                name: "A<&\"'".into(),
+                x: 1,
+                y: 2,
+                z: 3,
+            },
+            agree_to_tos: true,
+            read_critical: false,
+            mfa_token: "synthetic<&\"'".into(),
+            mfa_hash: "synthetic>&".into(),
+            mac: "synthetic-device<&".into(),
+            id0: "synthetic-disk>&".into(),
+            last_exec: super::super::LastExec {
+                event: 9,
+                duration: -1,
+                session_id: uuid::Uuid::from_u128(42),
+            },
+            platform: super::super::Platform {
+                version: "1<&".into(),
+                name: "synthetic<&".into(),
+            },
+            accepted_next_servers: vec![],
+            accepted_unencrypted: vec![],
+            quic_enabled: true,
+        }
+    }
+
+    #[test]
+    fn complete_synthetic_requests_match_native_bytes() {
+        let mut req = fixture();
+        for uri in ["https://synthetic.invalid:1234/", "https://login.lindenlab.com/"] {
+            for login_uri in ["https://synthetic.invalid/", "https://login.lindenlab.com/"] {
+                req.login_uri = login_uri.into();
+                for prehashed in [false, true] {
+                    req.password = if prehashed {
+                        "$1$0123456789abcdef0123456789abcdef"
+                    } else {
+                        "ééééééééééééééééX"
+                    }
+                    .into();
+                    let method = "synthetic<&\"'";
+                    let actual = request(&req, uri, method).unwrap();
+                    let expected = xmlrpc::build_call(method, &super::super::build_params(&req, uri));
+                    assert_eq!(actual.bytes(), expected.as_bytes());
+                }
+            }
+        }
+        req.username = "single".into();
+        req.platform = Default::default();
+        req.start = StartLocation::Home;
+        req.mac.clear();
+        req.id0.clear();
+        req.quic_enabled = false;
+        req.read_critical = true;
+        req.agree_to_tos = false;
+        let actual = request(&req, "bad uri", "login_to_simulator").unwrap();
+        let expected = xmlrpc::build_call("login_to_simulator", &super::super::build_params(&req, "bad uri"));
+        assert_eq!(actual.bytes(), expected.as_bytes());
+    }
+
+    #[test]
+    fn complete_request_rejects_input_and_output_overflow() {
+        let mut req = fixture();
+        req.mfa_token = "&".repeat(LIMIT);
+        assert!(request(&req, "https://synthetic.invalid/", "synthetic").is_err());
+        req.mfa_token = "x".repeat(LIMIT + 1);
+        assert!(request(&req, "https://synthetic.invalid/", "synthetic").is_err());
+    }
 
     #[test]
     fn synthetic_string_call_matches_native_xmlrpc_bytes() {

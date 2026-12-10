@@ -526,36 +526,35 @@ fn build_params(req: &LoginRequest, uri: &str) -> Llsd {
     p.insert("token".into(), req.mfa_token.clone().into());
     p.insert("mfa_hash".into(), req.mfa_hash.clone().into());
     p.insert("quic_enabled".into(), req.quic_enabled.into());
-    let options: Vec<Llsd> = [
-        "inventory-root",
-        "inventory-skeleton",
-        "inventory-lib-root",
-        "inventory-lib-owner",
-        "inventory-skel-lib",
-        "initial-outfit",
-        "gestures",
-        "display_names",
-        "event_categories",
-        "event_notifications",
-        "classified_categories",
-        "adult_compliant",
-        "buddy-list",
-        "newuser-config",
-        "ui-config",
-        "advanced-mode",
-        "max-agent-groups",
-        "map-server-url",
-        "voice-config",
-        "tutorial_setting",
-        "login-flags",
-        "global-textures",
-    ]
-    .iter()
-    .map(|s| Llsd::from(*s))
-    .collect();
+    let options: Vec<Llsd> = LOGIN_OPTIONS.iter().map(|s| Llsd::from(*s)).collect();
     p.insert("options".into(), Llsd::Array(options));
     Llsd::Map(p)
 }
+
+const LOGIN_OPTIONS: &[&str] = &[
+    "inventory-root",
+    "inventory-skeleton",
+    "inventory-lib-root",
+    "inventory-lib-owner",
+    "inventory-skel-lib",
+    "initial-outfit",
+    "gestures",
+    "display_names",
+    "event_categories",
+    "event_notifications",
+    "classified_categories",
+    "adult_compliant",
+    "buddy-list",
+    "newuser-config",
+    "ui-config",
+    "advanced-mode",
+    "max-agent-groups",
+    "map-server-url",
+    "voice-config",
+    "tutorial_setting",
+    "login-flags",
+    "global-textures",
+];
 
 fn parse_success(v: Llsd) -> Result<LoginResponse, LoginError> {
     response::parse_success(v, crate::session::region_side, |seed| {
