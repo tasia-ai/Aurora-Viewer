@@ -1,7 +1,11 @@
 //! Experimental one-shot transport. No deployment entrypoint enables this feature.
-//! The caller must bind the exact URL and HTTP consent to its session.
+//! This is not a security authority: the caller supplies both URL and consent.
+//! Production requests fail closed until dependency logging is constrained and
+//! session authority is integrated and reviewed.
 //! Environment checks are best effort: mutation can race dispatch, and OS
 //! routing can change independently. Neither check is an atomic routing proof.
+//! A timed-out DNS task can remain detached until the OS resolver returns; it
+//! retains its semaphore permit, so eight stalled lookups saturate DNS admission.
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -26,7 +30,8 @@ pub enum Failure {
     Cancelled,
 }
 
-/// Send a single XML POST. HTTP requires consent for the exact normalized URL.
+/// Experimental only: production dispatch is disabled. HTTP requires consent
+/// for the exact normalized URL; this is not proof of session authorization.
 /// Dropping or resolving `cancel` aborts the operation, including response read.
 pub async fn post<F>(target: &str, http_consent: Option<&str>, body: Vec<u8>, cancel: F) -> Result<Vec<u8>, Failure>
 where
@@ -40,6 +45,7 @@ where
     let host = url.host_str().ok_or(Failure::Denied)?.trim_matches(['[', ']']).to_owned();
     let port = url.port_or_known_default().filter(|p| *p != 0).ok_or(Failure::Denied)?;
     if !matches!(url.scheme(), "http" | "https")
+        || !explicit_host(&host)
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
@@ -51,6 +57,13 @@ where
         return Err(Failure::TooLarge);
     }
     let work = async {
+        // reqwest logs the destination at debug level; hyper's tracing can
+        // also be controlled independently of the log facade. Neither a
+        // dynamic level check nor no_proxy() imposes a process-wide ceiling.
+        // Until that is solved, no production request may reach DNS or send.
+        if !logging_ceiling_enforced() {
+            return Err(Failure::Denied);
+        }
         if !super::pinned_direct_route_available() {
             return Err(Failure::Denied);
         }
@@ -83,6 +96,34 @@ where
         _ = cancel => Err(Failure::Cancelled),
         result = tokio::time::timeout(DEADLINE, work) => result.map_err(|_| Failure::Transport)?,
     }
+}
+
+fn logging_ceiling_enforced() -> bool {
+    false
+}
+
+fn explicit_host(host: &str) -> bool {
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    let Some(name) = host.strip_suffix('.') else { return false };
+    if name.len() > 253
+        || [".local", ".localhost", ".localdomain", ".lan", ".home", ".internal", ".home.arpa"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+    {
+        return false;
+    }
+    let labels: Vec<_> = name.split('.').collect();
+    labels.len() >= 2
+        && labels.last().is_some_and(|label| label.bytes().all(|c| c.is_ascii_alphabetic()))
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
 }
 
 fn pin(answers: &[IpAddr], port: u16) -> Option<SocketAddr> {
@@ -156,6 +197,7 @@ fn public(ip: IpAddr) -> bool {
                 && !(s[0] == 0x2001 && s[1] < 0x0200)
                 && !(s[0] == 0x2001 && s[1] == 0x0db8)
                 && !(s[0] == 0x3fff && s[1] < 0x1000)
+                && s[0] != 0x3ffe
                 && s[0] != 0x2002
         }
     }
@@ -189,12 +231,86 @@ mod tests {
         assert_eq!(pin(&[public], 0), None);
     }
 
+    #[test]
+    fn special_addresses_and_mapped_variants_are_rejected() {
+        for value in [
+            "3ffe::1",
+            "3fff::1",
+            "2001:db8::1",
+            "2002::1",
+            "2001:2::1",
+            "::ffff:127.0.0.1",
+            "::ffff:192.0.2.1",
+            "::ffff:10.0.0.1",
+            "192.88.99.2",
+            "198.18.0.1",
+            "169.254.1.1",
+        ] {
+            assert!(!public(value.parse().unwrap()), "{value}");
+        }
+        assert!(public("2606:4700:4700::1111".parse().unwrap()));
+        assert!(public("::ffff:8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn only_explicit_qualified_hosts_or_ip_literals() {
+        for host in [
+            "printer",
+            "example.com",
+            "host.local.",
+            "host.localhost.",
+            "host..example.",
+            "-a.example.",
+            "foo.123.",
+        ] {
+            assert!(!explicit_host(host), "{host}");
+        }
+        for host in ["www.example.com.", "127.0.0.1", "2001:db8::1"] {
+            assert!(explicit_host(host), "{host}");
+        }
+    }
+
     #[tokio::test]
     async fn cancellation_precedes_dns() {
         assert_eq!(
-            post("https://fixture.invalid/", None, vec![], async {}).await,
+            post("https://fixture.invalid./", None, vec![], async {}).await,
             Err(Failure::Cancelled)
         );
+    }
+
+    #[tokio::test]
+    async fn production_entrypoint_fails_closed_without_logging_ceiling() {
+        assert!(!logging_ceiling_enforced());
+        assert_eq!(
+            post("https://fixture.invalid./", None, vec![], std::future::pending()).await,
+            Err(Failure::Denied)
+        );
+    }
+
+    #[tokio::test]
+    async fn fixture_refuses_redirect_and_large_response() {
+        for (response, expected) in [
+            (
+                "HTTP/1.1 302 Found\r\nLocation: http://fixture.invalid/\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                Failure::Redirect,
+            ),
+            (
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", MAX_RESPONSE + 1),
+                Failure::TooLarge,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let peer = listener.local_addr().unwrap();
+            let url = reqwest::Url::parse(&format!("http://fixture.invalid:{}/", peer.port())).unwrap();
+            let server = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = [0; 4096];
+                socket.read(&mut bytes).await.unwrap();
+                socket.write_all(response.as_bytes()).await.unwrap();
+            };
+            let (result, ()) = tokio::join!(dispatch(url, "fixture.invalid", peer, vec![], || true), server);
+            assert_eq!(result, Err(expected));
+        }
     }
 
     #[tokio::test]

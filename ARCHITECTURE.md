@@ -1,9 +1,11 @@
 # Aurora Viewer architecture
 
-The optional, default-disabled `aurora-proxy/pinned-outbound` component offers
-a one-shot direct XML POST with public-address validation and a pinned peer.
-It is not wired to deployment. Its environment check is best effort, not an
-atomic guarantee against process environment changes or OS routing changes.
+The optional, default-disabled `aurora-proxy/pinned-outbound` experiment is
+not a security authority or wired to deployment. Its production entrypoint
+fails closed until dependency logging and session authority are resolved.
+Its environment check is best effort, not an atomic guarantee against process
+environment changes or OS routing changes. Timed-out DNS operations may stay
+detached and hold their bounded resolver slots until the OS resolver returns.
 
 The disconnected browser outbound prototype allows synthetic loopback fixtures
 only; all non-fixture dispatch and DNS are disabled. The `aurora-proxy`
