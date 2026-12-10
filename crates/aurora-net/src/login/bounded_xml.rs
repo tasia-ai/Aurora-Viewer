@@ -4,6 +4,8 @@
 //! is not zeroized. This is an activation blocker, not a browser login path.
 //! Caller input, compiler/register copies and process abort are outside the
 //! wipe guarantee.
+//! Unlike the native encoder, this rejects XML 1.0-invalid characters rather
+//! than emitting a malformed document.
 
 use zeroize::{Zeroize, Zeroizing};
 
@@ -28,12 +30,16 @@ impl Writer {
         }
     }
 
+    fn fail(&mut self) -> Result<(), ()> {
+        self.bytes.as_mut_slice().zeroize();
+        self.len = 0;
+        self.failed = true;
+        Err(())
+    }
+
     pub(super) fn write(&mut self, value: &str) -> Result<(), ()> {
         if self.failed || value.len() > LIMIT - self.len {
-            self.bytes.as_mut_slice().zeroize();
-            self.len = 0;
-            self.failed = true;
-            return Err(());
+            return self.fail();
         }
         let end = self.len + value.len();
         self.bytes[self.len..end].copy_from_slice(value.as_bytes());
@@ -41,7 +47,7 @@ impl Writer {
         Ok(())
     }
 
-    /// Escape exactly as the native XML-RPC codec does.
+    /// Escape like the native XML-RPC codec, but reject invalid XML 1.0.
     pub(super) fn escaped(&mut self, value: &str) -> Result<(), ()> {
         for (index, ch) in value.char_indices() {
             match ch {
@@ -50,7 +56,10 @@ impl Writer {
                 '>' => self.write("&gt;")?,
                 '"' => self.write("&quot;")?,
                 '\'' => self.write("&apos;")?,
-                _ => self.write(&value[index..index + ch.len_utf8()])?,
+                '\u{9}' | '\u{a}' | '\u{d}' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}' => {
+                    self.write(&value[index..index + ch.len_utf8()])?
+                }
+                _ => return self.fail(),
             }
         }
         Ok(())
@@ -157,11 +166,6 @@ pub(super) fn request(req: &LoginRequest, uri: &str, method: &str) -> Result<Wri
     let pass = password(&req.password, super::is_linden_grid(&req.login_uri));
     let mac = device(uri, &req.mac);
     let id0 = device(uri, &req.id0);
-    let start = match &req.start {
-        StartLocation::Last => "last".to_owned(),
-        StartLocation::Home => "home".to_owned(),
-        StartLocation::Region { name, x, y, z } => format!("uri:{name}&{x}&{y}&{z}"),
-    };
     out.write("<?xml version=\"1.0\"?><methodCall><methodName>")?;
     out.escaped(method)?;
     out.write("</methodName><params><param><value><struct>")?;
@@ -210,7 +214,20 @@ pub(super) fn request(req: &LoginRequest, uri: &str, method: &str) -> Result<Wri
     }
     out.typed("quic_enabled", "boolean", if req.quic_enabled { "1" } else { "0" })?;
     out.typed("read_critical", "boolean", if req.read_critical { "1" } else { "0" })?;
-    out.member("start", &start)?;
+    out.write("<member><name>start</name><value><string>")?;
+    match &req.start {
+        StartLocation::Last => out.write("last")?,
+        StartLocation::Home => out.write("home")?,
+        StartLocation::Region { name, x, y, z } => {
+            out.write("uri:")?;
+            out.escaped(name)?;
+            for coordinate in [x, y, z] {
+                out.write("&amp;")?;
+                out.write(&coordinate.to_string())?;
+            }
+        }
+    }
+    out.write("</string></value></member>")?;
     out.member("token", &req.mfa_token)?;
     out.member("version", &aurora_version::login_version())?;
     out.write("</struct></value></param></params></methodCall>")?;
@@ -293,6 +310,38 @@ mod tests {
         req.mfa_token = "&".repeat(LIMIT);
         assert!(request(&req, "https://synthetic.invalid/", "synthetic").is_err());
         req.mfa_token = "x".repeat(LIMIT + 1);
+        assert!(request(&req, "https://synthetic.invalid/", "synthetic").is_err());
+    }
+
+    #[test]
+    fn invalid_xml_characters_poison_and_wipe_the_writer() {
+        for ch in ['\0', '\u{1}', '\u{b}', '\u{c}', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
+            let mut writer = Writer::new();
+            writer.write("synthetic").unwrap();
+            assert!(writer.escaped(&format!("prefix{ch}suffix")).is_err());
+            assert_eq!(writer.len, 0);
+            assert!(writer.bytes.iter().all(|byte| *byte == 0));
+            assert!(writer.write("again").is_err());
+        }
+        let mut writer = Writer::new();
+        let allowed = "\t\n\r\u{20}\u{d7ff}\u{e000}\u{fffd}\u{10000}\u{10ffff}";
+        writer.escaped(allowed).unwrap();
+        assert_eq!(writer.bytes(), allowed.as_bytes());
+    }
+
+    #[test]
+    fn invalid_xml_in_method_fields_and_region_is_rejected() {
+        let mut req = fixture();
+        assert!(request(&req, "https://synthetic.invalid/", "bad\0method").is_err());
+        req.mfa_token = "synthetic\u{b}".into();
+        assert!(request(&req, "https://synthetic.invalid/", "synthetic").is_err());
+        req.mfa_token.clear();
+        req.start = StartLocation::Region {
+            name: "synthetic\u{fffe}".into(),
+            x: 1,
+            y: 2,
+            z: 3,
+        };
         assert!(request(&req, "https://synthetic.invalid/", "synthetic").is_err());
     }
 
