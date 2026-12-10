@@ -42,6 +42,11 @@ mod broker_protocol;
 #[cfg(any(target_os = "linux", test))]
 mod broker_frame;
 
+// Compiled into the broker, but no control message enables it yet.
+#[cfg(any(target_os = "linux", test))]
+#[allow(dead_code)]
+mod credential_frame;
+
 // The prototype resolves and connects directly: keep it out of production
 // until proxy routing and public-address pinning can both be guaranteed.
 #[allow(dead_code)]

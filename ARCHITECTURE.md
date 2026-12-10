@@ -1,5 +1,10 @@
 # Aurora Viewer architecture
 
+The private broker's `browser_bridge/credential_frame.rs` contains a disabled,
+connection-bound credential chunk codec. It is not wired to broker controls or
+outbound transport; a broker-generated per-receiver challenge is required before
+encoding, and the receiving connection owns cancellation and liveness.
+
 The isolated browser bridge can compile its real Linux private Unix ingress
 through `private-unix-integration`, but startup remains unconditionally denied.
 Its socket fixture cannot establish the required deployment UID isolation or
